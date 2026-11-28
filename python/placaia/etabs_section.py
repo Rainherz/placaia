@@ -241,9 +241,11 @@ def build_wall(segments_plan: list[Segment], axis_angle: float, fc_mpa: float, f
     segs = [Segment((_r(s.a[0] - x0), _r(s.a[1] - y0)), (_r(s.b[0] - x0), _r(s.b[1] - y0)), s.t) for s in segs]
     rects = [{k: _r(v) for k, v in r.items()} for r in disjoint(rectangles(segs))]
     webs = {(_line(s), s.t) for s in segs if _vertical(s)}  # walls along local 2 resist V2
+    web_list = [{"t": s.t, "l": _r(_end(s) - _start(s) + _joint_extension(s, s.a, segs) + _joint_extension(s, s.b, segs))}
+                for s in segs if _vertical(s)]
     return Wall(rects=rects, bars=place_bars(segs, layout), polygon=outline(rects), cores=core_zones(segs, layout),
                 material={"fc": round(fc_mpa * KG_CM2_PER_MPA, 1), "fy": fy_kg_cm2},
-                web=next(iter(webs))[1] if len(webs) == 1 else None)
+                web=next(iter(webs))[1] if len(webs) == 1 else None, webs=web_list)
 
 
 def save(wall: Wall, out: str | Path, source: dict) -> Path:
@@ -252,7 +254,7 @@ def save(wall: Wall, out: str | Path, source: dict) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     data = {"format": FORMAT, "source": source, "material": wall.material,
             "polygon": wall.polygon, "rects": wall.rects, "bars": wall.bars, "web": wall.web,
-            "cores": wall.cores}
+            "cores": wall.cores, "webs": wall.webs}
     out.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
     return out
 
@@ -262,7 +264,8 @@ def load(path: str | Path) -> Wall:
     if data.get("format") != FORMAT:
         raise ValueError(f"{Path(path).name} no es un archivo de sección de PlacaIA")
     return Wall(rects=data["rects"], bars=data["bars"], material=data["material"],
-                polygon=[tuple(p) for p in data["polygon"]], web=data.get("web"), cores=data.get("cores", []))
+                polygon=[tuple(p) for p in data["polygon"]], web=data.get("web"), cores=data.get("cores", []),
+                webs=data.get("webs", []))
 
 
 def stories(path: str | Path) -> list[str]:

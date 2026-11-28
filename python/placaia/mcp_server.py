@@ -192,6 +192,7 @@ def design_shear(
     two_stories_m: float | None = None,
     base_story: str | None = None,
     base_cdb_path: str | None = None,
+    mua_at: Literal["base", "critical_max"] = "base",
 ) -> dict:
     """In-plane shear design (E.060) for the combination with the largest |V2| in `story`.
     hm is the total wall height in metres and must come from the engineer's model. With
@@ -201,15 +202,23 @@ def design_shear(
     Mn/Mua and the critical height are taken at the base and applied to every story inside the
     critical height; otherwise each story uses its own values. When this section does not include
     the base story, base_cdb_path is the section of the base group (its Mn gives the factor).
-    Without the story position every story is amplified."""
+    Without the story position every story is amplified. mua_at chooses the Mua of the base factor
+    (the engineer's criterion): "base" = bottom section of the governing combination (literal
+    reading); "critical_max" = the largest |M3| of that combination in the base story, for walls in
+    reverse curvature. Sections with several parallel webs use Acw = Σ t·l of those webs."""
     wall = _wall(cdb_path)
     if bar not in REBAR:
         raise ValueError(f"unknown bar diameter {bar}")
     g, m3, mn = _governing_shear(wall, etabs_path, pier, story, sign)
     ys = [y for _, y in wall.polygon]  # CSiCOL y runs along the wall length
-    if wall.web is None and cdb_path.lower().endswith(".json"):
-        raise ValueError("la sección tiene varias almas paralelas a V2; el corte por alma aún no está implementado")
-    web = wall.web or min(rect["w"] for rect in wall.rects)  # CSiCOL: thinnest strip = web
+    web_area = None
+    if wall.web is None and wall.webs:  # several parallel webs share the in-plane shear
+        web_area = sum(w_["t"] * w_["l"] for w_ in wall.webs)
+        web = max(w_["t"] for w_ in wall.webs)
+    elif wall.web is None and cdb_path.lower().endswith(".json"):
+        raise ValueError("la sección no declara sus almas: vuelve a armarla desde ETABS")
+    else:
+        web = wall.web or min(rect["w"] for rect in wall.rects)  # CSiCOL: thinnest strip = web
     base = None
     if base_story is not None and z_bottom_m is not None and two_stories_m is not None:
         base_path = base_cdb_path or cdb_path
@@ -217,6 +226,11 @@ def design_shear(
             raise ValueError(f"la sección {Path(base_path).name} no incluye el piso base {base_story}: "
                              "pasa en base_cdb_path la sección del grupo de la base")
         gb, m3b, mnb = _governing_shear(_wall(base_path), etabs_path, pier, base_story, sign, critical=True)
+        if mua_at == "critical_max":  # reverse curvature: the largest moment of that combination in the story
+            same = [f for f in _forces(etabs_path, pier) if f["story"] == base_story and f["combo"] == gb["combo"]]
+            gb = max(same, key=lambda f: abs(f["m3"]))
+            m3b = (1.0 if sign == "as_exported" else -1.0) * gb["m3"]
+            mnb = core.capacity(_wall(base_path), -gb["p"], 1.0 if m3b >= 0 else -1.0, axis="strong", kind="nominal")
         vb = max(abs(f["v2"]) for f in _forces(etabs_path, pier) if f["story"] == base_story)
         base = {"vua": vb, "mua": abs(m3b), "mn": mnb}
     result = core.design_shear(
@@ -224,9 +238,11 @@ def design_shear(
         material=wall.material, bar_area=REBAR[bar][1], layers=layers,
         critical=None if z_bottom_m is None or two_stories_m is None
         else {"z_bottom": z_bottom_m, "two_stories": two_stories_m, "base": base},
+        web_area=web_area,
     )
     keys = ("story", "combo", "location", "v2", "m3", "p")
-    return {**result, "mn": mn, "governing": {k_: g[k_] for k_ in keys},
+    return {**result, "mn": mn, "governing": {k_: g[k_] for k_ in keys}, "mua_at": mua_at,
+            "acw_cm2": web_area if web_area is not None else web * (max(ys) - min(ys)),
             "base": None if base is None else {**base, "story": base_story}}
 
 
@@ -668,6 +684,7 @@ def export_memoria(
     sign: Sign, delta_u: float | None = None, r: float = 6.0, bar: str = '3/8"',
     z_bottom_m: float | None = None, two_stories_m: float | None = None, approval_id: int | None = None,
     base_story: str | None = None, base_cdb_path: str | None = None,
+    mua_at: Literal["base", "critical_max"] = "base",
 ) -> dict:
     """Design report (Excel): section, P-M check, shear and boundary elements, every article
     applied with its verification status, run ids and fingerprints, and the engineer's signed
@@ -677,7 +694,7 @@ def export_memoria(
     checks = check_wall(cdb_path, etabs_path, pier=pier, sign=sign)
     shear = design_shear(cdb_path, etabs_path, story=story, hm=hm, pier=pier, sign=sign, r=r, bar=bar,
                          z_bottom_m=z_bottom_m, two_stories_m=two_stories_m, base_story=base_story,
-                         base_cdb_path=base_cdb_path)
+                         base_cdb_path=base_cdb_path, mua_at=mua_at)
     boundary = None if delta_u is None else check_boundary_elements(
         cdb_path, etabs_path, story=story, delta_u=delta_u, hm=hm, pier=pier, sign=sign)
     traced = [("check_wall", checks), ("design_shear", shear), ("check_boundary_elements", boundary)]
@@ -726,6 +743,7 @@ def design_pier(
     pier: str, out_dir: str, r: float, drift_factor: float, combos: list[str], seismic_cases: list[str],
     max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0, project: str = "",
     signs: list[Sign] | None = None, grid: dict | None = None,
+    mua_at: Literal["base", "critical_max"] = "base",
 ) -> dict:
     """End-to-end design of one ETABS pier, for the engineer to review and approve:
     pier forces for `combos` -> story groups by exact DP -> per group the cheapest layout passing
@@ -823,7 +841,8 @@ def design_pier(
             sh = None
             for bar in ('3/8"', '1/2"', '5/8"', '3/4"'):
                 sh = design_shear(sec, forces, story=st, hm=hm, pier=pier, r=r, bar=bar, z_bottom_m=levels[st][0],
-                                  two_stories_m=two, base_story=base_story, base_cdb_path=base_section)
+                                  two_stories_m=two, base_story=base_story, base_cdb_path=base_section,
+                                  mua_at=mua_at)
                 if sh["spacing"] >= 10:
                     break
             shear.append({"story": st, "bar": bar, "spacing": sh["spacing"], "amplified": sh["amplified"],
@@ -837,7 +856,8 @@ def design_pier(
         report = export_memoria(str(out / f"memoria_{pier}_{name}.xlsx"), project or pier, sec, forces, pier=pier,
                                 story=gov["story"], hm=hm, sign=sign_list[0], delta_u=du, r=r, bar=gov["bar"],
                                 z_bottom_m=levels[gov["story"]][0], two_stories_m=two,
-                                base_story=base_story if base_section else None, base_cdb_path=base_section)
+                                base_story=base_story if base_section else None, base_cdb_path=base_section,
+                                mua_at=mua_at)
         result["groups"].append({
             "stories": grp, "found": True, "title": detail["title"], "layout": opt_res["layout"], "section": sec,
             "max_demand_capacity": {s: c["max_demand_capacity"] for s, c in checks.items()},
@@ -914,6 +934,7 @@ def design_building(
     out_dir: str, r: float, drift_factor: float, combos: list[str], seismic_cases: list[str],
     piers: list[str] | None = None, max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0,
     project: str = "", signs: list[Sign] | None = None,
+    mua_at: Literal["base", "critical_max"] = "base",
 ) -> dict:
     """Design every wall pier of the open ETABS model (or `piers`) with design_pier and write a
     building steel take-off workbook. Columns and non-orthogonal piers are skipped with the reason.
@@ -932,7 +953,7 @@ def design_building(
         try:
             res = design_pier(pier, str(Path(out_dir) / pier), r=r, drift_factor=drift_factor, combos=combos,
                               seismic_cases=seismic_cases, max_groups=max_groups, tie_bar=tie_bar, waste=waste,
-                              project=project, signs=signs)
+                              project=project, signs=signs, mua_at=mua_at)
         except (ValueError, RuntimeError) as e:
             skipped[pier] = str(e)
             continue

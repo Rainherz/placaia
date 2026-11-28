@@ -138,6 +138,7 @@ fn in_plane_shear_n1_governing_combo() {
         bar_area: 0.71,
         layers: 2,
         critical: None,
+        web_area: None,
     });
     assert!((r.vu - 345.0).abs() < 2.0, "Vu {}", r.vu);
     assert!((r.alpha_c - 0.53).abs() < 1e-12);

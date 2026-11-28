@@ -371,3 +371,32 @@ def test_base_factor_uses_the_critical_bottom_section_of_the_governing_combinati
     mn = srv.core.capacity(srv._wall(path), 310, 1.0, axis="strong", kind="nominal")
     assert r["base"]["mua"] == pytest.approx(600) and r["base"]["vua"] == pytest.approx(90)
     assert r["amplification"] == pytest.approx(mn / 600)
+
+
+def test_shear_of_a_section_with_two_parallel_webs_uses_their_summed_area(tmp_path):
+    # Two 4 m webs (25 and 30 cm) along the length joined by a flange: an H in plan.
+    segs = [Segment((0, 0), (0, 400), 25), Segment((300, 0), (300, 400), 30), Segment((0, 200), (300, 200), 20)]
+    wall = es.build_wall(segs, axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=LAYOUT)
+    assert wall.web is None and sorted(w["t"] for w in wall.webs) == [25.0, 30.0]
+    path = str(es.save(wall, tmp_path / "h.json", source={"pier": "PH", "story": "N1", "stories": ["N1"]}))
+    assert es.load(path).webs == wall.webs
+    forces = tmp_path / "f.csv"
+    forces.write_text("Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3\nN1,PH,Comb1,Bottom,-300,120,0,0,0,900\n",
+                      encoding="utf-8")
+    r = srv.design_shear(path, str(forces), story="N1", hm=15, pier="PH", r=4.86)
+    assert r["acw_cm2"] == pytest.approx(sum(w["t"] * w["l"] for w in wall.webs))
+    assert r["vc"] > 0 and r["spacing_required"] > 0
+
+
+def test_mua_criterion_for_walls_in_reverse_curvature(tmp_path):
+    wall = es.build_wall([Segment((0, 0), (0, 300), 30)], axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=LAYOUT)
+    path = str(es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1"]}))
+    forces = tmp_path / "f.csv"
+    forces.write_text("Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3\n"
+                      "N1,PX,Comb2,Top,-250,100,0,0,0,240\n"
+                      "N1,PX,Comb2,Bottom,-260,100,0,0,0,-120\n", encoding="utf-8")
+    kw = dict(story="N1", hm=16.6, pier="PX", r=4.86, z_bottom_m=0.0, two_stories_m=5.6, base_story="N1")
+    base = srv.design_shear(path, str(forces), mua_at="base", **kw)
+    top = srv.design_shear(path, str(forces), mua_at="critical_max", **kw)
+    assert base["base"]["mua"] == pytest.approx(120) and top["base"]["mua"] == pytest.approx(240)
+    assert top["amplification"] < base["amplification"] and top["mua_at"] == "critical_max"

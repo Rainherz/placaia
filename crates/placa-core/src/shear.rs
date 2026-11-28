@@ -29,6 +29,11 @@ pub struct ShearInput {
     /// (E.060 21.9.5.3). `None` amplifies at every level, as before.
     #[serde(default)]
     pub critical: Option<CriticalHeight>,
+    /// Shear area Acw (cm²) when several parallel webs resist the shear together: Σ t·l of the
+    /// webs along the shear direction (E.060 11.10 / 21.9.5). `thickness` is then the thickest web,
+    /// which needs the closest horizontal bars. `None`: Acw = thickness · lm.
+    #[serde(default)]
+    pub web_area: Option<f64>,
 }
 
 /// Position of the designed story along the wall height (m, measured from the wall base).
@@ -95,7 +100,7 @@ pub fn design_shear(i: &ShearInput) -> ShearResult {
     };
     let amplification = if amplified { (ref_mn / ref_mua.max(1e-6)).clamp(1.0, i.r) } else { 1.0 };
     let vu = i.vua * amplification;
-    let acw = i.thickness * i.lm * 100.0;
+    let acw = i.web_area.unwrap_or(i.thickness * i.lm * 100.0);
     let ratio = i.hm / i.lm;
     let alpha_c = if ratio <= 1.5 {
         0.8
@@ -188,6 +193,7 @@ pub fn design_wall(
         bar_area,
         layers: p.layers,
         critical: None,
+        web_area: None,
     });
     Ok(WallShear { governing, mn, lm, thickness, result })
 }
@@ -209,6 +215,7 @@ mod critical_height_tests {
             bar_area: 1.99,
             layers: 2,
             critical,
+            web_area: None,
         }
     }
 
@@ -269,5 +276,15 @@ mod critical_height_tests {
     fn without_a_story_position_every_level_is_amplified_as_before() {
         let r = design_shear(&input(None));
         assert!(r.amplified && r.critical_height.is_none() && (r.vu - 300.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parallel_webs_add_their_areas_and_the_thickest_sets_the_spacing() {
+        let one = design_shear(&input(None));
+        let two_webs = design_shear(&ShearInput { web_area: Some(2.0 * 40.0 * 625.0), ..input(None) });
+        // Same Vu, double Acw: Vc doubles, the section maximum doubles, rho_h needed halves.
+        assert!((two_webs.vc - 2.0 * one.vc).abs() < 1e-9);
+        assert!(two_webs.rho_h <= one.rho_h);
+        assert!((two_webs.spacing_required - 2.0 * 1.99 / (40.0 * two_webs.rho_h)).abs() < 1e-9);
     }
 }

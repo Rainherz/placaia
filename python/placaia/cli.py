@@ -33,6 +33,8 @@ def _design_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--waste", type=float, default=0.0, help="desperdicio y traslapes (fracción)")
     p.add_argument("--project", default="")
     p.add_argument("--sign", choices=SIGNS, action="append", help="signo confirmado (por defecto, ambos)")
+    p.add_argument("--mua", choices=["base", "critical_max"], default="base",
+                   help="Mua del factor de corte: base (lectura literal) o el máximo en el piso base (doble curvatura)")
 
 
 def _print_groups(res: dict) -> None:
@@ -100,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
 
     common = dict(r=args.r, drift_factor=args.drift, combos=args.combos, seismic_cases=args.seismic,
                   max_groups=args.max_groups, tie_bar=args.tie, waste=args.waste, project=args.project,
-                  signs=args.sign)
+                  signs=args.sign, mua_at=args.mua)
     if args.cmd == "design":
         res = srv.design_pier(args.pier, str(args.out), **common)
         print(f"Placa {args.pier}: hm {res['hm_m']:.2f} m · δu {res['delta_u_cm']:.2f} cm ({res['seismic_case']})")
