@@ -149,7 +149,7 @@ export function buildTools(ctx: AssistantContext) {
     }),
     ...(ctx.writeReport ? [betaTool({
       name: "write_report",
-      description: "Genera la memoria de cálculo de la placa (datos, flexocompresión, elementos de borde y corte si el ingeniero ya los verificó, cambios de armado y aprobación) con las cifras del motor, y la guarda. Úsala cuando el ingeniero pida la memoria o el informe.",
+      description: "Genera la memoria de cálculo de la placa (datos, flexocompresión, elementos de borde y corte si el ingeniero ya los verificó, cambios de armado y aprobación) con las cifras del motor y la abre en pantalla; el ingeniero la guarda con 'Guardar…'. Úsala cuando el ingeniero pida la memoria o el informe.",
       inputSchema: {
         type: "object",
         properties: {
@@ -164,7 +164,7 @@ export function buildTools(ctx: AssistantContext) {
         const r = await ctx.writeReport!(((input as { observations?: string }).observations ?? null));
         return {
           data: { saved: r.saved, report: r.markdown.slice(0, 6000) },
-          summary: r.saved ? `memoria guardada: ${r.saved}` : "memoria generada (no se guardó)",
+          summary: r.saved ? `memoria guardada: ${r.saved}` : "memoria abierta en pantalla",
         };
       }),
     })] : []),
@@ -338,7 +338,7 @@ export function systemPrompt(project: Project, sign: Sign, data: ModelData) {
     "- El panel es angosto: responde breve, en markdown simple (negritas, listas cortas). Usa una tabla solo si compara pocas columnas.",
     "- La convención de signo de M, hm y δu los define el ingeniero desde su modelo. No los supongas; si faltan, pídelos.",
     "- Cuando propongas un armado alternativo, verifícalo antes con check_alternative y di si cumple y cuánto acero ahorra o agrega.",
-    "- Si el ingeniero pide la memoria de cálculo, usa write_report; luego dile dónde quedó y resume en pocas líneas qué contiene y qué falta verificar.",
+    "- Si el ingeniero pide la memoria de cálculo, usa write_report: se abre en pantalla y él la guarda con 'Guardar…'; resume en pocas líneas qué contiene y qué falta verificar.",
     "- Si el ingeniero pide una propuesta de armado o un cambio a la propuesta (no tocar una zona, uniformizar o fijar la longitud de los núcleos, un diámetro mínimo en núcleos o un máximo), usa propose_layout: la propuesta aparece en el panel y en la vista principal para que él la acepte o rechace.",
     "- La verificación biaxial está disponible con check_biaxial (sign: as_exported, inverted o both); úsala siempre que el ingeniero pida biaxial.",
     "- Mientras el ingeniero no haya confirmado la convención de signo, puedes evaluar ambos signos con sign=both y reportarlos lado a lado; nunca elijas uno por tu cuenta.",

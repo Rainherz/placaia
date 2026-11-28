@@ -5,6 +5,7 @@ import { ApprovalStep } from "./components/ApprovalStep";
 import { AssistantDrawer } from "./components/AssistantDrawer";
 import { AssistantPanel } from "./components/AssistantPanel";
 import { buildReport } from "./report";
+import { ReportView } from "./components/ReportView";
 import { BiaxialPanel } from "./components/BiaxialPanel";
 import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
@@ -112,6 +113,7 @@ export default function App() {
   const [chatOpen, setChatOpen] = useState(readChatOpen);
   const etabsBridge = useRef<EtabsBridge | null>(null); // lets the assistant ask for the improvement the "Mejorar" button runs
   const [approved, setApproved] = useState<ApprovalRecord | null>(null);
+  const [report, setReport] = useState<{ markdown: string; saved: string | null } | null>(null);
   const [history, setHistory] = useState<ApprovalRecord[]>([]);
   const toggleChat = () => setChatOpen((o) => {
     try { localStorage.setItem(CHAT_STORE, o ? "0" : "1"); } catch { /* private mode */ }
@@ -243,9 +245,14 @@ export default function App() {
       revisions: proposal?.revision.applied ? [proposal.revision] : [],
       approval: approved,
     });
+    setReport({ markdown, saved: null }); // on screen; the engineer saves it from there
+    return { saved: null, markdown };
+  };
+  const saveReport = async () => {
+    if (!report || !project) return;
     const name = `Memoria ${project.pier ?? project.name}.md`;
-    const saved = await api.saveText("Guardar memoria de cálculo", name, "Markdown", "md", markdown);
-    return { saved, markdown };
+    const saved = await api.saveText("Guardar memoria de cálculo", name, "Markdown", "md", report.markdown).catch(fail);
+    if (saved) setReport({ ...report, saved });
   };
 
   const askAssistant = async (question: string, onTool: (e: ToolEvent) => void) => {
@@ -537,6 +544,7 @@ export default function App() {
             </section>
           </main>
 
+          {report && <ReportView markdown={report.markdown} saved={report.saved} onSave={saveReport} onClose={() => setReport(null)} />}
           <AssistantDrawer open={chatOpen} onToggle={toggleChat}>
             <AssistantPanel
               hasKey={apiKey !== ""}

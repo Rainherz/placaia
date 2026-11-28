@@ -280,7 +280,7 @@ export async function pickSavePath(title: string, defaultPath: string, label: st
 
 /** Save a text file the user names (desktop: save dialog; browser: a download). Returns where. */
 export async function saveText(title: string, defaultName: string, label: string, extension: string, contents: string): Promise<string | null> {
-  if (desktop && !demoMode()) {
+  if (desktop) { // also in the demo: the desktop window has no browser downloads
     const path = await pickSavePath(title, defaultName, label, [extension]);
     if (!path) return null;
     await invoke("save_text", { path, contents });
