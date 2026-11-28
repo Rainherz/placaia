@@ -149,6 +149,7 @@ def design_shear(
     z_bottom_m: float | None = None,
     two_stories_m: float | None = None,
     base_story: str | None = None,
+    base_cdb_path: str | None = None,
 ) -> dict:
     """In-plane shear design (E.060) for the combination with the largest |V2| in `story`.
     hm is the total wall height in metres and must come from the engineer's model. With
@@ -156,8 +157,9 @@ def design_shear(
     stories) the Mn/Mua amplification is limited to the critical height (E.060 21.9.5.3);
     etabs_wall_displacement returns both. With base_story (the wall's first story) the factor
     Mn/Mua and the critical height are taken at the base and applied to every story inside the
-    critical height; otherwise each story uses its own values. Without the story position every
-    story is amplified."""
+    critical height; otherwise each story uses its own values. When this section does not include
+    the base story, base_cdb_path is the section of the base group (its Mn gives the factor).
+    Without the story position every story is amplified."""
     wall = _wall(cdb_path)
     if bar not in REBAR:
         raise ValueError(f"unknown bar diameter {bar}")
@@ -168,10 +170,11 @@ def design_shear(
     web = wall.web or min(rect["w"] for rect in wall.rects)  # CSiCOL: thinnest strip = web
     base = None
     if base_story is not None and z_bottom_m is not None and two_stories_m is not None:
-        if cdb_path.lower().endswith(".json") and base_story not in etabs_section.stories(cdb_path):
-            raise ValueError(f"la sección {Path(cdb_path).name} no incluye el piso base {base_story}: "
-                             "usa la sección del grupo de la base para obtener el factor")
-        gb, m3b, mnb = _governing_shear(wall, etabs_path, pier, base_story, sign)
+        base_path = base_cdb_path or cdb_path
+        if base_path.lower().endswith(".json") and base_story not in etabs_section.stories(base_path):
+            raise ValueError(f"la sección {Path(base_path).name} no incluye el piso base {base_story}: "
+                             "pasa en base_cdb_path la sección del grupo de la base")
+        gb, m3b, mnb = _governing_shear(_wall(base_path), etabs_path, pier, base_story, sign)
         base = {"vua": abs(gb["v2"]), "mua": abs(m3b), "mn": mnb}
     result = core.design_shear(
         vua=abs(g["v2"]), mua=abs(m3), mn=mn, r=r, hm=hm, lm=(max(ys) - min(ys)) / 100, thickness=web,
@@ -544,7 +547,7 @@ def export_memoria(
     out_path: str, project: str, cdb_path: str, etabs_path: str, pier: str, story: str, hm: float,
     sign: Sign, delta_u: float | None = None, r: float = 6.0, bar: str = '3/8"',
     z_bottom_m: float | None = None, two_stories_m: float | None = None, approval_id: int | None = None,
-    base_story: str | None = None,
+    base_story: str | None = None, base_cdb_path: str | None = None,
 ) -> dict:
     """Design report (Excel): section, P-M check, shear and boundary elements, every article
     applied with its verification status, run ids and fingerprints, and the engineer's signed
@@ -553,7 +556,8 @@ def export_memoria(
     wall = read_wall(cdb_path)
     checks = check_wall(cdb_path, etabs_path, pier=pier, sign=sign)
     shear = design_shear(cdb_path, etabs_path, story=story, hm=hm, pier=pier, sign=sign, r=r, bar=bar,
-                         z_bottom_m=z_bottom_m, two_stories_m=two_stories_m, base_story=base_story)
+                         z_bottom_m=z_bottom_m, two_stories_m=two_stories_m, base_story=base_story,
+                         base_cdb_path=base_cdb_path)
     boundary = None if delta_u is None else check_boundary_elements(
         cdb_path, etabs_path, story=story, delta_u=delta_u, hm=hm, pier=pier, sign=sign)
     traced = [("check_wall", checks), ("design_shear", shear), ("check_boundary_elements", boundary)]
@@ -652,34 +656,47 @@ def design_pier(
             prev = key
         groups += run
 
+    base_section = None  # section of the group holding the base story: its Mn/Mua amplifies the rest
     for grp in groups:
         name = f"{grp[0]}-{grp[-1]}" if len(grp) > 1 else grp[0]
         sec = str(out / f"{pier}_{name}.json")
-        need, min_core, opt_res = 0.0, 0.0, None
-        for _ in range(4):
+        need, min_core, max_spacing, opt_res = 0.0, 0.0, None, None
+        for _ in range(6):
             g_grid = dict(grid or {})
             if min_core:
                 lengths = g_grid.get("core_lengths", LAYOUT_GRID["core_lengths"]) + [120, 150, 180, 200, 250]
                 g_grid["core_lengths"] = sorted({L for L in lengths if L >= min_core})
+            if max_spacing:  # neighbouring core bars must sit within hx_max for crossties to work
+                spacings = g_grid.get("core_spacings", LAYOUT_GRID["core_spacings"]) + [7.5, 10, 12.5]
+                g_grid["core_spacings"] = sorted({x for x in spacings if x <= max_spacing})
             opt_res = optimize_layout(pier, grp[0], forces, sec, stories=grp, grid=g_grid or None, signs=sign_list)
             if not opt_res["found"]:
                 break
             need = max((e["length"] for s in sign_list for e in check_boundary_elements(
                 sec, forces, story=grp[0], delta_u=du, hm=hm, pier=pier, sign=s)["ends"]
                 if e["needs_by_stress"] or e["needs_by_displacement"]), default=0.0)
-            if need <= opt_res["layout"]["core_length"] + 1e-6:
+            if need > opt_res["layout"]["core_length"] + 1e-6:
+                min_core = need
+                continue
+            tight = [c for c in core_confinement(_wall(sec), tie_bar) if c.get("needs_closer_bars")]
+            if not tight:
                 break
-            min_core = need
+            limit = min(c["hx_max"] for c in tight)
+            if max_spacing is not None and max_spacing <= limit:
+                break  # already as close as the grid allows: report it
+            max_spacing = limit
         if not opt_res or not opt_res["found"] or need > opt_res["layout"]["core_length"] + 1e-6:
             result["groups"].append({"stories": grp, "found": False, "boundary_needed_cm": need})
             continue
         checks = {s: check_wall(sec, forces, pier=pier, sign=s) for s in sign_list}
+        if base_story in grp:
+            base_section = sec
         shear = []
         for st in grp:
             sh = None
             for bar in ('3/8"', '1/2"', '5/8"', '3/4"'):
                 sh = design_shear(sec, forces, story=st, hm=hm, pier=pier, r=r, bar=bar, z_bottom_m=levels[st][0],
-                                  two_stories_m=two, base_story=base_story if base_story in grp else None)
+                                  two_stories_m=two, base_story=base_story, base_cdb_path=base_section)
                 if sh["spacing"] >= 10:
                     break
             shear.append({"story": st, "bar": bar, "spacing": sh["spacing"], "amplified": sh["amplified"],
@@ -693,7 +710,7 @@ def design_pier(
         report = export_memoria(str(out / f"memoria_{pier}_{name}.xlsx"), project or pier, sec, forces, pier=pier,
                                 story=gov["story"], hm=hm, sign=sign_list[0], delta_u=du, r=r, bar=gov["bar"],
                                 z_bottom_m=levels[gov["story"]][0], two_stories_m=two,
-                                base_story=base_story if base_story in grp else None)
+                                base_story=base_story if base_section else None, base_cdb_path=base_section)
         result["groups"].append({
             "stories": grp, "found": True, "title": detail["title"], "layout": opt_res["layout"], "section": sec,
             "max_demand_capacity": {s: c["max_demand_capacity"] for s, c in checks.items()},

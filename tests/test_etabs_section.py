@@ -299,3 +299,21 @@ def test_wall_inclined_in_plan_is_orthogonal_in_its_pier_axes():
     assert wall.rects == [{"x": 0.0, "y": 0.0, "w": 30.0, "h": 450.0}]
     with pytest.raises(ValueError, match="ortogonal"):  # axis not along the wall: still refused
         es.build_wall([Segment((0, 0), end, 30)], axis_angle=0.0, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+
+
+def test_upper_group_uses_the_base_group_section_for_the_factor(tmp_path):
+    lay = LAYOUT
+    base_wall = es.build_wall([Segment((0, 0), (0, 600), 30)], axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=lay)
+    top_wall = es.build_wall([Segment((0, 0), (0, 600), 25)], axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=lay)
+    base = str(es.save(base_wall, tmp_path / "b.json", source={"pier": "PX", "story": "N1", "stories": ["N1"]}))
+    top = str(es.save(top_wall, tmp_path / "t.json", source={"pier": "PX", "story": "N2", "stories": ["N2"]}))
+    forces = tmp_path / "f.csv"
+    forces.write_text("Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3\n"
+                      "N1,PX,Comb1,Bottom,-300,80,0,0,0,900\n"
+                      "N2,PX,Comb1,Bottom,-250,70,0,0,0,100\n", encoding="utf-8")
+    kw = dict(hm=20, pier="PX", r=4.86, z_bottom_m=3.0, two_stories_m=5.5, base_story="N1")
+    with pytest.raises(ValueError, match="base_cdb_path"):
+        srv.design_shear(top, str(forces), story="N2", **kw)
+    upper = srv.design_shear(top, str(forces), story="N2", base_cdb_path=base, **kw)
+    at_base = srv.design_shear(base, str(forces), story="N1", **{**kw, "z_bottom_m": 0.0})
+    assert upper["amplification"] == pytest.approx(at_base["amplification"])
