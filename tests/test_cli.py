@@ -8,6 +8,7 @@ import pytest
 from placaia import cli, etabs_live
 from placaia import mcp_server as srv
 from test_design_pier import LEVELS, STORIES, fake_etabs  # noqa: F401  (fixture: ETABS simulated)
+from test_seismic import fake as fake_seismic  # noqa: F401  (fixture: ETABS with seismic cases)
 
 ROOT = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -152,3 +153,48 @@ def test_building_json_lists_every_group_with_its_section_file(fake_etabs, monke
     assert pier["hm_m"] == pytest.approx(11.1) and pier["delta_u_cm"] == pytest.approx(4.131)
     for g in pier["groups"]:
         assert Path(g["section"]).exists() and g["flexure_ok"] and g["shear"] and g["dxf"] and g["memoria"]
+
+
+def test_seismic_json_reports_both_directions_and_exits_1_when_scaling_is_needed(fake_seismic, capsys):  # noqa: F811
+    code = cli.main(["seismic", "--static", "SISMOX,SISMOY", "--dynamic", "SX,SY", "--regular", "no", "--json"])
+    res = _json_out(capsys)
+    assert code == 1 and res["ok"] is False and res["regular"] is False and res["run_id"]
+    x, y = res["directions"]
+    assert (x["direction"], y["direction"]) == ("X", "Y")
+    assert x["min_dynamic_shear"]["ok"] and x["min_dynamic_shear"]["ratio"] == pytest.approx(0.9606, abs=1e-4)
+    assert y["min_dynamic_shear"]["scale_factor"] == pytest.approx(0.9 * 2300.0 / 1500.0)
+    assert {w["kind"] for w in res["warnings"]} == {"not_unidirectional", "equilibrium_mismatch"}
+
+
+def test_seismic_json_exits_0_when_every_direction_complies(fake_seismic, capsys):  # noqa: F811
+    code = cli.main(["seismic", "--static", "SISMOX", "--dynamic", "SX", "--regular", "yes", "--json"])
+    res = _json_out(capsys)
+    assert code == 0 and res["ok"] is True and res["regular"] is True
+    assert res["directions"][0]["min_dynamic_shear"]["required_ratio"] == 0.80
+
+
+def test_seismic_without_json_is_human_text(fake_seismic, capsys):  # noqa: F811
+    code = cli.main(["seismic", "--static", "SISMOX,SISMOY", "--dynamic", "SX,SY", "--regular", "no"])
+    out = capsys.readouterr().out
+    assert code == 1 and "SISMOX" in out and "kN" in out and "tonf" in out and "AVISO" in out
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(out)
+
+
+def test_seismic_json_errors_are_json_with_exit_2(fake_seismic, capsys, monkeypatch):  # noqa: F811
+    assert cli.main(["seismic", "--static", "SISMOX,SISMOY", "--dynamic", "SX", "--regular", "no", "--json"]) == 2
+    assert "mismo número" in _json_out(capsys)["error"]
+
+    def closed():
+        raise etabs_live.EtabsNotOpen("ETABS no está abierto (o no expone su API)")
+
+    monkeypatch.setattr(etabs_live, "connect", closed)
+    assert cli.main(["seismic", "--static", "SISMOX", "--dynamic", "SX", "--regular", "no", "--json"]) == 2
+    assert _json_out(capsys)["kind"] == "etabs_not_open"
+
+
+def test_seismic_requires_the_regularity_choice():
+    with pytest.raises(SystemExit):
+        cli.main(["seismic", "--static", "SISMOX", "--dynamic", "SX"])
+    with pytest.raises(SystemExit):
+        cli.main(["seismic", "--static", "SISMOX", "--dynamic", "SX", "--regular", "maybe"])

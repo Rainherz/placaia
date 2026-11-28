@@ -130,6 +130,23 @@ fn spectrum(input: &str, t_max: f64, dt: f64) -> PyResult<String> {
     dump(&s)
 }
 
+/// Minimum dynamic base shear check (E.030-2018 art. 29.4); `input` is
+/// {"v_static", "v_dynamic", "regular"} with both shears in the same unit.
+#[pyfunction]
+fn dynamic_shear_check(input: &str) -> PyResult<String> {
+    #[derive(serde::Deserialize)]
+    struct In {
+        v_static: f64,
+        v_dynamic: f64,
+        regular: bool,
+    }
+    let i: In = parse("dynamic shear input", input)?;
+    dump(
+        &placa_core::seismic::dynamic_shear_check(i.v_static, i.v_dynamic, i.regular)
+            .map_err(PyValueError::new_err)?,
+    )
+}
+
 /// Articles the engine applies (each with its verification state); `module` is a core module
 /// name such as "shear", or "" / "all" for the whole registry.
 #[pyfunction]
@@ -221,6 +238,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(web_check, m)?)?;
     m.add_function(wrap_pyfunction!(spectrum, m)?)?;
     m.add_function(wrap_pyfunction!(takeoff, m)?)?;
+    m.add_function(wrap_pyfunction!(dynamic_shear_check, m)?)?;
     m.add_function(wrap_pyfunction!(check_biaxial, m)?)?;
     m.add_function(wrap_pyfunction!(predim_slab, m)?)?;
     m.add_function(wrap_pyfunction!(predim_beam, m)?)?;

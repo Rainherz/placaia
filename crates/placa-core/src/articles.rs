@@ -106,6 +106,7 @@ const ENTRIES: [Entry; 11] = [
 pub fn registry() -> Vec<Article> {
     let mut all: Vec<Article> = ENTRIES.iter().map(|e| e.article.clone()).collect();
     all.extend(crate::spectrum::ARTICLES.iter().cloned());
+    all.extend(crate::seismic::ARTICLES.iter().cloned());
     for a in crate::biaxial::ARTICLES.iter() {
         if !all.iter().any(|x| x.code == a.code) {
             all.push(a.clone()); // 9.3.2 is shared with the uniaxial diagram
@@ -119,6 +120,9 @@ pub fn registry() -> Vec<Article> {
 pub fn for_module(name: &str) -> Vec<Article> {
     if name == "spectrum" {
         return crate::spectrum::ARTICLES.to_vec();
+    }
+    if name == "seismic" {
+        return crate::seismic::ARTICLES.to_vec();
     }
     if name == "biaxial" {
         return crate::biaxial::ARTICLES.to_vec();
@@ -266,6 +270,7 @@ mod tests {
             "confinement",
             "web",
             "spectrum",
+            "seismic",
         ] {
             let articles = for_module(module);
             assert!(!articles.is_empty(), "{module}");

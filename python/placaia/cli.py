@@ -6,13 +6,14 @@ agent uses, so results, runs and files are identical.
     placaia building --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--piers P1,P3d]
     placaia status       [--json]
     placaia displacement --pier P1 --cases SDX,SDY [--json]
+    placaia seismic --static SISMOX,SISMOY --dynamic SX,SY --regular yes|no [--json]
 
-`design`, `building`, `status` and `displacement` read the model open in ETABS (Windows, analysed).
+`design`, `building`, `status`, `displacement` and `seismic` read the model open in ETABS (Windows, analysed).
 R, the design displacement factor, the combinations and the seismic cases are the engineer's.
 
 With `--json` stdout carries ONE JSON document and nothing else (whatever the tools print goes to
 stderr): that is the contract the desktop app relies on. Exit code 0 = ok / complete, 1 = designed
-but incomplete, 2 = failed; the JSON is then {"error": ..., "kind": "etabs_not_open" | "not_analysed" | "error"}.
+but incomplete (for `seismic`: some direction needs the E.030 29.4 scale factor), 2 = failed; the JSON is then {"error": ..., "kind": "etabs_not_open" | "not_analysed" | "error"}.
 """
 
 from __future__ import annotations
@@ -111,6 +112,27 @@ def _displacement(pier: str, cases: list[str]) -> dict:
             "per_case": {c: d["top_elastic_displacement_cm"] for c, d in per_case.items()}}
 
 
+def _print_seismic(res: dict) -> None:
+    kind = "regular" if res["regular"] else "irregular"
+    print(f"Cortante basal mínimo E.030 art. 29.4 · estructura {kind} (artículo por contrastar)")
+    for d in res["directions"]:
+        c = d["min_dynamic_shear"]
+        print(f"Dirección {d['direction']}: estático {d['static_case']} · dinámico {d['dynamic_case']}")
+        if d["applied_kn"]:
+            a, t = d["applied_kn"], d["applied_tonf"]
+            print(f"  carga aplicada: Fx {a['fx']:.1f} kN ({t['fx']:.1f} tonf) · Fy {a['fy']:.1f} kN ({t['fy']:.1f} tonf)")
+        for label, key in (("reacción estática", "static_reaction"), ("reacción dinámica", "dynamic_reaction")):
+            r, t = d[f"{key}_kn"], d[f"{key}_tonf"]
+            print(f"  {label}: FX {r['fx']:.1f} kN ({t['fx']:.1f} tonf) · FY {r['fy']:.1f} kN ({t['fy']:.1f} tonf)")
+        print(f"  Vs {d['v_static_kn']:.1f} kN ({d['v_static_tonf']:.1f} tonf) · "
+              f"Vd {d['v_dynamic_kn']:.1f} kN ({d['v_dynamic_tonf']:.1f} tonf) · "
+              f"Vd/Vs {c['ratio']:.4f} (mínimo {c['required_ratio']:.2f}) -> "
+              f"{'CUMPLE' if c['ok'] else 'NO CUMPLE, factor de escala ' + format(c['scale_factor'], '.4f')}")
+    for w in res["warnings"]:
+        print(f"AVISO: {w['message']}")
+    print(f"corrida: {res['run_id']}")
+
+
 def _print_report(cmd: str, pier: str | None, res: dict) -> None:
     if cmd == "design":
         print(f"Placa {pier}: hm {res['hm_m']:.2f} m · δu {res['delta_u_cm']:.2f} cm ({res['seismic_case']})")
@@ -155,6 +177,14 @@ def main(argv: list[str] | None = None) -> int:
     ds.add_argument("--cases", required=True, type=_list, help="casos o combinaciones sísmicas, separados por comas")
     _json_arg(ds)
 
+    sm = sub.add_parser("seismic", help="cortante basal estático vs dinámico y mínimo E.030 29.4 (ETABS abierto)")
+    sm.add_argument("--static", required=True, type=_list, help="casos sísmicos estáticos, p. ej. SISMOX,SISMOY")
+    sm.add_argument("--dynamic", required=True, type=_list,
+                    help="casos dinámicos emparejados en orden con los estáticos, p. ej. SX,SY")
+    sm.add_argument("--regular", required=True, choices=["yes", "no"],
+                    help="estructura regular (80 %% del cortante estático) o irregular (90 %%)")
+    _json_arg(sm)
+
     args = ap.parse_args(argv)
     from . import mcp_server as srv  # the same tools the agent calls
 
@@ -189,6 +219,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Pisos: {', '.join(info['stories'])}")
         print(f"Combinaciones: {', '.join(info['combos'])}")
         return 0
+
+    if args.cmd == "seismic":
+        def seismic_work() -> tuple[dict, int]:
+            res = srv.etabs_check_seismic(args.static, args.dynamic, args.regular == "yes")
+            return res, 0 if res["ok"] else 1
+
+        if args.json:
+            return _run_json(seismic_work)
+        res, code = seismic_work()
+        _print_seismic(res)
+        return code
 
     if args.cmd == "displacement":
         if args.json:
