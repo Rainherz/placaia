@@ -144,6 +144,41 @@ fn beam_simple(input_json: &str) -> PyResult<String> {
     dump(&placa_core::beam::simple_report(&i).map_err(PyValueError::new_err)?)
 }
 
+/// Predimensioning (placa_core::predim::predim_slab); JSON in and out.
+#[pyfunction]
+fn predim_slab(input: &str) -> PyResult<String> {
+    let i: placa_core::predim::SlabInput = parse("predim_slab input", input)?;
+    dump(&placa_core::predim::predim_slab(&i).map_err(PyValueError::new_err)?)
+}
+
+/// Predimensioning (placa_core::predim::predim_beam); JSON in and out.
+#[pyfunction]
+fn predim_beam(input: &str) -> PyResult<String> {
+    let i: placa_core::predim::BeamInput = parse("predim_beam input", input)?;
+    dump(&placa_core::predim::predim_beam(&i).map_err(PyValueError::new_err)?)
+}
+
+/// Predimensioning (placa_core::predim::predim_wall); JSON in and out.
+#[pyfunction]
+fn predim_wall(input: &str) -> PyResult<String> {
+    let i: placa_core::predim::WallInput = parse("predim_wall input", input)?;
+    dump(&placa_core::predim::predim_wall(&i).map_err(PyValueError::new_err)?)
+}
+
+/// Predimensioning (placa_core::predim::wall_density); JSON in and out.
+#[pyfunction]
+fn wall_density(input: &str) -> PyResult<String> {
+    let i: placa_core::predim::WallDensityInput = parse("wall_density input", input)?;
+    dump(&placa_core::predim::wall_density(&i).map_err(PyValueError::new_err)?)
+}
+
+/// Predimensioning (placa_core::predim::predim_column); JSON in and out.
+#[pyfunction]
+fn predim_column(input: &str) -> PyResult<String> {
+    let i: placa_core::predim::ColumnInput = parse("predim_column input", input)?;
+    dump(&placa_core::predim::predim_column(&i).map_err(PyValueError::new_err)?)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(beam_simple, m)?)?;
@@ -156,6 +191,11 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(spectrum, m)?)?;
     m.add_function(wrap_pyfunction!(takeoff, m)?)?;
     m.add_function(wrap_pyfunction!(check_biaxial, m)?)?;
+    m.add_function(wrap_pyfunction!(predim_slab, m)?)?;
+    m.add_function(wrap_pyfunction!(predim_beam, m)?)?;
+    m.add_function(wrap_pyfunction!(predim_wall, m)?)?;
+    m.add_function(wrap_pyfunction!(wall_density, m)?)?;
+    m.add_function(wrap_pyfunction!(predim_column, m)?)?;
     m.add_function(wrap_pyfunction!(articles, m)?)?;
     opt::register(m)?;
     Ok(())
