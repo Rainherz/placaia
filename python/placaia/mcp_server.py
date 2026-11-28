@@ -546,7 +546,12 @@ def etabs_create_model(
 def etabs_status() -> dict:
     """Live ETABS (must be open): model file, version, whether it is analysed, piers, stories and
     load combinations. Read-only. Also refreshes the cached geometry index, so call it after
-    editing the model in ETABS."""
+    editing the model in ETABS.
+
+    `suggested` holds hints read from the model, each with its reason: the combinations that look
+    like design combinations (seismic or factored gravity; envelopes left out), the response-spectrum
+    cases, and every wall's story range. They are proposals for the engineer to confirm, never
+    decisions: R and the design-displacement factor are not derivable from the model, so ask."""
     etabs_section.clear_cache()
     return etabs_live.status(etabs_live.connect())
 

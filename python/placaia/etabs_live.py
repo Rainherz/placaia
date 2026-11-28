@@ -13,6 +13,7 @@ import math
 from pathlib import Path
 
 TONF = 9806.65  # N
+G_MM_S2 = 9806.65  # standard gravity, mm/s²
 # ETABS eUnits -> (newtons per force unit, millimetres per length unit). Temperature is irrelevant.
 UNITS = {
     1: (4.4482216152605, 25.4), 2: (4.4482216152605, 304.8), 3: (4448.2216152605, 25.4),
@@ -41,7 +42,10 @@ def connect():
 
 
 def status(model) -> dict:
-    """Open model, ETABS version, units and whether analysis results exist."""
+    """Open model, ETABS version, units and whether analysis results exist, plus `suggested`: read-only
+    hints (combinations, seismic cases, walls) for the app to pre-fill. The engineer confirms them."""
+    from . import etabs_suggest
+
     return {
         "model": model.GetModelFilename(True),
         "version": model.GetVersion()[0],
@@ -50,6 +54,7 @@ def status(model) -> dict:
         "piers": list(_names(model.PierLabel.GetNameList())),
         "stories": list(_names(model.Story.GetNameList())),
         "combos": list(_names(model.RespCombo.GetNameList())),
+        "suggested": etabs_suggest.suggest(model),
     }
 
 

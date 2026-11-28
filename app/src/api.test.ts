@@ -57,6 +57,10 @@ describe("backend access", () => {
     expect(invoke).toHaveBeenLastCalledWith("etabs_displacement", { pier: "P1", cases: ["SX", "SY"] });
     await api.etabsDesign(request);
     expect(invoke).toHaveBeenLastCalledWith("etabs_design", { request });
+    await api.etabsLastUsed("C:\obras\a.EDB");
+    expect(invoke).toHaveBeenLastCalledWith("etabs_last_used_get", { model: "C:\obras\a.EDB" });
+    await api.etabsSaveLastUsed("C:\obras\a.EDB", { r: 4.86, drift_factor: 4.131 });
+    expect(invoke).toHaveBeenLastCalledWith("etabs_last_used_set", { model: "C:\obras\a.EDB", used: { r: 4.86, drift_factor: 4.131 } });
     await api.etabsCliInfo();
     expect(invoke).toHaveBeenLastCalledWith("etabs_cli_info");
     await api.etabsCliSet("C:\\tools\\placaia.exe");
@@ -66,6 +70,7 @@ describe("backend access", () => {
   it("refuses to read ETABS in a plain browser, in Spanish, without calling the backend", async () => {
     const api = await import("./api");
     await expect(api.etabsStatus()).rejects.toThrow(/app de escritorio/);
+    await expect(api.etabsLastUsed("a.EDB")).rejects.toThrow(/escritorio/);
     await expect(api.etabsDesign({ pier: null, r: 1, drift_factor: 1, combos: [], seismic: [], signs: [], mua_at: null, out_dir: "" })).rejects.toThrow(/escritorio/);
     expect(invoke).not.toHaveBeenCalled();
   });

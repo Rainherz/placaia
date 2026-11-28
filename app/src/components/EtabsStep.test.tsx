@@ -49,6 +49,8 @@ const engine = (over: Partial<EtabsEngine> = {}): EtabsEngine => ({
   displacement: vi.fn(async (p: string) => ({ pier: p, hm_m: 24.3, two_stories_m: 6, top_elastic_displacement_cm: 1.2, seismic_case: "SX", per_case: { SX: 1.2, SY: 0.9 } })),
   design: vi.fn(async () => outcome()),
   pickFolder: vi.fn(async () => "C:\\out"),
+  lastUsed: vi.fn(async () => null),
+  saveLastUsed: vi.fn(async () => {}),
   approveGroups: vi.fn(async (_sign, request, sections: string[]) => sections.map((sec, i) => record(i + 1, request.engineer, request.cip, sec))),
   autocadDraw: vi.fn(async (items) => drawn({ drawn: items.length, message: `Dibujado en AutoCAD: ${items.length} ${items.length === 1 ? "detalle" : "detalles"}.` })),
   ...over,

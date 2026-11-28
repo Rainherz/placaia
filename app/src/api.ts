@@ -1,7 +1,7 @@
 // Backend access. The desktop app calls the Rust commands. The bundled P1A example (also used in a
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsStatus, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
 
 export const desktop = isTauri();
 
@@ -128,6 +128,18 @@ export async function etabsCliSet(path: string | null): Promise<CliInfo> {
 export async function etabsStatus(): Promise<EtabsStatus> {
   needDesktop();
   return invoke<EtabsStatus>("etabs_status");
+}
+
+/** R and the δu factor last used with this model file (null if never designed). */
+export async function etabsLastUsed(model: string): Promise<LastUsed | null> {
+  needDesktop();
+  return invoke<LastUsed | null>("etabs_last_used_get", { model });
+}
+
+/** Remember R and the δu factor of a design for next time. */
+export async function etabsSaveLastUsed(model: string, used: LastUsed): Promise<void> {
+  needDesktop();
+  return invoke<void>("etabs_last_used_set", { model, used });
 }
 
 /** hm and elastic top displacement of one wall for the seismic cases the engineer names. */

@@ -148,6 +148,17 @@ pub async fn etabs_design(app: tauri::AppHandle, request: etabs::DesignRequest) 
     off_ui(move || etabs::design(&cli.program, &request)).await
 }
 
+/// R and the δu factor the engineer last designed this model with, to offer them back (to confirm).
+#[tauri::command]
+pub fn etabs_last_used_get(app: tauri::AppHandle, model: String) -> Result<Option<etabs::LastUsed>, String> {
+    Ok(etabs::read_last_used(&data_dir(&app)?, &model))
+}
+
+#[tauri::command]
+pub fn etabs_last_used_set(app: tauri::AppHandle, model: String, used: etabs::LastUsed) -> Result<(), String> {
+    etabs::write_last_used(&data_dir(&app)?, &model, &used)
+}
+
 /// Send approved groups to the open AutoCAD (a DXF when it is closed). The signature of every group is
 /// checked here and again by the command line before anything is drawn.
 #[tauri::command]

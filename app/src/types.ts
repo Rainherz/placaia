@@ -119,7 +119,26 @@ export interface CliInfo { program: string; source: CliSource }
 export interface EtabsStatus {
   model: string; version: string | null; analysed: boolean;
   piers: string[]; stories: string[]; combos: string[];
+  /** Read-only hints from the model; absent when the installed `placaia` predates them. */
+  suggested?: Suggested | null;
 }
+
+export type ComboKind = "seismic" | "gravity" | "service" | "envelope" | "other";
+export interface SuggestedCombo { name: string; selected: boolean; kind: ComboKind; reason: string }
+/** Spectrum behind a response-spectrum case; `peak`/`plateau_g` only exist for user-defined functions. */
+export interface Spectrum { function: string; peak: number | null; scale_factor: number | null; plateau_g: number | null }
+export interface SeismicCase { name: string; direction: string | null; spectrum: Spectrum | null }
+export interface SuggestedPier { pier: string; from_story: string; to_story: string; stories: number }
+export interface Suggested {
+  combos: SuggestedCombo[]; seismic_cases: SeismicCase[]; piers: SuggestedPier[];
+  /** A folder next to the model file for the results. */
+  out_dir: string | null;
+  /** What could not be read from the model. */
+  warnings: string[];
+}
+
+/** R and the δu factor last used with a model: offered back to confirm, never applied silently. */
+export interface LastUsed { r: number | null; drift_factor: number | null }
 
 export interface EtabsDisplacement {
   pier: string; hm_m: number; two_stories_m: number;
