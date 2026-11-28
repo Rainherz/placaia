@@ -337,7 +337,9 @@ def main(argv: list[str] | None = None) -> int:
     _json_arg(sm)
     dr = sub.add_parser("draw", help="dibujar en AutoCAD los detalles aprobados por el ingeniero (DXF si AutoCAD está cerrado)")
     dr.add_argument("--section", action="append", default=[], type=Path, help="sección (.json o .CDB) a dibujar; se puede repetir")
-    dr.add_argument("--approval", required=True, type=Path, help="archivo de aprobación firmado (nombre + CIP + huella de cada sección)")
+    dr.add_argument("--approval", type=Path, help="archivo de aprobación firmado (nombre + CIP + huella de cada sección)")
+    dr.add_argument("--borrador", action="store_true",
+                    help="dibujar sin aprobación, sellado BORRADOR - SIN APROBAR - NO VALIDO PARA CONSTRUCCION")
     dr.add_argument("--all-from", type=Path, help="resultado_design.json o resultado_building.json: dibuja todos sus grupos")
     dr.add_argument("--scale", type=float, default=0.01, help="unidades de dibujo por cm del detalle (0.01 = metros)")
     dr.add_argument("--origin", type=_point, help="punto de inserción X,Y (por defecto, a la derecha de lo ya dibujado)")
@@ -351,6 +353,10 @@ def main(argv: list[str] | None = None) -> int:
     m3.add_argument("--ifc", type=Path, help="escribir un IFC4 del edificio completo en este archivo")
     m3.add_argument("--story-height", type=float, default=3.0, help="altura de piso (m) si el resultado no trae las elevaciones")
     _json_arg(m3)
+
+    dg = sub.add_parser("diagram", help="diagramas de interacción P-M (SVG) de cada grupo diseñado")
+    dg.add_argument("--from", dest="from_dir", required=True, type=Path, help="carpeta de un diseño (resultado_*.json)")
+    _json_arg(dg)
 
     args = ap.parse_args(argv)
     if args.cmd == "watch":
@@ -407,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
 
         def work() -> tuple[dict, int]:
             return autocad_draw.draw(
-                args.section, args.approval, all_from=args.all_from, scale=args.scale, origin=args.origin,
+                args.section, args.approval, draft=args.borrador, all_from=args.all_from, scale=args.scale, origin=args.origin,
                 dimstyle=args.dimstyle, tie_bar=args.tie, dxf_out=args.dxf_out), 0
 
         if args.json:
@@ -418,6 +424,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"placaia: {e}", file=sys.stderr)
             return 2
         _print_draw(res)
+        return 0
+
+    if args.cmd == "diagram":
+        from . import diagram
+
+        def diagram_work() -> tuple[dict, int]:
+            return diagram.write_folder(str(args.from_dir)), 0
+
+        if args.json:
+            return _run_json(diagram_work)
+        res = diagram_work()[0]
+        print(f"{len(res['diagrams'])} diagramas · {res['index']}")
         return 0
 
     if args.cmd == "displacement":

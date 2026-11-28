@@ -387,3 +387,25 @@ def test_the_original_section_file_is_not_modified(tmp_path, acad):
     before = shutil.copy(sec, tmp_path / "copy.json")
     autocad_draw.draw([sec], _approval(tmp_path, [sec]))
     assert approvals.sha256_file(sec) == approvals.sha256_file(before)
+
+
+# ---- one-click draft (MVP) ------------------------------------------------------------------------
+
+
+def test_a_draft_draws_without_approval_and_every_detail_is_stamped_unapproved(two, acad):
+    _, a, b = two
+    out = autocad_draw.draw([a, b], None, draft=True)
+    assert out["mode"] == "autocad" and out["drawn"] == 2 and out["draft"] is True
+    assert out["engineer"] is None and out["cip"] is None
+    assert all(d["approval_id"] is None for d in out["details"])
+    titles = [t for t in acad.texts() if autocad_draw.DRAFT_STAMP in t]
+    assert len(titles) == 2
+
+
+def test_plans_without_approval_and_without_draft_are_refused(two, monkeypatch):
+    _, a, _ = two
+    _forbid_autocad(monkeypatch)
+    with pytest.raises(PermissionError, match="CIP"):
+        autocad_draw.draw([a], None)
+    with pytest.raises(ValueError, match="borrador"):
+        autocad_draw.draw([a], "aprobacion.json", draft=True)
