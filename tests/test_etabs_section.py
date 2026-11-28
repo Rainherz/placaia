@@ -160,6 +160,7 @@ def test_cores_are_stored_and_drawn_with_ties_callouts_and_level_title(tmp_path)
 @pytest.mark.parametrize("stories, title", [
     (["N1", "N2", "N3"], "PLACA P1 (1er @ 3er NIVEL)"), (["N7", "N12"], "PLACA P1 (7mo @ 12vo NIVEL)"),
     (["N2"], "PLACA P1 (2do NIVEL)"), (["Base"], "PLACA P1"),
+    (["Story1", "Story2", "Story3"], "PLACA P1 (1er @ 3er NIVEL)"),
 ])
 def test_level_titles_use_office_ordinals(stories, title):
     from placaia import dxf

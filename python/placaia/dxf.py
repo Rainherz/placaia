@@ -24,7 +24,9 @@ def write_section(wall: Wall, out: str | Path, name: str, title: str | None = No
 
 def level_title(name: str, stories: list[str]) -> str:
     """'PLACA P1 (1er @ 6to NIVEL)' from story names like N1..N6 (as in the office drawings)."""
-    nums = sorted(int(s[1:]) for s in stories if s[:1].upper() == "N" and s[1:].isdigit())
+    import re
+
+    nums = sorted(int(m.group(1)) for s in stories if (m := re.search(r"(\d+)$", s.strip())))  # N3, Story3, Piso 3
     if not nums:
         return f"PLACA {name}"
     nivel = lambda n: f"{n}{ORDINAL.get(n, 'vo')}"  # noqa: E731  11vo, 12vo, ...
