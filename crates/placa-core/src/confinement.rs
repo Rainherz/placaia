@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::criterio::{self, Advertencia, Criterio};
 use crate::section::Material;
 
 /// Minimum longitudinal ratio at wall ends used by the office: 1.6·√f'c / fy.
@@ -45,25 +46,77 @@ pub struct ConfinementResult {
     pub ash_across_h: (f64, f64),
     pub legs_across_b: u32,
     pub legs_across_h: u32,
+    /// Rules the result was computed with.
+    pub criterio: Criterio,
+    /// Largest centre-to-centre spacing between restrained bars along the wall (cm): `hx_max`
+    /// under E.060, additionally capped at 15 cm clear (15 + db) under the engineer's criterion.
+    pub hx_limit: f64,
 }
 
+/// Tie design with the rules the engine had before the engineer's criterion existed.
 pub fn design_confinement(i: &ConfinementInput) -> ConfinementResult {
+    design_confinement_with(i, Criterio::E060).0
+}
+
+/// Tie design under the chosen profile. Under `Criterio::Ingeniero`: so = 10 + (35 − hx)/3 without
+/// the 10 to 15 cm clamp, s_max = min(6·db, b/3, so) rounded down to the standard spacing list
+/// (CRIT-03-§2), and the restrained-bar spacing is limited to 15 cm clear (CRIT-02-§4.15cm).
+pub fn design_confinement_with(
+    i: &ConfinementInput,
+    criterio: Criterio,
+) -> (ConfinementResult, Vec<Advertencia>) {
     let (fc, fy) = (i.material.fc, i.material.fy);
-    let hx_max = (2.0 * i.b.min(i.h) / 3.0).min(35.0);
-    let so = so(i.hx);
-    let s_max = (6.0 * i.db_long).min(i.b.min(i.h) / 3.0).min(so);
-    let s = (s_max / 2.5).floor() * 2.5;
+    let ingeniero = criterio.is_ingeniero();
+    let mut warns = Vec::new();
+    let b_min = i.b.min(i.h);
+    let hx_max = if ingeniero {
+        criterio::hx_max(b_min)
+    } else {
+        (2.0 * b_min / 3.0).min(35.0)
+    };
+    let so = if ingeniero { criterio::so(i.hx) } else { so(i.hx) };
+    let s_max = if ingeniero {
+        criterio::s_max(i.db_long, b_min, i.hx)
+    } else {
+        (6.0 * i.db_long).min(b_min / 3.0).min(so)
+    };
+    let s = if ingeniero {
+        criterio::round_spacing_down(s_max).unwrap_or_else(|| {
+            warns.push(Advertencia::pendiente(
+                "CRIT-00-§7.redondeo",
+                format!(
+                    "s_max = {s_max:.2} cm es menor que 7.5 cm: la lista del criterio no lo cubre; se usó el múltiplo de 2.5 cm inferior."
+                ),
+            ));
+            (s_max / 2.5).floor() * 2.5
+        })
+    } else {
+        (s_max / 2.5).floor() * 2.5
+    };
+    if ingeniero && s > 15.0 + 1e-9 {
+        warns.push(Advertencia::e060(
+            "CRIT-03-§2.so-smax",
+            "E060_2009.21.6.4",
+            format!(
+                "s = {s} cm supera los 15 cm que E.060 admite para so: el criterio no acota so a 10–15 cm."
+            ),
+        ));
+    }
     let (bc, hc) = (i.b - 2.0 * i.cover_to_tie, i.h - 2.0 * i.cover_to_tie);
     let ag_ach = (i.b * i.h) / (bc * hc);
     let ash = |dim: f64| {
-        (
-            0.3 * (ag_ach - 1.0) * fc / fy * s * dim,
-            0.09 * s * dim * fc / fy,
-        )
+        if ingeniero {
+            criterio::av_min(ag_ach, s, dim, fc, fy)
+        } else {
+            (
+                0.3 * (ag_ach - 1.0) * fc / fy * s * dim,
+                0.09 * s * dim * fc / fy,
+            )
+        }
     };
     let (across_b, across_h) = (ash(bc), ash(hc));
     let legs = |a: (f64, f64)| ((a.0.max(a.1) / i.tie_area) - 1e-9).ceil().max(2.0) as u32;
-    ConfinementResult {
+    let result = ConfinementResult {
         hx_max,
         hx_ok: i.hx <= hx_max,
         so,
@@ -73,7 +126,14 @@ pub fn design_confinement(i: &ConfinementInput) -> ConfinementResult {
         ash_across_h: across_h,
         legs_across_b: legs(across_b),
         legs_across_h: legs(across_h),
-    }
+        criterio,
+        hx_limit: if ingeniero {
+            criterio::separacion_restringida_max(hx_max, i.db_long)
+        } else {
+            hx_max
+        },
+    };
+    (result, warns)
 }
 
 /// Transverse reinforcement an end of the wall gets.
@@ -173,5 +233,93 @@ mod end_detail_tests {
     fn a_ratio_equal_to_the_limit_does_not_exceed_it() {
         let r = end_detail(false, rho_limit_ordinary(&MAT), &MAT);
         assert_eq!(r.detail, EndDetail::None);
+    }
+}
+
+#[cfg(test)]
+mod criterio_tests {
+    use super::*;
+    use crate::criterio::TipoAdvertencia;
+
+    const MAT: Material = Material {
+        fc: 350.0,
+        fy: 4200.0,
+    };
+
+    /// Core of the predimensioning sheet: 30 cm wall, 5/8" bars, hx = 11 cm, 3/8" ties (0.71 cm²).
+    fn core(b: f64, h: f64) -> ConfinementInput {
+        ConfinementInput {
+            b,
+            h,
+            cover_to_tie: 2.0,
+            db_long: 1.5875,
+            hx: 11.0,
+            tie_area: 0.71,
+            material: MAT,
+        }
+    }
+
+    #[test]
+    fn crit_03_s2_so_and_smax_reproduce_the_sheet_and_round_down_to_the_list() {
+        // so = 18 (not clamped to 15), s_max = min(9.525, 30/3, 18) = 9.525 -> 7.5 from the list.
+        let (r, warns) = design_confinement_with(&core(30.0, 40.0), Criterio::Ingeniero);
+        assert!((r.so - 18.0).abs() < 1e-12);
+        assert!((r.s_max - 9.525).abs() < 1e-9);
+        assert_eq!(r.s, 7.5);
+        assert!(warns.is_empty(), "{warns:?}");
+        // E.060 as before: so clamped to 15, s on the 2.5 cm grid.
+        let old = design_confinement(&core(30.0, 40.0));
+        assert_eq!((old.so, old.s), (15.0, 7.5));
+        assert_eq!(old.criterio, Criterio::E060);
+    }
+
+    #[test]
+    fn crit_03_s2_hx_max_is_two_thirds_of_b_up_to_35_cm() {
+        let (r, _) = design_confinement_with(&core(25.0, 75.0), Criterio::Ingeniero);
+        assert!((r.hx_max - 25.0 * 2.0 / 3.0).abs() < 1e-12);
+        let (wide, _) = design_confinement_with(&core(90.0, 120.0), Criterio::Ingeniero);
+        assert_eq!(wide.hx_max, 35.0);
+        assert!(r.hx_ok && !design_confinement_with(&ConfinementInput { hx: 20.0, ..core(25.0, 75.0) }, Criterio::Ingeniero).0.hx_ok);
+    }
+
+    #[test]
+    fn crit_03_s2_tie_area_follows_the_sheet_expressions() {
+        // 25 x 75 core: bc = 21, hc = 71. With s = 7.5 (list value below s_max = 8.33):
+        // Av2 across hc = 0.09·7.5·71·350/4200 = 3.994 cm² -> 6 legs of 3/8".
+        let (r, _) = design_confinement_with(&core(25.0, 75.0), Criterio::Ingeniero);
+        assert_eq!(r.s, 7.5);
+        assert!((r.ash_across_h.1 - 0.09 * 7.5 * 71.0 * 350.0 / 4200.0).abs() < 1e-9);
+        let ratio = (25.0 * 75.0) / (21.0 * 71.0);
+        assert!((r.ash_across_h.0 - 0.3 * (ratio - 1.0) * 350.0 / 4200.0 * 7.5 * 71.0).abs() < 1e-9);
+        assert_eq!(r.legs_across_h, 6);
+    }
+
+    #[test]
+    fn crit_02_s4_restrained_bars_are_limited_to_15_cm_clear_along_the_wall() {
+        let (r, _) = design_confinement_with(&core(90.0, 120.0), Criterio::Ingeniero);
+        assert_eq!(r.hx_max, 35.0);
+        assert!((r.hx_limit - (15.0 + 1.5875)).abs() < 1e-9);
+        // Under E.060 nothing tightens hx_max.
+        assert_eq!(design_confinement(&core(90.0, 120.0)).hx_limit, 35.0);
+    }
+
+    #[test]
+    fn small_bars_whose_smax_is_under_7_5_cm_raise_a_pending_warning() {
+        // 3/8" core bars: 6·0.95 = 5.7 cm; the list has nothing below 7.5.
+        let (r, warns) = design_confinement_with(&ConfinementInput { db_long: 0.95, ..core(30.0, 40.0) }, Criterio::Ingeniero);
+        assert_eq!(r.s, 5.0);
+        let w = warns.iter().find(|w| w.criterio == "CRIT-00-§7.redondeo").expect("warning");
+        assert_eq!(w.tipo, TipoAdvertencia::Pendiente);
+    }
+
+    #[test]
+    fn a_so_above_15_cm_that_the_engineer_does_not_cap_is_named_against_e060() {
+        // Wide core and thick wall (b/3 = 20), 1" bars (6·2.54 = 15.2): s_max 15.2 -> 15 passes; with hx = 5,
+        // 6·db = 22.8 and so = 20: s = 20 > 15.
+        let input = ConfinementInput { hx: 5.0, db_long: 3.8, ..core(60.0, 90.0) };
+        let (r, warns) = design_confinement_with(&input, Criterio::Ingeniero);
+        assert_eq!(r.s, 20.0);
+        let w = warns.iter().find(|w| w.tipo == TipoAdvertencia::E060).expect("E.060 warning");
+        assert_eq!(w.articulo, Some("E060_2009.21.6.4"));
     }
 }

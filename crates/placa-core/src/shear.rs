@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::check::{PierForce, SignConvention};
+use crate::criterio::{self, Advertencia, Criterio};
 use crate::interaction::{Axis, interaction};
 use crate::section::{Material, Section};
 use crate::web::web_requirement;
@@ -91,11 +92,167 @@ pub struct ShearResult {
     pub critical_height: Option<f64>,
     /// Whether the Mn/Mua amplification was applied at this story.
     pub amplified: bool,
+    /// Rules the result was computed with.
+    pub criterio: Criterio,
+    /// Effective depth d (cm) of the engineer's expressions (0 under E.060, which uses Acw).
+    pub d: f64,
+    /// Area of the horizontal legs, ramales · Ab (cm²).
+    pub av: f64,
 }
 
 const PHI: f64 = 0.85;
 
+/// Shear design with the E.060 rules the engine had before the engineer's criterion existed.
 pub fn design_shear(i: &ShearInput) -> ShearResult {
+    design_shear_e060(i)
+}
+
+/// Shear design under the chosen profile, with the warnings the engineer's criterion raises
+/// (`Criterio::E060` never warns).
+pub fn design_shear_with(i: &ShearInput, criterio: Criterio) -> (ShearResult, Vec<Advertencia>) {
+    match criterio {
+        Criterio::E060 => (design_shear_e060(i), Vec::new()),
+        Criterio::Ingeniero => design_shear_ingeniero(i),
+    }
+}
+
+/// In-plane shear of the engineer's sheet (CRIT-03-§1.2-2): Vu_d = Vu·min(Mn/Mua, R) at every
+/// level, Vc = 0.53·√f'c·b·d with b the web thickness and d = 0.8·Lm, Vs = Vu_d/0.85 − Vc and
+/// s = Av·fy·d/Vs rounded down to the standard list (CRIT-00-§7). What the sheet does not check
+/// (Vn limit, minimum horizontal ratio, maximum spacing) is compared with E.060 and reported.
+fn design_shear_ingeniero(i: &ShearInput) -> (ShearResult, Vec<Advertencia>) {
+    let mut warns = Vec::new();
+    let acw = i.web_area.unwrap_or(i.thickness * i.lm * 100.0);
+    let d = 0.8 * acw / i.thickness;
+    let out = criterio::corte_alma(&criterio::CorteIn {
+        vu: i.vua,
+        mn: i.mn,
+        mua: i.mua,
+        r: i.r,
+        fc: i.material.fc,
+        fy: i.material.fy,
+        b: i.thickness,
+        d,
+        ramales: i.layers,
+        ab: i.bar_area,
+    });
+    let critical_height = i.critical.map(|c| {
+        let (m, v) = c.base.map_or((i.mua, i.vua), |b| (b.mua, b.vua));
+        (critical_height(i.lm, m, v, c.two_stories), c.z_bottom)
+    });
+    if let Some((h, z)) = critical_height
+        && z >= h
+    {
+        warns.push(Advertencia::info(
+            "CRIT-03-§1.2-2",
+            format!(
+                "El criterio amplifica el cortante en todos los niveles con el Mn/Mua propio; este piso (z = {z:.2} m) \
+                 está sobre la altura crítica ({h:.2} m) donde E.060 21.9.5.3 no lo amplifica (más conservador)."
+            ),
+        ));
+    }
+    if out.factor < 1.0 {
+        warns.push(Advertencia::e060(
+            "CRIT-03-§1.2-2",
+            "E060_2009.21.9.5.3",
+            format!(
+                "Mn/Mua = {:.2} es menor que 1: la hoja no acota el factor y el cortante de diseño queda por debajo del actuante.",
+                out.factor
+            ),
+        ));
+    }
+    let top = criterio::ESPACIAMIENTOS_CM[criterio::ESPACIAMIENTOS_CM.len() - 1];
+    let (spacing_required, spacing) = match out.s {
+        Some(s) => match criterio::round_spacing_down(s) {
+            Some(v) => (s, v),
+            None => {
+                warns.push(Advertencia::pendiente(
+                    "CRIT-00-§7.redondeo",
+                    format!(
+                        "El espaciamiento calculado ({s:.1} cm) es menor que 7.5 cm: ningún valor de la lista lo cubre; \
+                         aumenta el diámetro o los ramales."
+                    ),
+                ));
+                (s, 0.0)
+            }
+        },
+        None => {
+            warns.push(Advertencia::pendiente(
+                "CRIT-03-§1.vs-cero",
+                format!(
+                    "Vs = {:.2} tonf ≤ 0: la fórmula del criterio daría un espaciamiento negativo y no dice qué hacer; \
+                     se reporta el tope de la lista ({top} cm) y no se agrega armadura por resistencia.",
+                    out.vs
+                ),
+            ));
+            (top, top)
+        }
+    };
+    let web = web_requirement(out.vu_d, acw, i.thickness, &i.material);
+    let layers = i.layers as f64;
+    let rho_h_provided = (spacing > 0.0).then(|| layers * i.bar_area / (i.thickness * spacing));
+    if let Some(rp) = rho_h_provided {
+        if rp + 1e-12 < web.rho_h_min {
+            warns.push(Advertencia::e060(
+                "CRIT-03-§1.no-verifica",
+                if web.above_threshold {
+                    "E060_2009.11.10.7"
+                } else {
+                    "E060_2009.11.10.10"
+                },
+                format!(
+                    "ρh = {rp:.5} queda bajo el mínimo de E.060 ({:.4}): la hoja del ingeniero no verifica la cuantía horizontal mínima.",
+                    web.rho_h_min
+                ),
+            ));
+        }
+        if spacing > web.spacing_max + 1e-9 {
+            warns.push(Advertencia::e060(
+                "CRIT-03-§1.no-verifica",
+                "E060_2009.11.10.7",
+                format!(
+                    "s = {spacing} cm supera el espaciamiento máximo de E.060 ({:.1} cm): la hoja no lo verifica.",
+                    web.spacing_max
+                ),
+            ));
+        }
+    }
+    let vn_max = 2.6 * i.material.fc.sqrt() * acw / 1000.0;
+    let within_max_strength = out.vu_d / PHI <= vn_max;
+    if !within_max_strength {
+        warns.push(Advertencia::e060(
+            "CRIT-03-§1.no-verifica",
+            "E060_2009.11.10",
+            format!(
+                "Vu/φ = {:.1} tonf supera el límite de E.060 2.6·√f'c·Acw = {vn_max:.1} tonf: la hoja no verifica el límite de Vn.",
+                out.vu_d / PHI
+            ),
+        ));
+    }
+    let result = ShearResult {
+        amplification: out.factor,
+        vu: out.vu_d,
+        alpha_c: 0.53,
+        vc: out.vc,
+        vs: out.vs.max(0.0),
+        rho_h: layers * i.bar_area / (i.thickness * spacing_required),
+        rho_h_min: web.rho_h_min,
+        vu_threshold: web.vu_threshold,
+        rho_h_provided,
+        spacing_required,
+        spacing_max: top,
+        spacing,
+        within_max_strength,
+        critical_height: critical_height.map(|(h, _)| h),
+        amplified: true,
+        criterio: Criterio::Ingeniero,
+        d,
+        av: out.av,
+    };
+    (result, warns)
+}
+
+fn design_shear_e060(i: &ShearInput) -> ShearResult {
     let base = i.critical.and_then(|c| c.base);
     let (ref_mua, ref_vua, ref_mn) = match base {
         Some(b) => (b.mua, b.vua, b.mn),
@@ -150,6 +307,9 @@ pub fn design_shear(i: &ShearInput) -> ShearResult {
         within_max_strength: vu / PHI <= vn_max,
         critical_height,
         amplified,
+        criterio: Criterio::E060,
+        d: 0.0,
+        av: i.layers as f64 * i.bar_area,
     }
 }
 
@@ -410,5 +570,126 @@ mod web_minimum_tests {
         });
         assert_eq!(r.spacing_max, 40.0);
         assert!(r.spacing <= 40.0);
+    }
+}
+
+#[cfg(test)]
+mod criterio_tests {
+    use super::*;
+    use crate::criterio::TipoAdvertencia;
+
+    /// P2C sheet, direction 2-2: 30 x 150 cm wall, f'c 350, fy 4200, two curtains of 1/2" (π·d²/4).
+    fn p2c() -> ShearInput {
+        ShearInput {
+            vua: 22.84,
+            mua: 94.0,
+            mn: 200.0,
+            r: 6.0,
+            hm: 34.5,
+            lm: 1.5,
+            thickness: 30.0,
+            material: Material {
+                fc: 350.0,
+                fy: 4200.0,
+            },
+            bar_area: 1.267,
+            layers: 2,
+            critical: None,
+            web_area: None,
+        }
+    }
+
+    #[test]
+    fn crit_03_s1_2_2_the_engineer_profile_reproduces_the_p2c_sheet() {
+        let (r, warns) = design_shear_with(&p2c(), Criterio::Ingeniero);
+        assert_eq!(r.criterio, Criterio::Ingeniero);
+        assert!((r.amplification - 200.0 / 94.0).abs() < 1e-9);
+        assert!((r.vu - 48.60).abs() < 0.01, "{}", r.vu);
+        assert!((r.vc - 35.70).abs() < 0.01, "{}", r.vc);
+        assert!((r.vs - 21.48).abs() < 0.02, "{}", r.vs);
+        assert!((r.d - 120.0).abs() < 1e-9 && (r.av - 2.534).abs() < 1e-9);
+        assert!((r.spacing_required - 59.4).abs() < 0.1, "{}", r.spacing_required);
+        // 59.4 cm is above the list: its largest value, 25 cm.
+        assert_eq!((r.spacing, r.spacing_max), (25.0, 25.0));
+        assert!(r.amplified && r.within_max_strength);
+        assert!(warns.is_empty(), "{warns:?}");
+    }
+
+    #[test]
+    fn crit_03_s1_s_final_rounds_down_to_the_list() {
+        // More shear: s falls below 25; the list value is never above the computed one.
+        let (r, _) = design_shear_with(&ShearInput { vua: 60.0, mua: 300.0, mn: 600.0, ..p2c() }, Criterio::Ingeniero);
+        assert!(r.spacing_required < 25.0 && r.spacing > 0.0);
+        assert!(r.spacing <= r.spacing_required + 1e-9);
+        assert!((r.spacing * 2.0 % 5.0).abs() < 1e-9, "on the 2.5 cm list: {}", r.spacing);
+    }
+
+    #[test]
+    fn crit_03_s1_vs_zero_is_reported_as_pending_not_assumed_silently() {
+        let (r, warns) =
+            design_shear_with(&ShearInput { vua: 1.0, mua: 100.0, mn: 100.0, ..p2c() }, Criterio::Ingeniero);
+        assert!(r.vs == 0.0 && r.spacing == 25.0);
+        let w = warns.iter().find(|w| w.criterio == "CRIT-03-§1.vs-cero").expect("pending warning");
+        assert_eq!(w.tipo, TipoAdvertencia::Pendiente);
+    }
+
+    #[test]
+    fn crit_03_s1_below_7_5_cm_no_list_value_fits() {
+        // A single thin curtain against a huge demand: s < 7.5.
+        let (r, warns) = design_shear_with(
+            &ShearInput { vua: 150.0, mua: 300.0, mn: 600.0, bar_area: 0.71, layers: 1, ..p2c() },
+            Criterio::Ingeniero,
+        );
+        assert!(r.spacing_required < 7.5 && r.spacing == 0.0 && r.rho_h_provided.is_none());
+        assert!(warns.iter().any(|w| w.criterio == "CRIT-00-§7.redondeo"));
+    }
+
+    #[test]
+    fn engineer_less_strict_than_e060_names_the_article() {
+        // Low shear (Vs <= 0): the sheet asks for nothing horizontal, 25 cm with one 3/8" curtain gives
+        // rho_h = 0.71/(30·25) = 0.00095, under the 0.0020 minimum of the low-shear web article.
+        let (_, warns) = design_shear_with(
+            &ShearInput { vua: 1.0, mua: 100.0, mn: 100.0, bar_area: 0.71, layers: 1, ..p2c() },
+            Criterio::Ingeniero,
+        );
+        let w = warns
+            .iter()
+            .find(|w| w.tipo == TipoAdvertencia::E060 && w.articulo == Some("E060_2009.11.10.10"))
+            .expect("E.060 11.10.10 warning");
+        assert_eq!(w.criterio, "CRIT-03-§1.no-verifica");
+    }
+
+    #[test]
+    fn a_factor_below_one_is_applied_and_reported_against_e060() {
+        // Mn < Mua is not capped from below by the sheet: Vu_d < Vu_act.
+        let (r, warns) =
+            design_shear_with(&ShearInput { mn: 80.0, mua: 100.0, ..p2c() }, Criterio::Ingeniero);
+        assert!((r.amplification - 0.8).abs() < 1e-12 && (r.vu - 22.84 * 0.8).abs() < 1e-9);
+        assert!(warns.iter().any(|w| w.articulo == Some("E060_2009.21.9.5.3")));
+    }
+
+    #[test]
+    fn the_engineer_amplifies_at_every_level_and_says_where_e060_would_not() {
+        let high = ShearInput {
+            critical: Some(CriticalHeight { z_bottom: 20.0, two_stories: 5.6, base: None }),
+            ..p2c()
+        };
+        let (r, warns) = design_shear_with(&high, Criterio::Ingeniero);
+        assert!(r.amplified && r.amplification > 2.0);
+        assert!(warns.iter().any(|w| w.tipo == TipoAdvertencia::Info && w.mensaje.contains("21.9.5.3")));
+        // The E.060 profile of the same input is today's behaviour: no amplification above the critical height.
+        let (e, none) = design_shear_with(&high, Criterio::E060);
+        assert!(!e.amplified && e.amplification == 1.0 && none.is_empty());
+        assert_eq!(e, design_shear(&high));
+    }
+
+    #[test]
+    fn the_e060_profile_is_bit_identical_to_the_legacy_entry_point() {
+        for vua in [5.0, 22.84, 100.0] {
+            let i = ShearInput { vua, ..p2c() };
+            let (r, _) = design_shear_with(&i, Criterio::E060);
+            assert_eq!(r, design_shear(&i));
+            assert_eq!(r.criterio, Criterio::E060);
+        }
     }
 }

@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::criterio::{self, Advertencia, Criterio};
 use crate::section::Material;
 
 /// kg/cm² to MPa.
@@ -135,8 +136,21 @@ fn direction(
     }
 }
 
-/// Checks the distributed steel of a web against the minimum ratios and the spacing limit.
+/// Checks the distributed steel of a web against the minimum ratios and the spacing limit
+/// (E.060 rules, as the engine always did).
 pub fn check_web(i: &WebInput) -> Result<WebCheck, String> {
+    check_web_with(i, Criterio::E060).map(|(check, _)| check)
+}
+
+/// Web check under the chosen profile. Under `Criterio::Ingeniero` the vertical ratio must reach
+/// 0.0025 whatever the shear (CRIT-02-§2) and the horizontal steel has no minimum of its own
+/// (CRIT-03-§1.no-verifica): the E.060 minimum ratio and spacing are then reported as warnings
+/// naming the article instead of failing the check, and `requirement` keeps the E.060 values as
+/// a reference except for the vertical ratio.
+pub fn check_web_with(
+    i: &WebInput,
+    criterio: Criterio,
+) -> Result<(WebCheck, Vec<Advertencia>), String> {
     let finite_positive = |v: f64| v.is_finite() && v > 0.0;
     if !(finite_positive(i.acw) && finite_positive(i.thickness) && i.vu.is_finite() && i.vu >= 0.0)
     {
@@ -147,30 +161,76 @@ pub fn check_web(i: &WebInput) -> Result<WebCheck, String> {
             return Err("área, espaciamiento y capas de las barras deben ser positivos".into());
         }
     }
-    let requirement = web_requirement(i.vu, i.acw, i.thickness, &i.material);
+    let mut requirement = web_requirement(i.vu, i.acw, i.thickness, &i.material);
+    if !criterio.is_ingeniero() {
+        let horizontal = i.horizontal.map(|s| {
+            direction(&s, i.thickness, requirement.rho_h_min, requirement.spacing_max)
+        });
+        let vertical = i.vertical.map(|s| {
+            direction(&s, i.thickness, requirement.rho_v_min, requirement.spacing_max)
+        });
+        let ok = horizontal.iter().chain(vertical.iter()).all(|d| d.ok);
+        return Ok((
+            WebCheck {
+                requirement,
+                horizontal,
+                vertical,
+                ok,
+            },
+            Vec::new(),
+        ));
+    }
+    // The engineer's rules: ρv ≥ 0.0025 always; no horizontal minimum, no spacing limit.
+    let e060 = requirement;
+    requirement.rho_v_min = criterio::RHO_V_ALMA;
+    let mut warns = Vec::new();
+    let mut reference = |d: DirectionCheck, name: &str, horizontal: bool| -> DirectionCheck {
+        if horizontal && d.rho_provided + TOL < e060.rho_h_min {
+            warns.push(Advertencia::e060(
+                "CRIT-03-§1.no-verifica",
+                if e060.above_threshold {
+                    "E060_2009.11.10.7"
+                } else {
+                    "E060_2009.11.10.10"
+                },
+                format!(
+                    "{name}: ρh = {:.5} queda bajo el mínimo de E.060 ({:.4}); el criterio no pide cuantía horizontal mínima.",
+                    d.rho_provided, e060.rho_h_min
+                ),
+            ));
+        }
+        if d.spacing > e060.spacing_max + TOL {
+            warns.push(Advertencia::e060(
+                "CRIT-03-§1.no-verifica",
+                "E060_2009.11.10.7",
+                format!(
+                    "{name}: s = {} cm supera el espaciamiento máximo de E.060 ({:.1} cm); el criterio no lo acota.",
+                    d.spacing, e060.spacing_max
+                ),
+            ));
+        }
+        d
+    };
     let horizontal = i.horizontal.map(|s| {
-        direction(
-            &s,
-            i.thickness,
-            requirement.rho_h_min,
-            requirement.spacing_max,
-        )
+        let mut d = direction(&s, i.thickness, 0.0, e060.spacing_max);
+        d.ok = true;
+        reference(d, "acero horizontal", true)
     });
     let vertical = i.vertical.map(|s| {
-        direction(
-            &s,
-            i.thickness,
-            requirement.rho_v_min,
-            requirement.spacing_max,
-        )
+        let mut d = direction(&s, i.thickness, criterio::RHO_V_ALMA, e060.spacing_max);
+        d.ok = d.rho_provided >= criterio::RHO_V_ALMA - TOL;
+        reference(d, "acero vertical", false)
     });
     let ok = horizontal.iter().chain(vertical.iter()).all(|d| d.ok);
-    Ok(WebCheck {
-        requirement,
-        horizontal,
-        vertical,
-        ok,
-    })
+    Ok((
+        WebCheck {
+            requirement,
+            horizontal,
+            vertical,
+            ok,
+        },
+        warns,
+    ))
 }
 
 #[cfg(test)]
@@ -307,5 +367,71 @@ mod tests {
             ..bad
         };
         assert!(check_web(&zero).is_err());
+    }
+}
+
+#[cfg(test)]
+mod criterio_tests {
+    use super::*;
+    use crate::criterio::TipoAdvertencia;
+
+    const MAT: Material = Material {
+        fc: 350.0,
+        fy: 4200.0,
+    };
+
+    fn input(vu: f64, horizontal: (f64, f64), vertical: (f64, f64)) -> WebInput {
+        let steel = |(bar_area, spacing): (f64, f64)| DistributedSteel {
+            bar_area,
+            spacing,
+            layers: 2,
+        };
+        WebInput {
+            vu,
+            acw: 30.0 * 150.0,
+            thickness: 30.0,
+            material: MAT,
+            horizontal: Some(steel(horizontal)),
+            vertical: Some(steel(vertical)),
+        }
+    }
+
+    #[test]
+    fn crit_02_s2_the_vertical_ratio_must_reach_0_0025_even_at_low_shear() {
+        // P4A web: 3/8" (0.71) two curtains at 17.5 cm over 30 cm: ρv = 0.00270 passes;
+        // at 25 cm ρv = 0.00189 < 0.0025 fails, although E.060 only asks 0.0015 at low shear.
+        let (ok, _) = check_web_with(&input(5.0, (0.71, 17.5), (0.71, 17.5)), Criterio::Ingeniero).unwrap();
+        let v = ok.vertical.unwrap();
+        assert!((v.rho_provided - 0.0027048).abs() < 1e-6 && v.rho_required == 0.0025 && v.ok);
+        let (bad, _) = check_web_with(&input(5.0, (0.71, 17.5), (0.71, 25.0)), Criterio::Ingeniero).unwrap();
+        assert!(!bad.vertical.unwrap().ok && !bad.ok);
+        let (e060, _) = check_web_with(&input(5.0, (0.71, 17.5), (0.71, 25.0)), Criterio::E060).unwrap();
+        assert!(e060.vertical.unwrap().ok, "E.060 at low shear only asks 0.0015");
+    }
+
+    #[test]
+    fn crit_03_s1_no_verifica_horizontal_minimum_becomes_an_e060_warning() {
+        // Low shear (5 tonf), one 3/8" curtain pair at 25 cm: ρh = 0.00189 < 0.0020 (E.060 11.10.10).
+        let (c, warns) = check_web_with(&input(5.0, (0.71, 25.0), (0.71, 17.5)), Criterio::Ingeniero).unwrap();
+        assert!(c.horizontal.unwrap().ok && c.ok, "the criterion does not fail it");
+        let w = warns.iter().find(|w| w.articulo == Some("E060_2009.11.10.10")).expect("warning");
+        assert_eq!((w.criterio, w.tipo), ("CRIT-03-§1.no-verifica", TipoAdvertencia::E060));
+        // Under E.060 the same steel fails.
+        let (e060, none) = check_web_with(&input(5.0, (0.71, 25.0), (0.71, 17.5)), Criterio::E060).unwrap();
+        assert!(!e060.horizontal.unwrap().ok && none.is_empty());
+    }
+
+    #[test]
+    fn spacing_above_the_e060_limit_is_reported_not_failed() {
+        // 35 cm bars on a 30 cm web exceed min(3·30, 40) = 40? no: 35 < 40; use 45 cm.
+        let (c, warns) = check_web_with(&input(5.0, (5.1, 45.0), (5.1, 45.0)), Criterio::Ingeniero).unwrap();
+        assert!(c.ok);
+        assert!(warns.iter().filter(|w| w.mensaje.contains("espaciamiento máximo")).count() == 2);
+    }
+
+    #[test]
+    fn the_e060_profile_matches_the_legacy_check() {
+        let i = input(40.0, (0.71, 20.0), (0.71, 20.0));
+        assert_eq!(check_web_with(&i, Criterio::E060).unwrap().0, check_web(&i).unwrap());
     }
 }
