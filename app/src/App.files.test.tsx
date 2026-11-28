@@ -76,7 +76,7 @@ afterEach(cleanup);
 describe("opening files in the desktop app", () => {
   it("offers .CDB and .json in the section dialog and loads a PlacaIA section with the forces table", async () => {
     pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1.json`).mockResolvedValueOnce(String.raw`C:\obra\forces.csv`);
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
     await screen.findByRole("button", { name: "P1.json" });
     expect(pickFile).toHaveBeenCalledWith("Sección CSiCOL (.CDB) o sección PlacaIA desde ETABS (.json)", expect.arrayContaining(["CDB", "cdb", "json"]));
@@ -93,7 +93,7 @@ describe("opening files in the desktop app", () => {
   it("opens a section .json that carries its forces from that one file", async () => {
     stored = true;
     pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1.json`);
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
     expect(await screen.findByText("Fuerzas · en el archivo de sección")).toBeTruthy();
     expect(openProject).toHaveBeenCalledTimes(1);
@@ -104,7 +104,7 @@ describe("opening files in the desktop app", () => {
 
   it("still needs the forces table for a CSiCOL .CDB", async () => {
     pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1A.CDB`).mockResolvedValueOnce(String.raw`C:\obra\forces.xlsx`);
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
     await screen.findByRole("button", { name: "P1A.CDB" });
     expect(openProject).not.toHaveBeenCalled();
@@ -114,7 +114,7 @@ describe("opening files in the desktop app", () => {
 
   it("refuses a section file of another type without calling the backend", async () => {
     pickFile.mockResolvedValueOnce(String.raw`C:\obra\notas.txt`);
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/\.CDB.*\.json/);
     expect(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" })).toBeTruthy(); // nothing was kept
@@ -124,7 +124,7 @@ describe("opening files in the desktop app", () => {
   it("refuses a forces file that is not a spreadsheet or CSV", async () => {
     pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1.json`);
     pickFile.mockResolvedValueOnce(String.raw`C:\obra\forces.json`);
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
     await screen.findByRole("button", { name: "P1.json" });
     await screen.findByText(/elige también la tabla/); // the .json alone had no forces
@@ -139,7 +139,7 @@ describe("drawing the approved design in AutoCAD", () => {
   it("sends the signed approval and the opened section file to AutoCAD right after the engineer signs", async () => {
     stored = true;
     pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1.json`);
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
     fireEvent.click(await screen.findByRole("button", { name: "Continuar" }));
     fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));
@@ -159,7 +159,7 @@ describe("drawing the approved design in AutoCAD", () => {
   it("draws the opened section as an unsigned draft without recording any approval", async () => {
     stored = true;
     pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1.json`);
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
     fireEvent.click(await screen.findByRole("button", { name: "Continuar" }));
     fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));

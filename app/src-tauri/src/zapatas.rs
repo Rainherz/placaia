@@ -258,6 +258,40 @@ pub fn open_in_browser(url: &str) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| format!("No se pudo abrir el navegador: {e}"))
 }
 
+/// Open a local report page (the design's `.html` diagrams) with the system's default program.
+/// Only an existing `.html` file is accepted: the path goes to the operating system as given.
+pub fn open_file(path: &str) -> Result<(), String> {
+    let path = path.trim();
+    let p = Path::new(path);
+    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm")) {
+        return Err("Solo se abren páginas .html generadas por el diseño.".into());
+    }
+    if !p.is_file() {
+        return Err(format!("No existe el archivo {path}."));
+    }
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("explorer");
+        c.arg(path).creation_flags(0x0800_0000);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(path);
+        c
+    };
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(path);
+        c
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.spawn().map(|_| ()).map_err(|e| format!("No se pudo abrir el archivo: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,6 +338,12 @@ mod tests {
             c
         };
         c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    }
+
+    #[test]
+    fn only_an_existing_html_page_is_opened_as_a_file() {
+        assert!(open_file("C:/x/programa.exe").unwrap_err().contains(".html"));
+        assert!(open_file("C:/no/existe/diagramas.html").unwrap_err().contains("No existe"));
     }
 
     #[test]

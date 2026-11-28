@@ -295,6 +295,19 @@ pub async fn model3d_load(app: tauri::AppHandle, dir: String) -> Result<serde_js
     off_ui(move || etabs::model3d(&cli.program, &dir)).await
 }
 
+/// Interaction diagrams of a design folder: written with `placaia diagram`, returns the index page's path.
+#[tauri::command]
+pub async fn etabs_diagrams(app: tauri::AppHandle, dir: String) -> Result<String, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::diagrams(&cli.program, &dir)).await
+}
+
+/// Open a generated `.html` page (the diagrams) with the system's default program.
+#[tauri::command]
+pub fn open_report_page(path: String) -> Result<(), String> {
+    zapatas::open_file(&path)
+}
+
 /// One IFC4 file for the whole building, for Revit.
 #[tauri::command]
 pub async fn model3d_export_ifc(

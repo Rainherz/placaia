@@ -490,11 +490,7 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
   return (
     <section className="step-page etabs-step">
       <h1>Diseña desde el modelo abierto en ETABS</h1>
-      <p className="lede">
-        PlacaIA lee el modelo analizado que tienes abierto en ETABS, propone las combinaciones y los casos sísmicos, agrupa los
-        pisos y calcula el armado de cada placa con el motor de cálculo. Todo lo detectado se puede cambiar; R y el factor de δu
-        los confirmas tú. Nada se escribe en ETABS ni se aprueba sin tu firma.
-      </p>
+      <p className="lede">Lee el modelo analizado abierto en ETABS y diseña cada placa con el motor. Nada se escribe en ETABS ni se aprueba sin tu firma.</p>
       {!desktop && <p className="muted">Disponible en la app de escritorio, en un equipo con ETABS abierto.</p>}
 
       <div className="actions etabs-read">

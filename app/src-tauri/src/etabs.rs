@@ -377,6 +377,9 @@ pub struct Advertencia {
     pub articulo: Option<String>,
     #[serde(deserialize_with = "null_default")]
     pub mensaje: String,
+    /// How many cases the engine folded into this one line (warnings arrive grouped per rule).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub casos: Option<u32>,
 }
 
 /// A criterion of the engineer's repository with its source and status (never verified by PlacaIA).
@@ -649,6 +652,20 @@ pub fn model3d(cli: &str, dir: &str) -> Result<Value, String> {
         return Err(format!("La respuesta de placaia no es un modelo 3D del formato esperado ({MODEL3D_FORMAT})."));
     }
     Ok(doc)
+}
+
+/// Write the interaction diagrams of a design folder (`placaia diagram --from DIR`) and return the path of the
+/// index page (`diagramas_interaccion.html`). Reads result files only: no ETABS needed.
+pub fn diagrams(cli: &str, dir: &str) -> Result<String, String> {
+    if dir.trim().is_empty() {
+        return Err("Elige la carpeta de salida del diseño.".into());
+    }
+    let doc = run_cli(cli, &["diagram".into(), format!("--from={}", dir.trim()), "--json".into()])?;
+    doc.get("index")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|p| !p.trim().is_empty())
+        .ok_or_else(|| "placaia no informó de la página de diagramas escrita.".to_string())
 }
 
 /// What `placaia model3d --ifc` wrote.
@@ -1307,6 +1324,31 @@ mod tests {
     fn model3d_reports_a_folder_without_results_as_the_cli_says_it() {
         let cli = FakeCli::new("m3d_err", r#"{"error":"no hay archivos resultado_*.json en C:/x","kind":"error"}"#, "", 2);
         assert_eq!(model3d(&cli.program, "C:/x").unwrap_err(), "placaia: no hay archivos resultado_*.json en C:/x");
+    }
+
+    #[test]
+    fn diagrams_asks_for_the_folder_and_returns_the_index_page() {
+        let cli = FakeCli::ok("diag", r#"{"diagrams":[{"pier":"P1"}],"index":"C:/out/diagramas_interaccion.html"}"#);
+        assert_eq!(diagrams(&cli.program, " C:/out ").unwrap(), "C:/out/diagramas_interaccion.html");
+        let calls = cli.calls();
+        assert!(calls.contains("diagram") && calls.contains("--from=C:/out") && calls.contains("--json"), "{calls}");
+    }
+
+    #[test]
+    fn diagrams_refuses_a_blank_folder_and_an_answer_without_the_index() {
+        let cli = FakeCli::ok("diag_bad", r#"{"diagrams":[]}"#);
+        assert!(diagrams(&cli.program, "  ").unwrap_err().contains("carpeta"));
+        assert_eq!(cli.calls(), "", "the CLI must not run without a folder");
+        assert!(diagrams(&cli.program, "C:/out").unwrap_err().contains("diagramas"));
+    }
+
+    #[test]
+    fn warnings_keep_how_many_cases_they_group() {
+        let a: Advertencia = serde_json::from_str(r#"{"criterio":"CRIT-01","tipo":"pendiente","mensaje":"m","casos":3}"#).unwrap();
+        assert_eq!(a.casos, Some(3));
+        let b: Advertencia = serde_json::from_str(r#"{"criterio":"CRIT-02","tipo":"info","mensaje":"m"}"#).unwrap();
+        assert_eq!(b.casos, None);
+        assert!(!serde_json::to_string(&b).unwrap().contains("casos"));
     }
 
     #[test]

@@ -171,6 +171,8 @@ export type Criterio = "ingeniero" | "e060";
  * an E.060 article the engineer's rule is less strict than (`e060`), or a note (`info`). */
 export interface CriterioAdvertencia {
   criterio: string; tipo: "pendiente" | "e060" | "info"; articulo: string | null; mensaje: string;
+  /** How many cases the engine grouped into this one line. */
+  casos?: number;
 }
 
 /** One criterion of the engineer's repository, with its source status. PlacaIA never marks it verified. */

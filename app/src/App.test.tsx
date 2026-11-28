@@ -63,7 +63,7 @@ const step = (name: RegExp) => screen.getByRole("button", { name });
 
 describe("biaxial tab", () => {
   it("evaluates both sign conventions side by side once the sign is chosen, and lists the unverified articles", async () => {
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: /Usar archivos de ejemplo/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Continuar" }));
     fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));
@@ -82,7 +82,7 @@ describe("biaxial tab", () => {
 
 describe("guided flow", () => {
   it("starts at step 1 with nothing loaded and the later steps locked", () => {
-    render(<App />);
+    render(<App initialView="files" />);
     expect(step(/Archivos/).getAttribute("aria-current")).toBe("step");
     expect((step(/Signo de M/) as HTMLButtonElement).disabled).toBe(true);
     expect((step(/Resultados/) as HTMLButtonElement).disabled).toBe(true);
@@ -90,7 +90,7 @@ describe("guided flow", () => {
   });
 
   it("unlocks the approval step once there is a verdict", async () => {
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: /Usar archivos de ejemplo/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Continuar" }));
     fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));
@@ -101,7 +101,7 @@ describe("guided flow", () => {
   });
 
   it("loads the example, summarises what was read, then asks for the sign with no default", async () => {
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: /Usar archivos de ejemplo/ }));
     expect(await screen.findByText(/2 combinaciones/)).toBeTruthy();
     expect(screen.getByText(/1 barra/)).toBeTruthy();
@@ -114,7 +114,7 @@ describe("guided flow", () => {
   });
 
   it("shows the verdict for the chosen sign and lets the engineer go back to change it", async () => {
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: /Usar archivos de ejemplo/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Continuar" }));
     fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));
@@ -147,7 +147,7 @@ describe("guided flow", () => {
 
 describe("Zapatas tab", () => {
   it("is a separate program outside the numbered steps, reachable from the start, and leaves the flow untouched", async () => {
-    render(<App />);
+    render(<App initialView="files" />);
     const steps = screen.getByRole("navigation", { name: "Pasos" });
     expect(steps.textContent).not.toContain("Zapatas");
     expect(screen.getByRole("navigation", { name: "Programas externos" }).textContent).toContain("Zapatas");

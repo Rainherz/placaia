@@ -11,6 +11,7 @@ import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
 import { EtabsStep, type EtabsBridge, type EtabsEngine, type LiveEngine, type OpenTarget } from "./components/EtabsStep";
 import { FilesStep, type Files } from "./components/FilesStep";
+import { HomeStep, type HomeEngine } from "./components/HomeStep";
 import { InteractionChart } from "./components/InteractionChart";
 import { Model3DStep, type Model3DEngine, type OpenGroup } from "./components/Model3DStep";
 import { readLastFolder, saveLastFolder } from "./model3d/views";
@@ -94,10 +95,29 @@ const zapatasEngine: ZapatasEngine = {
   pickFolder: () => api.pickFolder("Carpeta del proyecto de zapatas"),
 };
 
+const homeEngine: HomeEngine = {
+  status: () => api.etabsStatus(),
+  lastUsed: (model) => api.etabsLastUsed(model),
+  saveLastUsed: (model, used) => api.etabsSaveLastUsed(model, used),
+  design: (request) => api.etabsDesign(request),
+  pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
+  autocadDrawDraft: (sections) => api.autocadDrawDraft(sections),
+  exportIfc: (dir, out, withContext) => api.model3dExportIfc(dir, out, withContext),
+  pickIfcPath: (name) => api.pickSavePath("Guardar IFC del edificio", name, "IFC", ["ifc"]),
+  diagrams: (dir) => api.etabsDiagrams(dir),
+  openPage: (path) => api.openReportPage(path),
+  loadWall: async (section, sign) => {
+    const project = await api.openProject(section, null);
+    return { wall: project.wall, analysis: await api.analyze(sign) };
+  },
+};
+
 const HINT_NOTE = "Valores del diseño desde ETABS: hm del modelo y δu = factor × desplazamiento elástico. Puedes editarlos.";
 
-export default function App() {
-  const [step, setStep] = useState<ViewId>("files");
+/** `initialView`: the app opens on the home screen; the step-by-step flow lives under "Avanzado". */
+export default function App({ initialView = "home" }: { initialView?: ViewId } = {}) {
+  const [step, setStep] = useState<ViewId>(initialView);
+  const [homeSeen, setHomeSeen] = useState(initialView === "home"); // the home reads ETABS as soon as it exists, so it only mounts once it is the start
   const [files, setFiles] = useState<Files>({ cdb: null, etabs: null });
   const [project, setProject] = useState<Project | null>(null);
   const [choice, setChoice] = useState<Sign | null>(null); // selected in step 2
@@ -178,6 +198,7 @@ export default function App() {
   };
 
   const go = (s: ViewId) => {
+    if (s === "home") setHomeSeen(true);
     if (s === "etabs") setEtabsSeen(true);
     if (s === "model3d") setModel3dSeen(true);
     if (s === "zapatas") setZapatasSeen(true);
@@ -399,14 +420,31 @@ export default function App() {
 
   return (
     <div className={`sheet${step === "results" ? " sheet-fit" : ""}`}>
-      <header className="toolbar">
-        <div className="brand">Placa<span>IA</span></div>
-        <Stepper current={step} reachable={reachable} onGo={go} />
-        <ToolTabs current={step} onGo={go} />
-      </header>
+      {step !== "home" && (
+        <header className="toolbar">
+          <div className="brand">Placa<span>IA</span></div>
+          <button type="button" className="toolbar-home" onClick={() => go("home")} title="Volver al inicio">← Inicio</button>
+          <Stepper current={step} reachable={reachable} onGo={go} />
+          <ToolTabs current={step} onGo={go} />
+        </header>
+      )}
 
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="notice" role="status">{notice}</p>}
+
+      {homeSeen && (
+        <div hidden={step !== "home"}>
+          <HomeStep
+            desktop={api.desktop}
+            engine={homeEngine}
+            onDesigned={rememberDesignDir}
+            onOpen={openFromEtabs}
+            onShow3D={(dir) => { rememberDesignDir(dir); go("model3d"); }}
+            onZapatas={() => go("zapatas")}
+            onAdvanced={() => go("files")}
+          />
+        </div>
+      )}
 
       {etabsSeen && (
         <div hidden={step !== "etabs"}>

@@ -81,6 +81,16 @@ describe("backend access", () => {
     expect(invoke).toHaveBeenLastCalledWith("model3d_load_context", { dir: "C:/out" });
   });
 
+  it("writes the interaction diagrams and opens the page through the backend", async () => {
+    tauri = true;
+    invoke.mockResolvedValue("C:/out/diagramas_interaccion.html");
+    const api = await import("./api");
+    expect(await api.etabsDiagrams("C:/out")).toBe("C:/out/diagramas_interaccion.html");
+    expect(invoke).toHaveBeenLastCalledWith("etabs_diagrams", { dir: "C:/out" });
+    await api.openReportPage("C:/out/diagramas_interaccion.html");
+    expect(invoke).toHaveBeenLastCalledWith("open_report_page", { path: "C:/out/diagramas_interaccion.html" });
+  });
+
   it("refuses the 3D model in a plain browser without calling the backend", async () => {
     const api = await import("./api");
     await expect(api.model3dLoad("x")).rejects.toThrow(/escritorio/);

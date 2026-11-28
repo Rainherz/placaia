@@ -179,11 +179,7 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
   return (
     <section className="step-page m3d-step">
       <h1>Modelo 3D de lo diseñado</h1>
-      <p className="lede">
-        Las placas diseñadas, en su lugar del edificio y con su armado longitudinal; con la geometría de ETABS también se ve el edificio completo
-        (columnas, vigas, losas y otros muros en gris). El color marca el estado de cada grupo de pisos.
-        Arrastra para girar, Mayús y arrastrar (o botón derecho) para desplazar, y la rueda para acercar. Es una vista: los números vienen del motor de cálculo.
-      </p>
+      <p className="lede" title="Arrastra para girar, Mayús y arrastrar (o botón derecho) para desplazar, rueda para acercar. Es una vista: los números vienen del motor de cálculo.">Las placas diseñadas en su lugar del edificio, con su armado; el color marca el estado de cada grupo.</p>
       {!desktop && <p className="muted">Disponible en la app de escritorio, con la carpeta de salida de un diseño.</p>}
 
       <div className="actions m3d-bar">

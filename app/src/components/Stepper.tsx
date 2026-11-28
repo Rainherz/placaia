@@ -1,7 +1,7 @@
 export type StepId = "etabs" | "files" | "sign" | "results" | "approval" | "model3d";
 
 /** Views of the app: the design flow plus the independent external tools. */
-export type ViewId = StepId | "zapatas";
+export type ViewId = StepId | "zapatas" | "home";
 
 export const STEPS: { id: StepId; label: string; hint: string }[] = [
   { id: "etabs", label: "Desde ETABS", hint: "Diseño del modelo abierto" },

@@ -317,6 +317,18 @@ export async function model3dExportIfc(dir: string, out: string, withContext = f
   return invoke<IfcExport>("model3d_export_ifc", { dir, out, withContext });
 }
 
+/** Write the interaction diagrams of a design folder; resolves to the path of the index page (`diagramas_interaccion.html`). */
+export async function etabsDiagrams(dir: string): Promise<string> {
+  needDesktop();
+  return invoke<string>("etabs_diagrams", { dir });
+}
+
+/** Open a generated `.html` page with the system's default program. */
+export async function openReportPage(path: string): Promise<void> {
+  needDesktop();
+  return invoke<void>("open_report_page", { path });
+}
+
 /** Read the geometry of the whole open ETABS model into the design folder (`modelo_etabs.json`). Read-only on the model. */
 export async function model3dLoadContext(dir: string): Promise<ContextInfo> {
   needDesktop();

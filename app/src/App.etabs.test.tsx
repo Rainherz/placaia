@@ -137,7 +137,7 @@ const designFromEtabs = async () => {
 
 describe("Desde ETABS in the app", () => {
   it("is the first step, and the flow still starts at Archivos", () => {
-    render(<App />);
+    render(<App initialView="files" />);
     const steps = within(screen.getByRole("navigation", { name: "Pasos" })).getAllByRole("button");
     expect(steps.map((b) => b.textContent)).toEqual([
       expect.stringContaining("Desde ETABS"), expect.stringContaining("Archivos"), expect.stringContaining("Signo de M"),
@@ -148,7 +148,7 @@ describe("Desde ETABS in the app", () => {
   });
 
   it("keeps the form and the results when the engineer leaves the step and comes back", async () => {
-    render(<App />);
+    render(<App initialView="files" />);
     await designFromEtabs();
     fireEvent.click(screen.getByRole("button", { name: /Archivos/ }));
     expect(screen.queryByRole("button", { name: "Leer modelo abierto" })).toBeNull(); // hidden while away
@@ -158,7 +158,7 @@ describe("Desde ETABS in the app", () => {
   });
 
   it("opens a group's section alone, asks for the sign and pre-fills hm and δu in shear and boundary", async () => {
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(await designFromEtabs());
     await waitFor(() => expect(openProject).toHaveBeenCalledWith("C:\\out\\P1\\P1_N1-N2.json", null, undefined));
     fireEvent.click(await screen.findByRole("radio", { name: /Invertido/ })); // the sign is still the engineer's call
@@ -183,7 +183,7 @@ describe("Desde ETABS in the app", () => {
   it("lets the chat improve a wall from the design on screen, with the same request the button builds", async () => {
     localStorage.setItem("placaia.anthropic-key", "sk-ant-test");
     localStorage.setItem("placaia.chat-open", "1");
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(await designFromEtabs());
     await waitFor(() => expect(openProject).toHaveBeenCalled());
     fireEvent.click(await screen.findByRole("radio", { name: /Invertido/ }));
@@ -200,14 +200,14 @@ describe("Desde ETABS in the app", () => {
 
   it("reports a section that cannot be opened without leaving the ETABS step", async () => {
     openProject.mockRejectedValueOnce("No se pudo leer la sección");
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(await designFromEtabs());
     expect((await screen.findByRole("alert")).textContent).toContain("No se pudo leer la sección");
     expect(screen.getByRole("button", { name: /Abrir N1-N2/ })).toBeTruthy();
   });
 
   it("shows what was just designed in the final 3D model step and opens a group from it", async () => {
-    render(<App />);
+    render(<App initialView="files" />);
     await designFromEtabs();
     fireEvent.click(screen.getByRole("button", { name: /Modelo 3D/ }));
     await screen.findByRole("list", { name: "Placas" });
@@ -220,13 +220,13 @@ describe("Desde ETABS in the app", () => {
 
   it("remembers the folder of the last design so the 3D model step opens on it in the next session", async () => {
     localStorage.clear();
-    render(<App />);
+    render(<App initialView="files" />);
     await designFromEtabs();
     expect(localStorage.getItem("placaia.last-design-dir")).toBe("C:\\out");
     cleanup();
     model3dLoad.mockClear();
     localStorage.setItem("placaia.last-design-dir", "C:\\ayer");
-    render(<App />);
+    render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: /Modelo 3D/ }));
     await screen.findByRole("list", { name: "Placas" });
     expect(model3dLoad).toHaveBeenCalledWith("C:\\ayer");
