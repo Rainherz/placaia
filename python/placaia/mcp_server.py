@@ -830,7 +830,10 @@ def design_pier(
                 break  # already as close as the grid allows: report it
             max_spacing = limit
         if not opt_res or not opt_res["found"] or need > opt_res["layout"]["core_length"] + 1e-6:
-            result["groups"].append({"stories": grp, "found": False, "boundary_needed_cm": need})
+            reason = ("ningún armado de la grilla cumple flexocompresión y biaxial con ambos signos"
+                      if not opt_res or not opt_res["found"] else
+                      f"el elemento de borde requiere {need:.0f} cm, más que el núcleo más largo de la grilla")
+            result["groups"].append({"stories": grp, "found": False, "boundary_needed_cm": need, "reason": reason})
             continue
         checks = {s: check_wall(sec, forces, pier=pier, sign=s) for s in sign_list}
         biaxial = {s: check_wall_biaxial(sec, forces, pier=pier, sign=s) for s in sign_list}
@@ -959,9 +962,11 @@ def design_building(
             continue
         designed[pier] = {"complete": res["complete"], "found": res["found"], "run_id": res["run_id"],
                           "steel_total_kg": res["steel_total_kg"], "infeasible_stories": res.get("infeasible_stories"),
-                          "groups": [{k: g.get(k) for k in ("title", "stories", "layout", "max_demand_capacity",
-                                                              "biaxial_demand_capacity", "biaxial_ok", "shear_ok",
-                                                              "cores_failing_hx", "steel")} for g in res["groups"]]}
+                          "groups": [{k: g.get(k) for k in ("title", "stories", "found", "reason", "layout",
+                                                              "max_demand_capacity", "biaxial_demand_capacity",
+                                                              "biaxial_ok", "shear_ok", "cores_failing_hx",
+                                                              "cores_needing_closer_bars", "boundary_needed_cm",
+                                                              "steel")} for g in res["groups"]]}
         for g in res["groups"]:
             if g.get("found"):
                 rows.append({"pier": pier, "title": g["title"], **g["steel"],

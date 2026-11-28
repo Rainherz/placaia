@@ -400,3 +400,10 @@ def test_mua_criterion_for_walls_in_reverse_curvature(tmp_path):
     top = srv.design_shear(path, str(forces), mua_at="critical_max", **kw)
     assert base["base"]["mua"] == pytest.approx(120) and top["base"]["mua"] == pytest.approx(240)
     assert top["amplification"] < base["amplification"] and top["mua_at"] == "critical_max"
+
+
+def test_trapezoidal_vertical_panels_keep_their_full_extent():
+    # Base 1.30 m, top 1.25 m (a few cm of modelling imprecision): still a vertical wall panel.
+    assert es._plan_ends([(0.0, 1335.0), (0.0, 1460.0), (0.0, 1465.0)]) == ((0.0, 1335.0), (0.0, 1465.0))
+    assert es._plan_ends([(0.0, 0.0), (300.0, 0.0)]) == ((0.0, 0.0), (300.0, 0.0))
+    assert es._plan_ends([(0.0, 0.0), (300.0, 0.0), (300.0, 200.0)]) is None  # a slab, not a wall

@@ -349,9 +349,10 @@ def read_segments(model, pier: str, story: str) -> tuple[list[Segment], float, f
             thick[prop] = w[3] * mm / 10
             materials.add(w[2])
         plan = sorted({(_r(x * mm / 10), _r(y * mm / 10)) for x, y, _ in pts})
-        if len(plan) != 2:
+        ends = _plan_ends(plan)
+        if ends is None:
             raise ValueError(f"el área {a} del pier {pier} no es un panel vertical")
-        segs.append(Segment(plan[0], plan[1], thick[prop]))
+        segs.append(Segment(ends[0], ends[1], thick[prop]))
     if not segs:
         raise ValueError(f"el pier {pier} no tiene muros en el piso {story}")
     if len(materials) != 1:
@@ -362,6 +363,21 @@ def read_segments(model, pier: str, story: str) -> tuple[list[Segment], float, f
                  if d[i * w + f.index("Pier")] == pier and d[i * w + f.index("Story")] == story)
     fc = model.PropMaterial.GetOConcrete_1(materials.pop())[0] * n_per / mm**2  # N/mm²
     return segs, angle, fc
+
+
+def _plan_ends(plan: list[tuple[float, float]], tol_cm: float = 1.0) -> tuple | None:
+    """Ends of a vertical panel seen in plan: its corners must lie on one line (within tol_cm).
+    Trapezoidal panels (top edge a few cm shorter than the base) keep their full extent."""
+    if len(plan) < 2:
+        return None
+    a, b = max(((p, q) for p in plan for q in plan), key=lambda pq: math.dist(*pq))
+    length = math.dist(a, b)
+    if length < 1e-6:
+        return None
+    for p in plan:  # distance of every corner to the line a-b
+        if abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / length > tol_cm:
+            return None
+    return (a, b) if a <= b else (b, a)
 
 
 # ---------- helpers ----------
