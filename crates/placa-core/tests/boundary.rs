@@ -2,9 +2,11 @@
 //! template `P1a.xlsx` (sheet "M. Rectangulares"); the integration test uses the real P1A wall.
 
 use placa_core::{
-    boundary::{boundary_length, c_limit, check_boundaries, neutral_axis_depth, BoundaryInput, End},
+    boundary::{
+        BoundaryInput, End, boundary_length, c_limit, check_boundaries, neutral_axis_depth,
+    },
     check::{PierForce, SignConvention},
-    confinement::{design_confinement, rho_min_end, so, ConfinementInput},
+    confinement::{ConfinementInput, design_confinement, rho_min_end, so},
     interaction::Axis,
     section::{Material, Section},
 };
@@ -45,7 +47,14 @@ fn boundary_length_matches_template() {
 
 #[test]
 fn rho_min_end_matches_template() {
-    assert!(close(rho_min_end(&Material { fc: 350.0, fy: 4200.0 }), 0.0071270, 1e-6));
+    assert!(close(
+        rho_min_end(&Material {
+            fc: 350.0,
+            fy: 4200.0
+        }),
+        0.0071270,
+        1e-6
+    ));
 }
 
 #[test]
@@ -57,7 +66,10 @@ fn so_follows_hx_and_is_bounded() {
 
 #[test]
 fn confinement_core_30x80_matches_template() {
-    let mat = Material { fc: 350.0, fy: 4200.0 };
+    let mat = Material {
+        fc: 350.0,
+        fy: 4200.0,
+    };
     let r = design_confinement(&ConfinementInput {
         b: 30.0,
         h: 80.0,
@@ -102,8 +114,14 @@ fn neutral_axis_depth_balances_axial_load() {
 fn p1a_boundary_check_is_consistent() {
     let (sec, mat) = p1a();
     let forces: Vec<PierForce> = load("pier_forces.json");
-    let n1: Vec<PierForce> = forces.into_iter().filter(|f| f.story == "N1" && f.location == "Bottom").collect();
-    let input = BoundaryInput { delta_u: 21.24, hm: 37.25 };
+    let n1: Vec<PierForce> = forces
+        .into_iter()
+        .filter(|f| f.story == "N1" && f.location == "Bottom")
+        .collect();
+    let input = BoundaryInput {
+        delta_u: 21.24,
+        hm: 37.25,
+    };
     let ends = check_boundaries(&sec, &mat, &n1, SignConvention::AsExported, &input);
     assert_eq!(ends.len(), 2);
     let lm = 595.0;
@@ -127,4 +145,134 @@ fn p1a_boundary_check_is_consistent() {
         assert_eq!(e.rho_ok, e.rho_end >= rho_min_end(&mat));
         assert!(e.governing.is_some());
     }
+}
+
+// ---- ends without a special boundary element (E.060 21.9.7.6) ----
+
+use placa_core::confinement::EndDetail;
+use placa_core::section::{Bar, Rect};
+
+/// 35 x 200 cm wall (P4-like): cores of `core_bar` (area, cm²) at 15 cm over 60 cm at each end in two
+/// layers, web 3/8" at 20 cm. Section y runs along the wall length.
+fn wall_35x200(core_area: f64) -> (Section, Material) {
+    let mut bars = Vec::new();
+    let mut add = |y: f64, area: f64| {
+        for x in [6.0, 29.0] {
+            bars.push(Bar {
+                x,
+                y,
+                area,
+                designation: String::new(),
+            });
+        }
+    };
+    for k in 0..4 {
+        add(6.0 + 15.0 * k as f64, core_area);
+        add(194.0 - 15.0 * k as f64, core_area);
+    }
+    for k in 0..6 {
+        add(66.0 + 20.0 * k as f64, 0.71);
+    }
+    (
+        Section {
+            rects: vec![Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 35.0,
+                h: 200.0,
+            }],
+            bars,
+            web: None,
+        },
+        Material {
+            fc: 210.0,
+            fy: 4200.0,
+        },
+    )
+}
+
+fn row(p: f64, m3: f64) -> PierForce {
+    PierForce {
+        story: "N3".into(),
+        pier: "P4".into(),
+        combo: "C1".into(),
+        location: "Bottom".into(),
+        p,
+        v2: 20.0,
+        v3: 0.0,
+        t: 0.0,
+        m2: 0.0,
+        m3,
+    }
+}
+
+#[test]
+fn light_demand_ends_get_ordinary_ties_when_the_end_ratio_exceeds_2_8_over_fy() {
+    // E.060 21.9.7.6: 4 bars 5/8" (7.96 cm²) in the 30 cm end zone of 35 cm: rho = 0.00758 > 2.8/411.88 = 0.0068
+    let (sec, mat) = wall_35x200(1.99);
+    let ends = check_boundaries(
+        &sec,
+        &mat,
+        &[row(-60.0, 40.0)],
+        SignConvention::AsExported,
+        &BoundaryInput {
+            delta_u: 4.0,
+            hm: 20.0,
+        },
+    );
+    assert_eq!(ends.len(), 2);
+    for e in &ends {
+        assert!(
+            !e.needs_special && !e.needs_by_displacement && !e.needs_by_stress,
+            "{e:?}"
+        );
+        assert!(close(e.rho_end, 7.96 / (35.0 * 30.0), 1e-9));
+        assert!(close(e.rho_limit, 2.8 / (4200.0 * 0.0980665), 1e-12));
+        assert_eq!(
+            (e.detail, e.tie_spacing_max),
+            (EndDetail::Ordinary, Some(20.0))
+        );
+    }
+}
+
+#[test]
+fn light_demand_ends_with_light_steel_get_no_confinement() {
+    // E.060 21.9.7.6: 4 bars 1/2" (5.16 cm²): rho = 0.00491 <= 0.0068 -> only the web's horizontal bars
+    let (sec, mat) = wall_35x200(1.29);
+    let ends = check_boundaries(
+        &sec,
+        &mat,
+        &[row(-60.0, 40.0)],
+        SignConvention::AsExported,
+        &BoundaryInput {
+            delta_u: 4.0,
+            hm: 20.0,
+        },
+    );
+    assert!(
+        ends.iter()
+            .all(|e| e.detail == EndDetail::None && e.tie_spacing_max.is_none())
+    );
+}
+
+#[test]
+fn the_compressed_end_that_needs_a_boundary_element_stays_special() {
+    // 150 tonf·m with 60 tonf: extreme-fibre stress 72 kg/cm² >= 0.2 f'c = 42 at the high end only.
+    let (sec, mat) = wall_35x200(1.99);
+    let ends = check_boundaries(
+        &sec,
+        &mat,
+        &[row(-60.0, 150.0)],
+        SignConvention::AsExported,
+        &BoundaryInput {
+            delta_u: 4.0,
+            hm: 20.0,
+        },
+    );
+    let high = ends.iter().find(|e| e.end == End::High).unwrap();
+    let low = ends.iter().find(|e| e.end == End::Low).unwrap();
+    assert!(
+        high.needs_special && high.detail == EndDetail::Special && high.tie_spacing_max.is_none()
+    );
+    assert!(!low.needs_special && low.detail == EndDetail::Ordinary);
 }

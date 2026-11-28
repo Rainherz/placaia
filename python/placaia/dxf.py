@@ -65,10 +65,13 @@ def build_section(wall: Wall, name: str, title: str | None = None, ties: dict | 
 
 def _cores(msp, wall: Wall, to_plan, ties: dict | None) -> None:
     """One closed tie per confined core, inside its bars, and a callout such as
-    '16Ø1" + []Ø3/8" @ .10' (bar count taken from the bars inside the core)."""
+    '16Ø1" + []Ø3/8" @ .10' (bar count taken from the bars inside the core). A core whose wall end needs
+    no special boundary element is labelled '(estribos ord.)' with its ordinary tie (hoop only), or
+    '(sin confinamiento)' and no tie when only the web's horizontal bars apply."""
     for k, c in enumerate(wall.cores):
         t = ties[k] if isinstance(ties, list) else ties  # one tie per core, or the same for all
         tie_d = REBAR[t["bar"]][0] if t else REBAR['3/8"'][0]
+        kind = (t or {}).get("detail", "special")
         x0, y0, x1, y1 = c["x"], c["y"], c["x"] + c["w"], c["y"] + c["h"]
         inside = [b for b in wall.bars if x0 <= b["x"] <= x1 and y0 <= b["y"] <= y1]
         if not inside:
@@ -77,15 +80,20 @@ def _cores(msp, wall: Wall, to_plan, ties: dict | None) -> None:
         gap = min(min(b["x"] - x0, x1 - b["x"], b["y"] - y0, y1 - b["y"]) for b in inside)
         inset = max(gap - r_bar - tie_d / 2, 0.5)
         corners = [(x0 + inset, y0 + inset), (x1 - inset, y0 + inset), (x1 - inset, y1 - inset), (x0 + inset, y1 - inset)]
-        msp.add_lwpolyline([to_plan(*p) for p in corners], close=True, dxfattribs={"layer": "ESTRIBOS"})
+        if kind != "none":
+            msp.add_lwpolyline([to_plan(*p) for p in corners], close=True, dxfattribs={"layer": "ESTRIBOS"})
         for a, b in (t or {}).get("crossties", []):  # one-leg crossties between the two layers
             msp.add_lwpolyline([to_plan(*a), to_plan(*b)], close=False, dxfattribs={"layer": "ESTRIBOS"})
         counts = Counter(b["designation"] for b in inside)
         label = " + ".join(f"{n}Ø{d}" for d, n in sorted(counts.items(), key=lambda kv: -REBAR.get(kv[0], (0, 0))[0]))
-        if t:
+        if kind == "none":
+            label += " (sin confinamiento)"
+        elif t:
             n_cross = len(t.get("crossties", []))
             label += f" + []Ø{t['bar']}" + (f" + {n_cross} tr Ø{t['bar']}" if n_cross else "")
             label += f" @ {t['spacing'] / 100:.2f}".replace("0.", ".", 1)
+            if kind == "ordinary":
+                label += " (estribos ord.)"
         px = [to_plan(*p) for p in corners]
         cx = sum(p[0] for p in px) / 4
         top = max(p[1] for p in px)

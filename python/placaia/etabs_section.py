@@ -227,11 +227,15 @@ def _even(a: float, b: float, s: float) -> list[float]:
 def _dedupe(bars: list[dict], tol: float) -> list[dict]:
     """Bars of joined walls that land on the same spot become one (the larger one is kept)."""
     out: list[dict] = []
+    cells: dict[tuple[int, int], list[dict]] = {}  # kept bars by tol-sized cell: only neighbours can be within tol
     for b in sorted(bars, key=lambda b: (-b["area"], b["y"], b["x"])):
+        i, j = math.floor(b["x"] / tol), math.floor(b["y"] / tol)
         # Merge only bars of DIFFERENT walls meeting at a joint; the curtains of one wall stay
         # apart however thin the wall is.
-        if all(math.hypot(b["x"] - o["x"], b["y"] - o["y"]) > tol or b.get("_seg") == o.get("_seg") for o in out):
+        near = (o for di in (-1, 0, 1) for dj in (-1, 0, 1) for o in cells.get((i + di, j + dj), ()))
+        if all(math.hypot(b["x"] - o["x"], b["y"] - o["y"]) > tol or b.get("_seg") == o.get("_seg") for o in near):
             out.append(b)
+            cells.setdefault((i, j), []).append(b)
     return sorted(out, key=lambda b: (b["y"], b["x"]))
 
 
@@ -259,7 +263,7 @@ def save(wall: Wall, out: str | Path, source: dict) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     data = {"format": FORMAT, "source": source, "material": wall.material,
             "polygon": wall.polygon, "rects": wall.rects, "bars": wall.bars, "web": wall.web,
-            "cores": wall.cores, "webs": wall.webs}
+            "cores": wall.cores, "webs": wall.webs, "core_details": wall.core_details}
     out.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
     return out
 
@@ -270,7 +274,7 @@ def load(path: str | Path) -> Wall:
         raise ValueError(f"{Path(path).name} no es un archivo de sección de PlacaIA")
     return Wall(rects=data["rects"], bars=data["bars"], material=data["material"],
                 polygon=[tuple(p) for p in data["polygon"]], web=data.get("web"), cores=data.get("cores", []),
-                webs=data.get("webs", []))
+                webs=data.get("webs", []), core_details=data.get("core_details", []))
 
 
 def stories(path: str | Path) -> list[str]:
@@ -307,6 +311,43 @@ def attach_forces(path: str | Path, rows: list[dict], source: dict) -> Path:
 
 def layout_dict(layout: Layout) -> dict:
     return asdict(layout)
+
+
+def source_layout(path: str | Path) -> Layout | None:
+    """Layout recorded in a section file by `etabs_build_section`, or None (e.g. a CSiCOL import)."""
+    src = json.loads(Path(path).read_text(encoding="utf-8")).get("source", {})
+    lay = src.get("layout")
+    if not lay:
+        return None
+    return Layout(lay["core_bar"], lay["core_length"], lay["core_spacing"], lay["web_bar"], lay["web_spacing"],
+                  lay.get("cover", 6.0), lay.get("core_layers", 2))
+
+
+def web_vertical_steel(webs: list[dict], layout: Layout) -> list[dict]:
+    """Distributed vertical steel of each web ({t, l}, cm) as the layout places it: web bars at
+    web_spacing between the cores, or, when the wall is no longer than two cores (`place_bars`
+    confines it whole), the core bars at core_spacing. Two curtains, three in a 3-layer core.
+    Only describes the bars; the ratio and its limit come from the engine (`web_check`)."""
+    out = []
+    for w in webs:
+        whole_core = w["l"] <= 2 * layout.core_length + TOL
+        bar, spacing = (layout.core_bar, layout.core_spacing) if whole_core else (layout.web_bar, layout.web_spacing)
+        layers = layout.core_layers if whole_core else 2
+        out.append({"t": w["t"], "l": w["l"], "bar": bar, "bar_area": REBAR[bar][1], "spacing": spacing,
+                    "layers": layers})
+    return out
+
+
+def attach_core_details(path: str | Path, details: list[dict]) -> Path:
+    """Store the transverse detail of every core (special / ordinary / none, from the engine's
+    boundary-element check) in the section file, so every drawing and take-off reads the same one."""
+    path = Path(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if len(details) != len(data.get("cores", [])):
+        raise ValueError(f"{len(details)} detalles para {len(data.get('cores', []))} núcleos en {path.name}")
+    data["core_details"] = details
+    path.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    return path
 
 
 # ---------- ETABS (COM, read-only) ----------

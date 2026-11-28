@@ -3,13 +3,13 @@
 
 use placa_core::{
     articles as core_articles,
-    boundary::{check_boundaries as core_check_boundaries, BoundaryInput},
-    confinement::{design_confinement as core_design_confinement, ConfinementInput},
-    check::{verify as core_verify, PierForce, SignConvention},
-    interaction::{interaction as core_interaction, Axis},
+    boundary::{BoundaryInput, check_boundaries as core_check_boundaries},
+    check::{PierForce, SignConvention, verify as core_verify},
+    confinement::{ConfinementInput, design_confinement as core_design_confinement},
+    interaction::{Axis, interaction as core_interaction},
     section::{Material, Section},
-    shear::{design_shear as core_design_shear, ShearInput},
-    spectrum::{periods as core_periods, spectrum as core_spectrum, SpectrumInput},
+    shear::{ShearInput, design_shear as core_design_shear},
+    spectrum::{SpectrumInput, periods as core_periods, spectrum as core_spectrum},
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -61,7 +61,14 @@ fn verify(section: &str, material: &str, forces: &str, sign: &str) -> PyResult<S
 
 /// Moment capacity (tonf·m) at axial load `p` on the side of `sign`; `kind` is "nominal" or "design".
 #[pyfunction]
-fn capacity(section: &str, material: &str, axis: &str, p: f64, sign: f64, kind: &str) -> PyResult<f64> {
+fn capacity(
+    section: &str,
+    material: &str,
+    axis: &str,
+    p: f64,
+    sign: f64,
+    kind: &str,
+) -> PyResult<f64> {
     let sec: Section = parse("section", section)?;
     let mat: Material = parse("material", material)?;
     let axis: Axis = parse("axis", &format!("\"{axis}\""))?;
@@ -81,13 +88,27 @@ fn design_shear(input: &str) -> PyResult<String> {
 
 /// Boundary-element need and extent at both ends (strong axis). `input` is {"delta_u": cm, "hm": m}.
 #[pyfunction]
-fn check_boundaries(section: &str, material: &str, forces: &str, sign: &str, input: &str) -> PyResult<String> {
+fn check_boundaries(
+    section: &str,
+    material: &str,
+    forces: &str,
+    sign: &str,
+    input: &str,
+) -> PyResult<String> {
     let sec: Section = parse("section", section)?;
     let mat: Material = parse("material", material)?;
     let forces: Vec<PierForce> = parse("pier forces", forces)?;
     let sign: SignConvention = parse("sign convention", &format!("\"{sign}\""))?;
     let input: BoundaryInput = parse("boundary input", input)?;
     dump(&core_check_boundaries(&sec, &mat, &forces, sign, &input))
+}
+
+/// Minimum distributed web steel and spacing limit for a wall web; `input` follows
+/// placa_core::web::WebInput (horizontal / vertical steel optional).
+#[pyfunction]
+fn web_check(input: &str) -> PyResult<String> {
+    let i: placa_core::web::WebInput = parse("web input", input)?;
+    dump(&placa_core::web::check_web(&i).map_err(PyValueError::new_err)?)
 }
 
 #[pyfunction]
@@ -104,7 +125,8 @@ fn spectrum(input: &str, t_max: f64, dt: f64) -> PyResult<String> {
     if !(dt > 0.0 && t_max > 0.0) {
         return Err(PyValueError::new_err("t_max y dt deben ser positivos"));
     }
-    let s = core_spectrum(&i, &core_periods(t_max, dt, i.tp, i.tl)).map_err(PyValueError::new_err)?;
+    let s =
+        core_spectrum(&i, &core_periods(t_max, dt, i.tp, i.tl)).map_err(PyValueError::new_err)?;
     dump(&s)
 }
 
@@ -128,12 +150,20 @@ fn takeoff(input: &str) -> PyResult<String> {
 
 /// Biaxial check of every pier-force row (ratio along the demand direction at Pu).
 #[pyfunction]
-fn check_biaxial(section: &str, material: &str, forces: &str, sign: &str, angles: usize) -> PyResult<String> {
+fn check_biaxial(
+    section: &str,
+    material: &str,
+    forces: &str,
+    sign: &str,
+    angles: usize,
+) -> PyResult<String> {
     let sec: Section = parse("section", section)?;
     let mat: Material = parse("material", material)?;
     let forces: Vec<PierForce> = parse("pier forces", forces)?;
     let sign: SignConvention = parse("sign convention", &format!("\"{sign}\""))?;
-    dump(&placa_core::biaxial::check_biaxial(&sec, &mat, &forces, sign, angles))
+    dump(&placa_core::biaxial::check_biaxial(
+        &sec, &mat, &forces, sign, angles,
+    ))
 }
 
 /// Simply supported beam under a uniform load, solved by the stiffness method; `input_json`
@@ -188,6 +218,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(capacity, m)?)?;
     m.add_function(wrap_pyfunction!(check_boundaries, m)?)?;
     m.add_function(wrap_pyfunction!(design_confinement, m)?)?;
+    m.add_function(wrap_pyfunction!(web_check, m)?)?;
     m.add_function(wrap_pyfunction!(spectrum, m)?)?;
     m.add_function(wrap_pyfunction!(takeoff, m)?)?;
     m.add_function(wrap_pyfunction!(check_biaxial, m)?)?;

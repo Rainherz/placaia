@@ -15,3 +15,4 @@ pub mod section;
 pub mod shear;
 pub mod spectrum;
 pub mod takeoff;
+pub mod web;

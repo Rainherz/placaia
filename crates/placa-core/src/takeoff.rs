@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::confinement::EndDetail;
+
 /// kg per metre of bar for each cm² of cross-section (7850 kg/m³).
 pub const KG_PER_CM2_M: f64 = 0.785;
 
@@ -22,6 +24,11 @@ pub struct HorizontalSteel {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoreTies {
+    /// What the core gets: special hoops and crossties, ordinary ties (a perimeter hoop at the
+    /// spacing given) or nothing; a core with no ties weighs no steel and its other fields are
+    /// not read. Defaults to special.
+    #[serde(default)]
+    pub kind: EndDetail,
     /// Hoop perimeter (cm) and crossties: count and length of each (cm).
     pub hoop_perimeter: f64,
     pub crossties: u32,
@@ -51,7 +58,10 @@ pub struct TakeoffInput {
 pub struct Takeoff {
     pub longitudinal_kg: f64,
     pub horizontal_kg: f64,
+    /// Ties of all cores: `confinement_special_kg` plus `confinement_ordinary_kg`.
     pub confinement_kg: f64,
+    pub confinement_special_kg: f64,
+    pub confinement_ordinary_kg: f64,
     pub net_kg: f64,
     pub total_kg: f64,
     pub concrete_m3: f64,
@@ -83,15 +93,23 @@ pub fn takeoff(i: &TakeoffInput) -> Result<Takeoff, String> {
         let bars = (h.height * 100.0 / h.spacing).floor() + 1.0;
         horizontal_kg += bars * h.layers as f64 * h.bar_area * i.horizontal_length * KG_PER_CM2_M;
     }
-    let mut confinement_kg = 0.0;
+    let (mut confinement_special_kg, mut confinement_ordinary_kg) = (0.0, 0.0);
     for c in &i.cores {
+        if c.kind == EndDetail::None {
+            continue;
+        }
         if !(c.spacing > 0.0 && c.bar_area > 0.0 && c.hoop_perimeter > 0.0) {
             return Err("estribos de núcleo inválidos".into());
         }
         let sets = (i.height * 100.0 / c.spacing).floor() + 1.0;
         let length_m = (c.hoop_perimeter + c.crossties as f64 * c.crosstie_length) / 100.0;
-        confinement_kg += sets * length_m * c.bar_area * KG_PER_CM2_M;
+        let kg = sets * length_m * c.bar_area * KG_PER_CM2_M;
+        match c.kind {
+            EndDetail::Ordinary => confinement_ordinary_kg += kg,
+            _ => confinement_special_kg += kg,
+        }
     }
+    let confinement_kg = confinement_special_kg + confinement_ordinary_kg;
     let net_kg = longitudinal_kg + horizontal_kg + confinement_kg;
     let total_kg = net_kg * (1.0 + i.waste);
     let concrete_m3 = i.concrete_area / 1e4 * i.height;
@@ -99,6 +117,8 @@ pub fn takeoff(i: &TakeoffInput) -> Result<Takeoff, String> {
         longitudinal_kg,
         horizontal_kg,
         confinement_kg,
+        confinement_special_kg,
+        confinement_ordinary_kg,
         net_kg,
         total_kg,
         concrete_m3,
@@ -122,6 +142,7 @@ mod tests {
                 layers: 2,
             }],
             cores: vec![CoreTies {
+                kind: EndDetail::Special,
                 hoop_perimeter: 200.0,
                 crossties: 2,
                 crosstie_length: 30.0,
@@ -151,6 +172,35 @@ mod tests {
         // 300/10 + 1 = 31 sets of (2.0 + 2·0.30) m of 0.71 cm².
         let t = takeoff(&base()).unwrap();
         assert!((t.confinement_kg - 31.0 * 2.6 * 0.71 * 0.785).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ordinary_ties_are_a_hoop_at_their_own_spacing_and_are_reported_apart() {
+        // Same core as above but ordinary at 20 cm: 300/20 + 1 = 16 hoops of 2.0 m (no crossties).
+        let mut input = base();
+        input.cores[0].kind = EndDetail::Ordinary;
+        input.cores[0].crossties = 0;
+        input.cores[0].spacing = 20.0;
+        let t = takeoff(&input).unwrap();
+        assert!((t.confinement_ordinary_kg - 16.0 * 2.0 * 0.71 * 0.785).abs() < 1e-9);
+        assert_eq!(t.confinement_special_kg, 0.0);
+        assert!((t.confinement_kg - t.confinement_ordinary_kg).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_core_without_ties_weighs_nothing_and_is_not_validated() {
+        let mut input = base();
+        input.cores.push(CoreTies {
+            kind: EndDetail::None,
+            hoop_perimeter: 0.0,
+            crossties: 0,
+            crosstie_length: 0.0,
+            bar_area: 0.0,
+            spacing: 0.0,
+        });
+        let with_none = takeoff(&input).unwrap();
+        let without = takeoff(&base()).unwrap();
+        assert!((with_none.confinement_kg - without.confinement_kg).abs() < 1e-12);
     }
 
     #[test]

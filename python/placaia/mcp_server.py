@@ -177,7 +177,7 @@ def check_wall_biaxial(
 
 
 @mcp.tool()
-@runs.traced("design_shear", norm=NORM, articles=_articles("shear"), files=("cdb_path", "etabs_path"))
+@runs.traced("design_shear", norm=NORM, articles=_articles("shear", "web"), files=("cdb_path", "etabs_path"))
 def design_shear(
     cdb_path: str,
     etabs_path: str,
@@ -241,9 +241,31 @@ def design_shear(
         web_area=web_area,
     )
     keys = ("story", "combo", "location", "v2", "m3", "p")
-    return {**result, "mn": mn, "governing": {k_: g[k_] for k_ in keys}, "mua_at": mua_at,
-            "acw_cm2": web_area if web_area is not None else web * (max(ys) - min(ys)),
-            "base": None if base is None else {**base, "story": base_story}}
+    acw = web_area if web_area is not None else web * (max(ys) - min(ys))
+    return {**result, "mn": mn, "governing": {k_: g[k_] for k_ in keys}, "mua_at": mua_at, "acw_cm2": acw,
+            "base": None if base is None else {**base, "story": base_story},
+            "web_check": _web_check(wall, cdb_path, result, acw, web, bar, layers)}
+
+
+def _web_check(wall: Wall, cdb_path: str, shear: dict, acw: float, web: float, bar: str, layers: int) -> dict:
+    """Minimum distributed web steel (engine `web_check`) for the horizontal bars just designed and,
+    when the section file records its layout, for the vertical bars of every web."""
+    material = wall.material
+    horizontal = ({"bar_area": REBAR[bar][1], "spacing": shear["spacing"], "layers": layers}
+                  if shear["spacing"] > 0 else None)
+    if horizontal:
+        h = core.web_check(vu=shear["vu"], acw=acw, thickness=web, material=material, horizontal=horizontal)
+    else:  # no spacing of at least 2.5 cm carries the shear
+        h = {"requirement": core.web_check(vu=shear["vu"], acw=acw, thickness=web, material=material)["requirement"],
+             "horizontal": None, "ok": False}
+    lay = etabs_section.source_layout(cdb_path) if cdb_path.lower().endswith(".json") else None
+    vertical = []
+    for w in etabs_section.web_vertical_steel(wall.webs, lay) if lay and wall.webs else []:
+        v = core.web_check(vu=shear["vu"], acw=acw, thickness=w["t"], material=material,
+                           vertical={"bar_area": w["bar_area"], "spacing": w["spacing"], "layers": w["layers"]})
+        vertical.append({"t": w["t"], "l": w["l"], "bar": w["bar"], **v["vertical"]})
+    return {"requirement": h["requirement"], "horizontal": h["horizontal"], "vertical": vertical,
+            "ok": bool(h["ok"]) and all(v["ok"] for v in vertical)}
 
 
 def _governing_shear(wall: Wall, etabs_path: str, pier: str | None, story: str, sign: Sign,
@@ -264,7 +286,8 @@ def _governing_shear(wall: Wall, etabs_path: str, pier: str | None, story: str, 
 
 
 @mcp.tool()
-@runs.traced("check_boundary_elements", norm=NORM, articles=_articles("boundary"), files=("cdb_path", "etabs_path"))
+@runs.traced("check_boundary_elements", norm=NORM, articles=_articles("boundary", "confinement"),
+             files=("cdb_path", "etabs_path"))
 def check_boundary_elements(
     cdb_path: str,
     etabs_path: str,
@@ -307,7 +330,10 @@ def core_confinement(wall: Wall, tie: str) -> list[dict]:
     crossties are added at intermediate bars (fewest needed) so that the spacing between laterally
     supported bars does not exceed the engine's hx_max. If two neighbouring bars are already
     farther apart than hx_max no crosstie can help: the core is reported as needing closer bars.
-    hx_max, the tie spacing and the legs come from the engine (design_confinement)."""
+    hx_max, the tie spacing and the legs come from the engine (design_confinement).
+    Cores whose wall end does not need a special boundary element (`wall.core_details`, decided by
+    the engine's end check) get ordinary ties (a perimeter hoop at the engine's spacing, no hx or
+    Ash design) or none; only special cores go through the hx / crosstie design."""
     out = []
     for k, c in enumerate(wall.cores):
         inside = [b for b in wall.bars if c["x"] <= b["x"] <= c["x"] + c["w"] and c["y"] <= b["y"] <= c["y"] + c["h"]]
@@ -316,6 +342,15 @@ def core_confinement(wall: Wall, tie: str) -> list[dict]:
             continue
         along_y = c["h"] >= c["w"]
         b_, h_ = (c["w"], c["h"]) if along_y else (c["h"], c["w"])
+        det = wall.core_details[k] if k < len(wall.core_details) else None
+        kind = det["detail"] if det else "special"
+        if kind != "special":
+            s_ = det.get("tie_spacing_max") if kind == "ordinary" else None
+            out.append({"core": k, "detail": kind, "b": b_, "h": h_, "hx": None, "hx_max": None, "hx_ok": None,
+                        "s": s_, "crossties": 0, "needs_closer_bars": False, "needs_middle_layer": False,
+                        "legs_across_b": 2 if s_ else 0, "legs_across_h": 2 if s_ else 0, "run_id": None,
+                        "tie": {"bar": tie, "spacing": s_, "crossties": [], "detail": kind}})
+            continue
         layers: dict[float, list[float]] = {}
         for bar in inside:
             layers.setdefault(round(bar["x"] if along_y else bar["y"], 3), []).append(bar["y"] if along_y else bar["x"])
@@ -331,11 +366,40 @@ def core_confinement(wall: Wall, tie: str) -> list[dict]:
         r = design_confinement(b=b_, h=h_, db_long=db, hx=hx, tie=tie, fc=wall.material["fc"], fy=wall.material["fy"])
         cross = [z for z in supported[1:-1]] if len(across) > 1 else []
         lines = [[(across[0], z), (across[-1], z)] if along_y else [(z, across[0]), (z, across[-1])] for z in cross]
-        out.append({"core": k, "b": b_, "h": h_, "hx": round(hx, 2), "hx_max": round(hx_max, 2), "hx_ok": r["hx_ok"],
+        out.append({"core": k, "detail": "special", "b": b_, "h": h_, "hx": round(hx, 2), "hx_max": round(hx_max, 2),
+                    "hx_ok": r["hx_ok"],
                     "s": r["s"], "crossties": len(cross), "needs_closer_bars": closer,
                     "needs_middle_layer": across_gap > hx_max + 1e-9,
                     "legs_across_b": r["legs_across_b"], "legs_across_h": r["legs_across_h"], "run_id": r["run_id"],
-                    "tie": {"bar": tie, "spacing": r["s"], "crossties": lines}})
+                    "tie": {"bar": tie, "spacing": r["s"], "crossties": lines, "detail": "special"}})
+    return out
+
+
+_SEVERITY = {"none": 0, "ordinary": 1, "special": 2}
+_END_TOL = 1e-6
+
+
+def core_details(wall: Wall, ends: list[dict]) -> list[dict]:
+    """Transverse detail of every core from the engine's end checks (`check_boundary_elements` ends,
+    any number of stories and signs). A core at a wall end takes the most demanding detail the engine
+    gave that end; a core that is at no end of the strong axis (a joint) stays special. Only picks among
+    the engine's answers; the rule itself (E.060 21.9.7.6) lives in placa-core."""
+    ys = [r["y"] for r in wall.rects] + [r["y"] + r["h"] for r in wall.rects]
+    lo, hi = min(ys), max(ys)
+    worst: dict[str, dict] = {}
+    for e in ends:
+        if e["end"] not in worst or _SEVERITY[e["detail"]] > _SEVERITY[worst[e["end"]]["detail"]]:
+            worst[e["end"]] = e
+    out = []
+    for c in wall.cores:
+        hit = [end for end, at in (("low", c["y"] <= lo + _END_TOL), ("high", c["y"] + c["h"] >= hi - _END_TOL))
+               if at and end in worst]
+        if not hit:
+            out.append({"detail": "special", "end": None, "reason": "núcleo que no está en un extremo del muro"})
+            continue
+        e = max((worst[h] for h in hit), key=lambda x: _SEVERITY[x["detail"]])
+        out.append({"detail": e["detail"], "end": "/".join(hit), "needs_special": e["needs_special"],
+                    "rho_end": e["rho_end"], "rho_limit": e["rho_limit"], "tie_spacing_max": e["tie_spacing_max"]})
     return out
 
 
@@ -371,7 +435,7 @@ def export_dxf(
     out = {"path": str(path), "title": _title(cdb_path, name), "cores": len(wall.cores)}
     if isinstance(ties, list):
         report = core_confinement(wall, ties_bar)
-        keys = ("core", "b", "h", "hx", "hx_max", "hx_ok", "s", "crossties", "needs_closer_bars", "run_id")
+        keys = ("core", "detail", "b", "h", "hx", "hx_max", "hx_ok", "s", "crossties", "needs_closer_bars", "run_id")
         out["confinement"] = [{k: c.get(k) for k in keys} for c in report]
         out["cores_failing_hx"] = [c["core"] for c in report if c["hx_ok"] is False]
         out["cores_needing_closer_bars"] = [c["core"] for c in report if c.get("needs_closer_bars")]
@@ -556,15 +620,18 @@ def autocad_draw_detail(
     return {"drawing": acad.FullName, "origin": at, "approval": approval, **drawn}
 
 
+WEB_SPACINGS = [10, 12.5, 15, 17.5, 20, 25]
+
 LAYOUT_GRID = {
-    "core_bars": ['5/8"', '3/4"', '1"'], "core_lengths": [60, 80, 100, 120, 150], "core_spacings": [10, 15],
-    "web_bars": ['3/8"', '1/2"', '5/8"', '3/4"'], "web_spacings": [15, 20, 25], "core_layers": [2],
+    "core_bars": ['1/2"', '5/8"', '3/4"', '1"'], "core_lengths": list(range(30, 160, 10)),
+    "core_spacings": [10, 12.5, 15, 17.5, 20], "web_bars": ['3/8"', '1/2"'], "web_spacings": WEB_SPACINGS,
+    "core_layers": [2],
 }
 
 
 EXTENDED_GRID = {
     "core_bars": ['3/4"', '1"', '1 3/8"'], "core_lengths": [60, 80, 100, 120, 150, 180, 200, 250],
-    "core_spacings": [10, 12.5, 15], "web_bars": ['3/8"', '1/2"', '5/8"', '3/4"'], "web_spacings": [15, 20, 25],
+    "core_spacings": [10, 12.5, 15], "web_bars": ['3/8"', '1/2"', '5/8"', '3/4"'], "web_spacings": WEB_SPACINGS,
 }
 
 
@@ -575,49 +642,89 @@ def _layouts(grid: dict | None, cover: float) -> list[etabs_section.Layout]:
             for wb in g["web_bars"] for sw in g["web_spacings"] for nl in g.get("core_layers", [2])]
 
 
+@lru_cache(maxsize=4096)
+def _built_wall(segs: tuple, angle: float, fc: float, fy: float, layout: etabs_section.Layout) -> Wall:
+    """`etabs_section.build_wall` memoised: the same stories and layouts are built by the grouping and by
+    every group's search. Walls are never modified after building."""
+    return etabs_section.build_wall(list(segs), angle, fc, fy, layout)
+
+
+@lru_cache(maxsize=16384)
+def _vertical_web_ok(vu: float, acw: float, thickness: float, fc: float, fy: float, bar_area: float,
+                     spacing: float, layers: int) -> bool:
+    return core.web_check(vu=vu, acw=acw, thickness=thickness, material={"fc": fc, "fy": fy},
+                          vertical={"bar_area": bar_area, "spacing": spacing, "layers": layers})["ok"]
+
+
+def _layout_web_ok(wall: Wall, layout: etabs_section.Layout, vu: float) -> bool:
+    """The layout's vertical web steel meets the engine's minimum ratio and spacing (E.060 11.10.7 /
+    21.9.4, 11.10.10) in every web of a wall that resists `vu` (tonf)."""
+    acw = round(sum(w["t"] * w["l"] for w in wall.webs), 6)
+    return all(_vertical_web_ok(round(vu, 6), acw, w["t"], wall.material["fc"], wall.material["fy"], w["bar_area"],
+                                w["spacing"], w["layers"])
+               for w in etabs_section.web_vertical_steel(wall.webs, layout))
+
+
 def _layout_id(lay: etabs_section.Layout) -> str:
     layers = "" if lay.core_layers == 2 else f"x{lay.core_layers}c"
     return f"{lay.core_bar}@{lay.core_spacing:g}x{lay.core_length:g}{layers}|{lay.web_bar}@{lay.web_spacing:g}"
 
 
 @mcp.tool()
-@runs.traced("optimize_layout", norm=NORM, articles=_articles("interaction", "section"), files=("etabs_path",))
+@runs.traced("optimize_layout", norm=NORM, articles=_articles("interaction", "section", "web"), files=("etabs_path",))
 def optimize_layout(
     pier: str, story: str, etabs_path: str, out_path: str, stories: list[str] | None = None,
     grid: dict | None = None, cover: float = 6.0, fy: float = 4200.0,
     signs: list[Sign] | None = None, strategy: Literal["cost_ordered", "exhaustive"] = "cost_ordered",
-    biaxial: bool = True,
+    biaxial: bool = True, web_vu: float | None = None,
 ) -> dict:
     """Cheapest reinforcement layout (by steel weight) of `pier` that passes the P-M check for
     every combination of `stories` (default: `story`) with every sign in `signs` (default both,
     while the engineer has not confirmed the moment sign). With biaxial (default) the winner must
     also pass the biaxial M2-M3 check: candidates passing the axis checks are tried in cost order.
-    Geometry comes from the open ETABS model; `grid` overrides the candidate bars, lengths and
-    spacings. Saves the winner as a section file. It does not size shear steel nor
-    boundary-element length: check those next."""
+    Layouts whose vertical web bars fall below the engine's minimum ratio or spacing for a wall
+    resisting `web_vu` (tonf; default: the largest |V2| of `stories`, before any amplification)
+    are discarded before the search. Geometry comes from the open ETABS model; `grid` overrides
+    the candidate bars, lengths and spacings. Saves the winner as a section file. It does not size
+    shear steel nor boundary-element length: check those next."""
     group = list(stories) if stories else [story]
     segs, angle, fc = etabs_section.read_segments(etabs_live.connect(), pier, story)
     forces = [f for f in _forces(etabs_path, pier) if f["story"] in group]
     if not forces:
         raise ValueError(f"no hay combinaciones de {pier} para los pisos {group}")
     layouts = {_layout_id(lay): lay for lay in _layouts(grid, cover)}
-    walls = {k: etabs_section.build_wall(segs, angle, fc, fy, lay) for k, lay in layouts.items()}
-    cands = [{"id": k, "cost": round(w.steel_area * STEEL_KG_PER_CM2_M, 6), "section": w} for k, w in walls.items()]
+    walls = {k: _built_wall(tuple(segs), angle, fc, fy, lay) for k, lay in layouts.items()}
+    vu_web = max(abs(f["v2"]) for f in forces) if web_vu is None else web_vu
+    kept = {k: w for k, w in walls.items() if _layout_web_ok(w, layouts[k], vu_web)}
+    web_rejected = len(walls) - len(kept)
+    cands = [{"id": k, "cost": round(w.steel_area * STEEL_KG_PER_CM2_M, 6), "section": w} for k, w in kept.items()]
     sign_list = tuple(signs or ("as_exported", "inverted"))
-    res = opt.optimize(cands, forces, next(iter(walls.values())).material, signs=sign_list,
-                       strategy="exhaustive" if biaxial else strategy)
+    if not cands:
+        return {"found": False, "evaluated": 0, "total": 0, "stories": group, "biaxial_tried": 0,
+                "web_rejected": web_rejected, "web_vu": vu_web}
+    material = next(iter(walls.values())).material
+
+    def dc_of(row):
+        return {sg: core.check_biaxial(walls[row["id"]], forces, sign=sg)["max_demand_capacity"] for sg in sign_list}
+
+    res = opt.optimize(cands, forces, material, signs=sign_list, strategy=strategy)
     best, biaxial_dc, tried = res.get("best"), None, 0
     if best and biaxial:
-        best = None
-        for row in sorted((r for r in res["table"] if r["passes"]), key=lambda r: (r["cost"], r["id"])):
-            tried += 1
-            dc = {sg: core.check_biaxial(walls[row["id"]], forces, sign=sg)["max_demand_capacity"] for sg in sign_list}
-            if max(dc.values()) <= 1.0:
-                best, biaxial_dc = row, dc
-                break
+        tried, dc = 1, dc_of(best)
+        if max(dc.values()) <= 1.0:  # the cost-ordered winner is also biaxial-safe: nothing cheaper passes P-M
+            biaxial_dc = dc
+        else:  # next cheapest layouts that pass P-M, in cost order
+            res = opt.optimize(cands, forces, material, signs=sign_list, strategy="exhaustive")
+            best, tried = None, 0
+            for row in sorted((r for r in res["table"] if r["passes"]), key=lambda r: (r["cost"], r["id"])):
+                tried += 1
+                dc = dc_of(row)
+                if max(dc.values()) <= 1.0:
+                    best, biaxial_dc = row, dc
+                    break
     if not best:
         return {"found": False, "evaluated": res["evaluated"], "total": res["total"], "stories": group,
-                "biaxial_tried": tried}
+                "biaxial_tried": tried, "web_rejected": web_rejected, "web_vu": vu_web}
     lay = layouts[best["id"]]
     built = etabs_build_section(out_path, pier, story, lay.core_bar, lay.core_length, lay.core_spacing,
                                 lay.web_bar, lay.web_spacing, cover, fy, stories=group, core_layers=lay.core_layers)
@@ -629,11 +736,12 @@ def optimize_layout(
             "max_demand_capacity": best["max_demand_capacity"], "per_sign": best["per_sign"],
             "evaluated": res["evaluated"], "total": res["total"], "section": built["path"],
             "section_sha256": built["sha256"], "stories": group,
-            "biaxial_demand_capacity": biaxial_dc, "biaxial_tried": tried}
+            "biaxial_demand_capacity": biaxial_dc, "biaxial_tried": tried,
+            "web_rejected": web_rejected, "web_vu": vu_web}
 
 
 @mcp.tool()
-@runs.traced("group_pier_stories", norm=NORM, articles=_articles("interaction", "section"), files=("etabs_path",))
+@runs.traced("group_pier_stories", norm=NORM, articles=_articles("interaction", "section", "web"), files=("etabs_path",))
 def group_pier_stories(
     pier: str, etabs_path: str, max_groups: int = 3, grid: dict | None = None, cover: float = 6.0,
     fy: float = 4200.0, signs: list[Sign] | None = None,
@@ -647,18 +755,25 @@ def group_pier_stories(
     info = etabs_live.wall_height_and_top_displacement(model, pier, _combos_of(etabs_path, pier)[0])
     order = list(info["stories_m"])  # bottom-up
     heights = [info["stories_m"][s][1] - info["stories_m"][s][0] for s in order]
-    layouts = _layouts(grid, cover)
+    layouts = list({_layout_id(lay): lay for lay in _layouts(grid, cover)}.values())
+    ids = [_layout_id(lay) for lay in layouts]
     sign_list = tuple(signs or ("as_exported", "inverted"))
     feasible, cost = [], None
     for s in order:
         segs, angle, fc = etabs_section.read_segments(model, pier, s)
         forces = [f for f in _forces(etabs_path, pier) if f["story"] == s]
-        walls = [etabs_section.build_wall(segs, angle, fc, fy, lay) for lay in layouts]
+        walls = [_built_wall(tuple(segs), angle, fc, fy, lay) for lay in layouts]
         if cost is None:
             cost = [w.steel_area * STEEL_KG_PER_CM2_M for w in walls]
-        feasible.append([bool(forces) and all(core.verify(w, forces, sign=sg)["passes"] for sg in sign_list)
-                         for w in walls])
-    cands = [{"id": _layout_id(lay), "cost_per_m": round(c, 6)} for lay, c in zip(layouts, cost)]
+        vu = max((abs(f["v2"]) for f in forces), default=0.0)  # before amplification: design_pier rechecks it
+        usable = [k for k, (w, lay) in enumerate(zip(walls, layouts)) if forces and _layout_web_ok(w, lay, vu)]
+        passing: set[str] = set()
+        if usable:  # one engine call checks every layout (P-M, every sign) for this story
+            res = opt.optimize([{"id": ids[k], "cost": round(cost[k], 6), "section": walls[k]} for k in usable],
+                               forces, walls[0].material, signs=sign_list, strategy="exhaustive")
+            passing = {r["id"] for r in res["table"] if r["passes"]}
+        feasible.append([ids[k] in passing for k in range(len(layouts))])
+    cands = [{"id": i, "cost_per_m": round(c, 6)} for i, c in zip(ids, cost)]
     g = opt.group_stories(heights, cands, feasible, max_groups)
     if g is None:
         return {"found": False, "stories": order, "max_groups": max_groups,
@@ -706,7 +821,7 @@ def export_memoria(
         out_path, project={"name": project, "pier": pier, "story_group": dxf.level_title(pier, stories)},
         wall=wall, checks=checks, shear=shear, boundary=boundary, articles=list(articles.values()),
         runs=[{"tool": t, "run_id": x["run_id"], "fingerprint": x["fingerprint"]} for t, x in traced],
-        approval=approval,
+        approval=approval, core_details=_wall(cdb_path).core_details or None,
     )
     return {"path": str(path), "runs": [x["run_id"] for _, x in traced], "approved": approval is not None,
             "unverified_articles": sum(1 for a in articles.values() if not a.get("verified"))}
@@ -721,14 +836,26 @@ def _wall_length_m(wall: Wall) -> float:
     return sum(max(r["w"], r["h"]) for r in wall.rects) / 100.0
 
 
+def _group_ends(sec: str, forces: str, stories: list[str], pier: str, delta_u: float, hm: float,
+                signs: list[Sign]) -> list[dict]:
+    """Engine end checks (`check_boundary_elements`) of every story of a group that has bottom-section
+    forces, for every sign: a wall end needs a special boundary element if any of them says so."""
+    rows = {f["story"] for f in _forces(forces, pier) if f["location"] == "Bottom"}
+    return [e for st in stories if st in rows for sg in signs
+            for e in check_boundary_elements(sec, forces, story=st, delta_u=delta_u, hm=hm, pier=pier,
+                                             sign=sg)["ends"]]
+
+
 def _group_takeoff(wall: Wall, heights: dict[str, float], shear: list[dict], ties: list[dict], tie_bar: str,
                    waste: float) -> dict:
-    """Steel take-off of a story group with the engine (placa-core takeoff)."""
+    """Steel take-off of a story group with the engine (placa-core takeoff). Special cores carry hoops and
+    crossties, ordinary ones a perimeter hoop at the engine's spacing, and cores with none weigh nothing."""
     cores = []
     for c, conf in zip(wall.cores, ties):
-        if not conf.get("s"):
+        kind = conf.get("detail", "special")
+        if kind == "none" or not conf.get("s"):
             continue
-        cores.append({"hoop_perimeter": 2 * (c["w"] + c["h"]) - 16.0, "crossties": conf["crossties"],
+        cores.append({"kind": kind, "hoop_perimeter": 2 * (c["w"] + c["h"]) - 16.0, "crossties": conf["crossties"],
                       "crosstie_length": min(c["w"], c["h"]), "bar_area": REBAR[tie_bar][1], "spacing": conf["s"]})
     horizontal = [{"height": heights[x["story"]], "bar_area": REBAR[x["bar"]][1], "spacing": x["spacing"], "layers": 2}
                   for x in shear if x["spacing"] > 0]
@@ -738,7 +865,8 @@ def _group_takeoff(wall: Wall, heights: dict[str, float], shear: list[dict], tie
 
 
 @mcp.tool()
-@runs.traced("design_pier", norm=NORM, articles=_articles("interaction", "section", "shear", "boundary", "confinement"))
+@runs.traced("design_pier", norm=NORM,
+             articles=_articles("interaction", "section", "shear", "web", "boundary", "confinement"))
 def design_pier(
     pier: str, out_dir: str, r: float, drift_factor: float, combos: list[str], seismic_cases: list[str],
     max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0, project: str = "",
@@ -747,8 +875,10 @@ def design_pier(
 ) -> dict:
     """End-to-end design of one ETABS pier, for the engineer to review and approve:
     pier forces for `combos` -> story groups by exact DP -> per group the cheapest layout passing
-    P-M with every sign -> boundary-element length (cores lengthened until they cover it) ->
-    critical-height shear with the base factor -> engine-designed ties and crossties -> steel
+    P-M with every sign and the minimum vertical web steel (E.060 11.10.7 / 21.9.4, 11.10.10) ->
+    boundary-element length over every story of the group (cores lengthened until they cover it);
+    ends that need no special boundary element get ordinary ties or none (E.060 21.9.7.6) ->
+    critical-height shear with the base factor and the minimum web ratios -> engine-designed ties and crossties -> steel
     take-off -> DXF detail and Excel report (SIN APROBAR). r (E.030 R), drift_factor (e.g. 0.85R or
     0.75R for the design displacement) and the combinations are the engineer's: always ask.
     seismic_cases are the cases/combos whose elastic top displacement defines δu (the larger one,
@@ -798,59 +928,77 @@ def design_pier(
     for grp in groups:
         name = f"{grp[0]}-{grp[-1]}" if len(grp) > 1 else grp[0]
         sec = str(out / f"{pier}_{name}.json")
-        need, min_core, max_spacing, opt_res, layers3 = 0.0, 0.0, None, None, False
-        for _ in range(8):
-            g_grid = dict(grid or {})
-            if layers3:
-                g_grid["core_layers"] = [3]
-            if min_core:
-                lengths = g_grid.get("core_lengths", LAYOUT_GRID["core_lengths"]) + [120, 150, 180, 200, 250]
-                g_grid["core_lengths"] = sorted({L for L in lengths if L >= min_core})
-            if max_spacing:  # neighbouring core bars must sit within hx_max for crossties to work
-                spacings = g_grid.get("core_spacings", LAYOUT_GRID["core_spacings"]) + [7.5, 10, 12.5]
-                g_grid["core_spacings"] = sorted({x for x in spacings if x <= max_spacing})
-            opt_res = optimize_layout(pier, grp[0], forces, sec, stories=grp, grid=g_grid or None, signs=sign_list)
-            if not opt_res["found"]:
-                break
-            need = max((e["length"] for s in sign_list for e in check_boundary_elements(
-                sec, forces, story=grp[0], delta_u=du, hm=hm, pier=pier, sign=s)["ends"]
-                if e["needs_by_stress"] or e["needs_by_displacement"]), default=0.0)
-            if need > opt_res["layout"]["core_length"] + 1e-6:
-                min_core = need
-                continue
-            conf = core_confinement(_wall(sec), tie_bar)
-            if any(c.get("needs_middle_layer") for c in conf) and not layers3:
-                layers3 = True  # layers too far apart for hx: add the middle layer of core bars
-                continue
-            tight = [c for c in conf if c.get("needs_closer_bars")]
-            if not tight:
-                break
-            limit = min(c["hx_max"] for c in tight)
-            if max_spacing is not None and max_spacing <= limit:
-                break  # already as close as the grid allows: report it
-            max_spacing = limit
-        if not opt_res or not opt_res["found"] or need > opt_res["layout"]["core_length"] + 1e-6:
-            reason = ("ningún armado de la grilla cumple flexocompresión y biaxial con ambos signos"
-                      if not opt_res or not opt_res["found"] else
-                      f"el elemento de borde requiere {need:.0f} cm, más que el núcleo más largo de la grilla")
-            result["groups"].append({"stories": grp, "found": False, "boundary_needed_cm": need, "reason": reason})
-            continue
-        checks = {s: check_wall(sec, forces, pier=pier, sign=s) for s in sign_list}
-        biaxial = {s: check_wall_biaxial(sec, forces, pier=pier, sign=s) for s in sign_list}
-        if base_story in grp:
-            base_section = sec
-        shear = []
-        for st in grp:
-            sh = None
-            for bar in ('3/8"', '1/2"', '5/8"', '3/4"'):
-                sh = design_shear(sec, forces, story=st, hm=hm, pier=pier, r=r, bar=bar, z_bottom_m=levels[st][0],
-                                  two_stories_m=two, base_story=base_story, base_cdb_path=base_section,
-                                  mua_at=mua_at)
-                if sh["spacing"] >= 10:
+        web_vu, failure = None, None
+        for _web_pass in range(2):  # 2nd pass: the amplified shear needs a heavier vertical web than P-M did
+            need, min_core, max_spacing, opt_res, layers3 = 0.0, 0.0, None, None, False
+            for _ in range(8):
+                g_grid = dict(grid or {})
+                if layers3:
+                    g_grid["core_layers"] = [3]
+                if min_core:
+                    lengths = g_grid.get("core_lengths", LAYOUT_GRID["core_lengths"]) + [120, 150, 180, 200, 250]
+                    g_grid["core_lengths"] = sorted({L for L in lengths if L >= min_core})
+                if max_spacing:  # neighbouring core bars must sit within hx_max for crossties to work
+                    spacings = g_grid.get("core_spacings", LAYOUT_GRID["core_spacings"]) + [7.5, 10, 12.5]
+                    g_grid["core_spacings"] = sorted({x for x in spacings if x <= max_spacing})
+                opt_res = optimize_layout(pier, grp[0], forces, sec, stories=grp, grid=g_grid or None,
+                                          signs=sign_list, web_vu=web_vu)
+                if not opt_res["found"]:
                     break
-            shear.append({"story": st, "bar": bar, "spacing": sh["spacing"], "amplified": sh["amplified"],
-                          "amplification": sh["amplification"], "vu": sh["vu"], "ok": sh["within_max_strength"],
-                          "run_id": sh["run_id"]})
+                ends = _group_ends(sec, forces, grp, pier, du, hm, sign_list)
+                need = max((e["length"] for e in ends if e["needs_special"]), default=0.0)
+                if need > opt_res["layout"]["core_length"] + 1e-6:
+                    min_core = need
+                    continue
+                # Each core gets the detail the engine decided for its end: special, ordinary ties or none.
+                etabs_section.attach_core_details(sec, core_details(_wall(sec), ends))
+                _wall.cache_clear()
+                conf = core_confinement(_wall(sec), tie_bar)
+                if any(c.get("needs_middle_layer") for c in conf) and not layers3:
+                    layers3 = True  # layers too far apart for hx: add the middle layer of core bars
+                    continue
+                tight = [c for c in conf if c.get("needs_closer_bars")]
+                if not tight:
+                    break
+                limit = min(c["hx_max"] for c in tight)
+                if max_spacing is not None and max_spacing <= limit:
+                    break  # already as close as the grid allows: report it
+                max_spacing = limit
+            if not opt_res or not opt_res["found"] or need > opt_res["layout"]["core_length"] + 1e-6:
+                reason = ("ningún armado de la grilla cumple flexocompresión y biaxial con ambos signos"
+                          if not opt_res or not opt_res["found"] else
+                          f"el elemento de borde requiere {need:.0f} cm, más que el núcleo más largo de la grilla")
+                if opt_res and not opt_res["found"] and opt_res.get("web_rejected"):
+                    reason += (f" y el refuerzo vertical mínimo del alma ({opt_res['web_rejected']} armados "
+                               "descartados por no alcanzarlo)")
+                failure = reason
+                break
+            checks = {s: check_wall(sec, forces, pier=pier, sign=s) for s in sign_list}
+            biaxial = {s: check_wall_biaxial(sec, forces, pier=pier, sign=s) for s in sign_list}
+            if base_story in grp:
+                base_section = sec
+            shear = []
+            for st in grp:
+                sh = None
+                for bar in ('3/8"', '1/2"', '5/8"', '3/4"'):
+                    sh = design_shear(sec, forces, story=st, hm=hm, pier=pier, r=r, bar=bar, z_bottom_m=levels[st][0],
+                                      two_stories_m=two, base_story=base_story, base_cdb_path=base_section,
+                                      mua_at=mua_at)
+                    if sh["spacing"] >= 10:
+                        break
+                wc = sh["web_check"]
+                shear.append({"story": st, "bar": bar, "spacing": sh["spacing"], "amplified": sh["amplified"],
+                              "amplification": sh["amplification"], "vu": sh["vu"], "ok": sh["within_max_strength"],
+                              "vu_threshold": sh["vu_threshold"], "rho_h_min": sh["rho_h_min"],
+                              "rho_h": sh["rho_h_provided"], "rho_v_min": wc["requirement"]["rho_v_min"],
+                              "rho_v": min((v["rho_provided"] for v in wc["vertical"]), default=None),
+                              "web_ok": wc["ok"], "run_id": sh["run_id"]})
+            if all(x["web_ok"] for x in shear) or web_vu is not None:
+                break
+            web_vu = max(x["vu"] for x in shear)
+        if failure:
+            result["groups"].append({"stories": grp, "found": False, "boundary_needed_cm": need, "reason": failure})
+            continue
         wall = _wall(sec)
         detail = export_dxf(sec, str(out / f"{pier}_{name}.dxf"), pier, ties_bar=tie_bar)
         heights = {s: levels[s][1] - levels[s][0] for s in grp}
@@ -867,7 +1015,10 @@ def design_pier(
             "flexure_ok": all(c["passes"] for c in checks.values()), "boundary_needed_cm": need,
             "biaxial_demand_capacity": {s: b["max_demand_capacity"] for s, b in biaxial.items()},
             "biaxial_ok": all(b["passes"] for b in biaxial.values()),
-            "shear": shear, "shear_ok": all(x["ok"] and x["spacing"] >= 10 for x in shear),
+            "shear": shear, "shear_ok": all(x["ok"] and x["spacing"] >= 10 and x["web_ok"] for x in shear),
+            "web_layouts_rejected": opt_res.get("web_rejected", 0),
+            "core_details": [{"core": c["core"], "detail": c.get("detail"), "s": c.get("s")}
+                             for c in detail.get("confinement", [])],
             "cores_failing_hx": detail.get("cores_failing_hx", []),
             "cores_needing_closer_bars": detail.get("cores_needing_closer_bars", []),
             "steel": steel, "dxf": detail["path"], "memoria": report["path"],
@@ -961,12 +1112,16 @@ def design_building(
             skipped[pier] = str(e)
             continue
         designed[pier] = {"complete": res["complete"], "found": res["found"], "run_id": res["run_id"],
+                          "hm_m": res.get("hm_m"), "delta_u_cm": res.get("delta_u_cm"),
+                          "seismic_case": res.get("seismic_case"),
                           "steel_total_kg": res["steel_total_kg"], "infeasible_stories": res.get("infeasible_stories"),
                           "groups": [{k: g.get(k) for k in ("title", "stories", "found", "reason", "layout",
                                                               "max_demand_capacity", "biaxial_demand_capacity",
-                                                              "biaxial_ok", "shear_ok", "cores_failing_hx",
-                                                              "cores_needing_closer_bars", "boundary_needed_cm",
-                                                              "steel")} for g in res["groups"]]}
+                                                              "flexure_ok", "biaxial_ok", "shear", "shear_ok",
+                                                              "cores_failing_hx", "cores_needing_closer_bars",
+                                                              "boundary_needed_cm", "core_details",
+                                                              "web_layouts_rejected", "steel", "section", "dxf",
+                                                              "memoria")} for g in res["groups"]]}
         for g in res["groups"]:
             if g.get("found"):
                 rows.append({"pier": pier, "title": g["title"], **g["steel"],

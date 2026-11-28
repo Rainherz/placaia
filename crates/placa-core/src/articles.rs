@@ -33,7 +33,7 @@ const fn e060(
 }
 
 /// Article table, in a fixed order so that the output is deterministic.
-const ENTRIES: [Entry; 8] = [
+const ENTRIES: [Entry; 11] = [
     e060(
         "interaction",
         "E060_2009.9.3.2",
@@ -73,7 +73,7 @@ const ENTRIES: [Entry; 8] = [
     e060(
         "confinement",
         "E060_2009.21.9.7.6",
-        "Refuerzo transversal de elementos de borde especiales",
+        "Refuerzo transversal en extremos de muro: bordes especiales, y estribos ordinarios (s ≤ 20 cm) donde no se requieren y ρ extremo > 2.8/fy",
         "E.060-2009, art. 21.9.7.6 (por contrastar con el texto oficial)",
     ),
     e060(
@@ -81,6 +81,24 @@ const ENTRIES: [Entry; 8] = [
         "E060_2009.21.6.4",
         "Refuerzo transversal de confinamiento (Ash, espaciamiento so)",
         "E.060-2009, art. 21.6.4 (por contrastar con el texto oficial)",
+    ),
+    e060(
+        "web",
+        "E060_2009.11.10.7",
+        "Cuantía mínima de refuerzo horizontal y vertical del alma (0.0025) si Vu > 0.27·√f'c·Acw; espaciamiento máximo",
+        "E.060-2009, art. 11.10.7 (por contrastar con el texto oficial)",
+    ),
+    e060(
+        "web",
+        "E060_2009.21.9.4",
+        "Refuerzo distribuido mínimo del alma de muros estructurales (ρh y ρv ≥ 0.0025 si Vu > 0.27·√f'c·Acw)",
+        "E.060-2009, art. 21.9.4 (por contrastar con el texto oficial)",
+    ),
+    e060(
+        "web",
+        "E060_2009.11.10.10",
+        "Cuantía mínima del alma con cortante bajo: ρh ≥ 0.0020 y ρv ≥ 0.0015",
+        "E.060-2009, art. 11.10.10 (por contrastar con el texto oficial)",
     ),
 ];
 
@@ -117,7 +135,7 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    const SOURCES: [(&str, &str); 7] = [
+    const SOURCES: [(&str, &str); 8] = [
         ("boundary", include_str!("boundary.rs")),
         ("check", include_str!("check.rs")),
         ("confinement", include_str!("confinement.rs")),
@@ -125,6 +143,7 @@ mod tests {
         ("rebar", include_str!("rebar.rs")),
         ("section", include_str!("section.rs")),
         ("shear", include_str!("shear.rs")),
+        ("web", include_str!("web.rs")),
     ];
 
     fn is_article_number(token: &str) -> bool {
@@ -185,7 +204,7 @@ mod tests {
     #[test]
     fn sources_cite_every_expected_article() {
         let all: HashSet<String> = SOURCES.iter().flat_map(|(_, s)| cited_e060(s)).collect();
-        assert_eq!(all.len(), 8, "{all:?}");
+        assert_eq!(all.len(), 11, "{all:?}");
     }
 
     #[test]
@@ -245,6 +264,7 @@ mod tests {
             "shear",
             "boundary",
             "confinement",
+            "web",
             "spectrum",
         ] {
             let articles = for_module(module);
@@ -272,5 +292,23 @@ mod tests {
     fn critical_height_article_is_registered() {
         let shear: Vec<&str> = for_module("shear").iter().map(|a| a.code).collect();
         assert!(shear.contains(&"E060_2009.21.9.5.3"));
+    }
+
+    #[test]
+    fn web_articles_are_registered_and_unverified() {
+        let web = for_module("web");
+        let codes: Vec<&str> = web.iter().map(|a| a.code).collect();
+        assert_eq!(
+            codes,
+            [
+                "E060_2009.11.10.7",
+                "E060_2009.21.9.4",
+                "E060_2009.11.10.10"
+            ]
+        );
+        assert!(
+            web.iter()
+                .all(|a| !a.verified && a.reference.contains("por contrastar"))
+        );
     }
 }

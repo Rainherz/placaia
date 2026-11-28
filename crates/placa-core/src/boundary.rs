@@ -4,8 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::check::{PierForce, SignConvention};
+use crate::confinement::{EndDetail, end_detail};
 use crate::interaction::Axis;
-pub use crate::interaction::{neutral_axis_depth, End};
+pub use crate::interaction::{End, neutral_axis_depth};
 use crate::section::{Material, Section};
 
 /// Inputs that come from the engineer's model, not from the section.
@@ -33,6 +34,15 @@ pub struct EndCheck {
     /// Longitudinal steel ratio within 0.15·lm of this end.
     pub rho_end: f64,
     pub rho_ok: bool,
+    /// A special boundary element is needed here (by displacement or by stress).
+    pub needs_special: bool,
+    /// Transverse reinforcement this end gets: special where one is needed, otherwise ordinary ties
+    /// or nothing by the longitudinal ratio at the end (rule in `confinement::end_detail`).
+    pub detail: EndDetail,
+    /// 2.8/fy (fy in MPa): the ratio above which an end without a special element gets ordinary ties.
+    pub rho_limit: f64,
+    /// Largest tie spacing (cm) when `detail` is ordinary.
+    pub tie_spacing_max: Option<f64>,
 }
 
 /// c_lim = lm / (600 · δu/hm), with δu/hm not less than 0.005. lm and δu in cm, hm in m.
@@ -98,6 +108,8 @@ pub fn check_boundaries(
                 .map(|b| b.area)
                 .sum();
             let rho_end = steel / (web * zone);
+            let needs_special = c_max >= c_lim || stress_max >= 0.2 * mat.fc;
+            let tie = end_detail(needs_special, rho_end, mat);
             EndCheck {
                 end,
                 c_max,
@@ -109,6 +121,10 @@ pub fn check_boundaries(
                 length: boundary_length(c_max, lm),
                 rho_end,
                 rho_ok: rho_end >= rho_min,
+                needs_special,
+                detail: tie.detail,
+                rho_limit: tie.rho_limit,
+                tie_spacing_max: tie.tie_spacing_max,
             }
         })
         .collect()

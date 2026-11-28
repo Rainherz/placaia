@@ -1,0 +1,298 @@
+//! Minimum distributed reinforcement of wall webs, E.060 11.10.7 / 21.9.4 and 11.10.10.
+//!
+//! Both ratios are checked on the web, horizontal (shear) and vertical, with a limit on the bar
+//! spacing. Nothing here is verified line by line against the official text yet; the articles are
+//! registered with `verified: false`.
+//!
+//! * Vu above 0.27·√f'c·Acw (f'c in MPa, Acw in mm², result in N): ρh and ρv are at least 0.0025
+//!   (E.060 11.10.7 / 21.9.4).
+//! * Otherwise ρh is at least 0.0020 and ρv at least 0.0015 (E.060 11.10.10).
+//! * Spacing of either direction at most min(3·t, 40 cm).
+
+use serde::{Deserialize, Serialize};
+
+use crate::section::Material;
+
+/// kg/cm² to MPa.
+pub const MPA_PER_KGCM2: f64 = 0.0980665;
+/// N per tonf.
+const N_PER_TONF: f64 = 9806.65;
+
+/// Minimum ratios when the shear is above the threshold (both directions).
+pub const RHO_ABOVE: f64 = 0.0025;
+/// Minimum horizontal ratio at or below the threshold.
+pub const RHO_H_BELOW: f64 = 0.0020;
+/// Minimum vertical ratio at or below the threshold.
+pub const RHO_V_BELOW: f64 = 0.0015;
+
+/// Largest spacing of the distributed bars of a web of `thickness` cm: min(3·t, 40 cm).
+pub fn spacing_max(thickness: f64) -> f64 {
+    (3.0 * thickness).min(40.0)
+}
+
+/// Shear threshold 0.27·√f'c·Acw in tonf, for f'c in kg/cm² and Acw in cm².
+pub fn shear_threshold(fc: f64, acw: f64) -> f64 {
+    0.27 * (fc * MPA_PER_KGCM2).sqrt() * (acw * 100.0) / N_PER_TONF
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct WebRequirement {
+    /// Factored shear Vu (tonf) and the threshold 0.27·√f'c·Acw (tonf).
+    pub vu: f64,
+    pub vu_threshold: f64,
+    pub above_threshold: bool,
+    pub rho_h_min: f64,
+    pub rho_v_min: f64,
+    /// Largest bar spacing (cm).
+    pub spacing_max: f64,
+}
+
+/// Minimum ratios and spacing for a web of thickness `thickness` (cm) and shear area `acw` (cm²).
+pub fn web_requirement(vu: f64, acw: f64, thickness: f64, mat: &Material) -> WebRequirement {
+    let vu_threshold = shear_threshold(mat.fc, acw);
+    let above_threshold = vu > vu_threshold;
+    let (rho_h_min, rho_v_min) = if above_threshold {
+        (RHO_ABOVE, RHO_ABOVE)
+    } else {
+        (RHO_H_BELOW, RHO_V_BELOW)
+    };
+    WebRequirement {
+        vu,
+        vu_threshold,
+        above_threshold,
+        rho_h_min,
+        rho_v_min,
+        spacing_max: spacing_max(thickness),
+    }
+}
+
+/// One direction of distributed bars: area of one bar (cm²), spacing (cm) and number of curtains.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct DistributedSteel {
+    pub bar_area: f64,
+    pub spacing: f64,
+    pub layers: u32,
+}
+
+impl DistributedSteel {
+    /// Steel ratio over a web of `thickness` cm.
+    pub fn ratio(&self, thickness: f64) -> f64 {
+        self.layers as f64 * self.bar_area / (thickness * self.spacing)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct WebInput {
+    /// Factored shear Vu (tonf), after any amplification.
+    pub vu: f64,
+    /// Shear area Acw (cm²).
+    pub acw: f64,
+    /// Thickness of the web (cm).
+    pub thickness: f64,
+    pub material: Material,
+    #[serde(default)]
+    pub horizontal: Option<DistributedSteel>,
+    #[serde(default)]
+    pub vertical: Option<DistributedSteel>,
+}
+
+/// Outcome for one direction.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct DirectionCheck {
+    pub rho_required: f64,
+    pub rho_provided: f64,
+    pub spacing: f64,
+    pub spacing_max: f64,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct WebCheck {
+    pub requirement: WebRequirement,
+    /// `None` when that direction's steel was not given.
+    pub horizontal: Option<DirectionCheck>,
+    pub vertical: Option<DirectionCheck>,
+    /// Every given direction meets the ratio and the spacing limit.
+    pub ok: bool,
+}
+
+const TOL: f64 = 1e-9;
+
+fn direction(
+    steel: &DistributedSteel,
+    thickness: f64,
+    rho_required: f64,
+    spacing_max: f64,
+) -> DirectionCheck {
+    let rho_provided = steel.ratio(thickness);
+    DirectionCheck {
+        rho_required,
+        rho_provided,
+        spacing: steel.spacing,
+        spacing_max,
+        ok: rho_provided >= rho_required - TOL && steel.spacing <= spacing_max + TOL,
+    }
+}
+
+/// Checks the distributed steel of a web against the minimum ratios and the spacing limit.
+pub fn check_web(i: &WebInput) -> Result<WebCheck, String> {
+    let finite_positive = |v: f64| v.is_finite() && v > 0.0;
+    if !(finite_positive(i.acw) && finite_positive(i.thickness) && i.vu.is_finite() && i.vu >= 0.0)
+    {
+        return Err("Vu, Acw y espesor deben ser finitos y positivos".into());
+    }
+    for s in i.horizontal.iter().chain(i.vertical.iter()) {
+        if !(finite_positive(s.bar_area) && finite_positive(s.spacing) && s.layers > 0) {
+            return Err("área, espaciamiento y capas de las barras deben ser positivos".into());
+        }
+    }
+    let requirement = web_requirement(i.vu, i.acw, i.thickness, &i.material);
+    let horizontal = i.horizontal.map(|s| {
+        direction(
+            &s,
+            i.thickness,
+            requirement.rho_h_min,
+            requirement.spacing_max,
+        )
+    });
+    let vertical = i.vertical.map(|s| {
+        direction(
+            &s,
+            i.thickness,
+            requirement.rho_v_min,
+            requirement.spacing_max,
+        )
+    });
+    let ok = horizontal.iter().chain(vertical.iter()).all(|d| d.ok);
+    Ok(WebCheck {
+        requirement,
+        horizontal,
+        vertical,
+        ok,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MAT: Material = Material {
+        fc: 210.0,
+        fy: 4200.0,
+    };
+
+    fn steel(bar_area: f64, spacing: f64) -> DistributedSteel {
+        DistributedSteel {
+            bar_area,
+            spacing,
+            layers: 2,
+        }
+    }
+
+    #[test]
+    fn threshold_is_027_sqrt_fc_mpa_times_acw() {
+        // E.060 11.10.7 / 21.9.4. f'c 210 kg/cm² = 20.594 MPa, Acw = 35 x 200 cm = 700000 mm²:
+        // 0.27 · 4.5381 MPa · 700000 mm² = 857.7 kN = 87.46 tonf.
+        let t = shear_threshold(210.0, 35.0 * 200.0);
+        assert!((t - 87.46).abs() < 0.01, "{t}");
+    }
+
+    #[test]
+    fn above_the_threshold_both_ratios_are_0_0025() {
+        // E.060 11.10.7 / 21.9.4
+        let r = web_requirement(90.0, 7000.0, 35.0, &MAT);
+        assert!(r.above_threshold);
+        assert_eq!((r.rho_h_min, r.rho_v_min), (0.0025, 0.0025));
+    }
+
+    #[test]
+    fn at_or_below_the_threshold_the_lower_ratios_apply() {
+        // E.060 11.10.10: rho_h 0.0020, rho_v 0.0015
+        let r = web_requirement(80.0, 7000.0, 35.0, &MAT);
+        assert!(!r.above_threshold);
+        assert_eq!((r.rho_h_min, r.rho_v_min), (0.0020, 0.0015));
+        let at = web_requirement(r.vu_threshold, 7000.0, 35.0, &MAT);
+        assert!(!at.above_threshold, "the threshold itself is not 'above'");
+    }
+
+    #[test]
+    fn spacing_is_the_smaller_of_three_thicknesses_and_40_cm() {
+        assert_eq!(spacing_max(35.0), 40.0);
+        assert_eq!(spacing_max(12.0), 36.0);
+        assert_eq!(web_requirement(0.0, 7000.0, 35.0, &MAT).spacing_max, 40.0);
+    }
+
+    #[test]
+    fn p4_web_3_8_at_20_in_35_cm_is_below_0_0025() {
+        // 2 x 0.71 / (35 x 20) = 0.00203: fine under the low threshold, short above it.
+        let web = Some(steel(0.71, 20.0));
+        let input = |vu| WebInput {
+            vu,
+            acw: 7000.0,
+            thickness: 35.0,
+            material: MAT,
+            horizontal: web,
+            vertical: web,
+        };
+        let low = check_web(&input(50.0)).unwrap();
+        assert!(low.ok);
+        let v = low.vertical.unwrap();
+        assert!(
+            (v.rho_provided - 0.0020286).abs() < 1e-6,
+            "{}",
+            v.rho_provided
+        );
+        let high = check_web(&input(120.0)).unwrap();
+        assert!(!high.ok && !high.vertical.unwrap().ok && !high.horizontal.unwrap().ok);
+    }
+
+    #[test]
+    fn vertical_and_horizontal_are_judged_apart() {
+        // 3/8" @ 15 in 35 cm: 2 x 0.71 / 525 = 0.002705 passes 0.0025; 1/2" @ 25: 0.002949 passes too.
+        let i = WebInput {
+            vu: 120.0,
+            acw: 7000.0,
+            thickness: 35.0,
+            material: MAT,
+            horizontal: Some(steel(0.71, 15.0)),
+            vertical: Some(steel(0.71, 20.0)),
+        };
+        let c = check_web(&i).unwrap();
+        assert!(c.horizontal.unwrap().ok && !c.vertical.unwrap().ok && !c.ok);
+    }
+
+    #[test]
+    fn spacing_above_the_limit_fails_even_with_enough_steel() {
+        // 1" bars @ 45 cm in a 35 cm web: ratio 0.0065 but spacing 45 > 40.
+        let c = check_web(&WebInput {
+            vu: 10.0,
+            acw: 7000.0,
+            thickness: 35.0,
+            material: MAT,
+            horizontal: None,
+            vertical: Some(steel(5.10, 45.0)),
+        })
+        .unwrap();
+        assert!(!c.ok && c.vertical.unwrap().rho_provided > 0.006);
+        assert!(c.horizontal.is_none());
+    }
+
+    #[test]
+    fn invalid_input_is_refused() {
+        let bad = WebInput {
+            vu: 1.0,
+            acw: 0.0,
+            thickness: 35.0,
+            material: MAT,
+            horizontal: None,
+            vertical: None,
+        };
+        assert!(check_web(&bad).is_err());
+        let zero = WebInput {
+            acw: 7000.0,
+            vertical: Some(steel(0.71, 0.0)),
+            ..bad
+        };
+        assert!(check_web(&zero).is_err());
+    }
+}

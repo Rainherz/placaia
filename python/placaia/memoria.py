@@ -277,9 +277,28 @@ def _shear(ws: Worksheet, shear: dict | None) -> None:
     s.line("Espaciamiento requerido (cm)", _show(shear.get("spacing_required")), "0.0")
     s.line("Espaciamiento máximo (cm)", _show(shear.get("spacing_max")), "0.0")
     s.line("Espaciamiento usado (cm)", _show(shear.get("spacing")), "0.0")
+    s.line("ρh mínima del alma (con este Vu)", _show(shear.get("rho_h_min")), "0.00000")
+    s.line("ρh colocada", _show(shear.get("rho_h_provided")), "0.00000")
+    s.line("Umbral 0.27·√f'c·Acw (tonf)", _show(shear.get("vu_threshold")), "0.00")
+    web = shear.get("web_check") or {}
+    if web:
+        s.blank()
+        s.section("Refuerzo mínimo del alma (verificación)")
+        req = web.get("requirement") or {}
+        s.line("ρh mínima / ρv mínima", f"{_text(req.get('rho_h_min'))} / {_text(req.get('rho_v_min'))}")
+        s.line("Espaciamiento máximo del alma (cm)", _show(req.get("spacing_max")), "0.0")
+        for v in web.get("vertical") or []:
+            s.line(f"Vertical, alma de {v.get('t')} cm: {_text(v.get('bar'))} @ {_text(v.get('spacing'))} cm — ρv",
+                   _show(v.get("rho_provided")), "0.00000")
+            s.line("  Cumple ρv y espaciamiento", _show(v.get("ok")))
+        s.line("Cumple el refuerzo mínimo del alma", _show(web.get("ok")))
 
 
-def _boundary(ws: Worksheet, boundary: dict | None) -> None:
+_DETAIL_LABELS = {"special": "Elemento de borde especial", "ordinary": "Estribos ordinarios (s ≤ 20 cm)",
+                  "none": "Sin confinamiento adicional (solo barras horizontales del alma)"}
+
+
+def _boundary(ws: Worksheet, boundary: dict | None, core_details: list[dict] | None = None) -> None:
     s = _Sheet(ws, (16, 14, 26, 14, 16, 16, 16, 18, 12, 16))
     s.title("Elementos de borde especiales")
     if not boundary:
@@ -292,16 +311,27 @@ def _boundary(ws: Worksheet, boundary: dict | None) -> None:
     s.table(
         ["Extremo", "c máx (cm)", "Combinación gobernante", "c límite (cm)", "Requiere por desplazamiento",
          "σ máx (kg/cm²)", "Requiere por esfuerzo", "Longitud del elemento (cm)", "ρ extremo",
-         "ρ cumple mínimo"],
+         "ρ cumple mínimo", "Detalle del extremo", "ρ límite 2.8/fy", "s máx. estribos ordinarios (cm)"],
         [
             [_END_LABELS.get(e.get("end"), _text(e.get("end"))), _show(e.get("c_max")), _show(e.get("governing")),
              _show(e.get("c_limit")), _show(e.get("needs_by_displacement")), _show(e.get("stress_max")),
              _show(e.get("needs_by_stress")), _show(e.get("length")), _show(e.get("rho_end")),
-             _show(e.get("rho_ok"))]
+             _show(e.get("rho_ok")), _DETAIL_LABELS.get(e.get("detail"), _text(e.get("detail"))),
+             _show(e.get("rho_limit")), _show(e.get("tie_spacing_max"))]
             for e in boundary.get("ends") or []
         ],
-        {2: "0.0", 4: "0.0", 6: "0.0", 8: "0.0", 9: "0.0000"},
+        {2: "0.0", 4: "0.0", 6: "0.0", 8: "0.0", 9: "0.0000", 12: "0.0000"},
     )
+    if core_details:
+        s.blank()
+        s.section("Detalle transversal por núcleo (todos los pisos del grupo, ambos signos)")
+        s.table(
+            ["Núcleo", "Extremo", "Detalle", "ρ extremo", "ρ límite 2.8/fy", "s máx. (cm)"],
+            [[k, _text(d.get("end")), _DETAIL_LABELS.get(d.get("detail"), _text(d.get("detail"))),
+              _show(d.get("rho_end")), _show(d.get("rho_limit")), _show(d.get("tie_spacing_max"))]
+             for k, d in enumerate(core_details)],
+            {4: "0.0000", 5: "0.0000"},
+        )
 
 
 def _articles(ws: Worksheet, articles: list[dict]) -> None:
@@ -327,6 +357,7 @@ def write_memoria(
     articles: list[dict],
     runs: list[dict],
     approval: dict | None,
+    core_details: list[dict] | None = None,
 ) -> Path:
     """Write the memoria to `out_path` (.xlsx) and return the path. Nothing is computed here."""
     out = Path(out_path)
@@ -338,7 +369,7 @@ def write_memoria(
     _summary(sheets["Resumen"], project, wall, checks, articles, runs, approval)
     _flexure(sheets["Flexocompresión"], checks)
     _shear(sheets["Corte"], shear)
-    _boundary(sheets["Elementos de borde"], boundary)
+    _boundary(sheets["Elementos de borde"], boundary, core_details)
     _articles(sheets["Artículos"], articles)
     wb.save(out)
     return out

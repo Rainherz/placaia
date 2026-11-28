@@ -30,6 +30,14 @@ def design_shear(**inputs) -> dict:
     return json.loads(_core.design_shear(json.dumps(inputs)))
 
 
+def web_check(**inputs) -> dict:
+    """Minimum distributed web steel (E.060 11.10.7 / 21.9.4, 11.10.10) of a wall web, from placa-core.
+    Inputs: vu (tonf), acw (cm²), thickness (cm), material, and horizontal / vertical as
+    {"bar_area": cm², "spacing": cm, "layers": n} (each optional). Returns the requirement and,
+    per direction given, the required and provided ratio, the spacing limit and ok."""
+    return json.loads(_core.web_check(json.dumps(inputs)))
+
+
 def check_boundaries(wall: Wall, forces: list[dict], delta_u: float, hm: float, sign: Sign = "as_exported") -> list[dict]:
     """Boundary-element check at both wall ends. delta_u in cm, hm in m."""
     out = _core.check_boundaries(
