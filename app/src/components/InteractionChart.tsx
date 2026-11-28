@@ -18,8 +18,10 @@ function ticks(lo: number, hi: number) {
 const fmt = (v: number) => (Math.round(v) || 0).toLocaleString("es-PE"); // no "-0"
 
 /** P-M interaction diagram: design curve (φ), nominal curve, and each combination as a marker. */
-export function InteractionChart({ diagram, rows, axis, selected = null, onSelect }: {
+export function InteractionChart({ diagram, compare = null, rows, axis, selected = null, onSelect }: {
   diagram: Diagram;
+  /** Design curve of the original layout, drawn behind to compare with a proposal. */
+  compare?: Diagram | null;
   rows: CheckRow[];
   axis: Axis;
   /** Index in `rows` of the highlighted combination. */
@@ -27,7 +29,7 @@ export function InteractionChart({ diagram, rows, axis, selected = null, onSelec
   onSelect?: (index: number) => void;
 }) {
   const pts = rows.map((r) => ({ r, m: axis === "strong" ? r.m3 : r.m2, p: r.pu }));
-  const mMax = Math.max(...diagram.nominal.map(([m]) => Math.abs(m)), ...pts.map((q) => Math.abs(q.m))) * 1.08;
+  const mMax = Math.max(...diagram.nominal.map(([m]) => Math.abs(m)), ...(compare?.nominal ?? []).map(([m]) => Math.abs(m)), ...pts.map((q) => Math.abs(q.m))) * 1.08;
   const pLo = Math.min(diagram.pt, ...pts.map((q) => q.p)) * 1.08;
   const pHi = Math.max(...diagram.nominal.map(([, p]) => p), ...pts.map((q) => q.p)) * 1.04;
   const sx = (m: number) => L + ((m + mMax) / (2 * mMax)) * (W - L - R);
@@ -54,6 +56,7 @@ export function InteractionChart({ diagram, rows, axis, selected = null, onSelec
         <line className="axis" x1={sx(0)} x2={sx(0)} y1={T} y2={H - B} />
         <line className="axis" x1={L} x2={W - R} y1={sy(0)} y2={sy(0)} />
       </g>
+      {compare && <path data-curve="compare" className="curve-compare" d={path(compare.design)} />}
       <path data-curve="nominal" className="curve-nominal" d={path(diagram.nominal)} />
       <path data-curve="design" className="curve-design" d={path(diagram.design)} />
       {sel && (() => {

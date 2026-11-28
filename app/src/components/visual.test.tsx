@@ -96,3 +96,22 @@ describe("linked selection", () => {
     expect(onSelect).toHaveBeenCalledWith(1);
   });
 });
+
+describe("comparison with the original layout", () => {
+  it("draws the original design curve behind the new one, labelled", () => {
+    const now: Diagram = { nominal: [[0, -100], [3000, 500], [0, 9000], [-3000, 500]], design: [[0, -90], [2500, 500], [0, 5000], [-1500, 500]], p0: 9000, pt: -100, phi_pn_max: 5000 };
+    const before: Diagram = { ...now, design: [[0, -90], [1800, 500], [0, 5000], [-2200, 500]] };
+    const { container } = render(<InteractionChart diagram={now} compare={before} rows={[row()]} axis="strong" />);
+    const ghost = container.querySelector("[data-curve=compare]")!;
+    expect(ghost).toBeTruthy();
+    const design = container.querySelector("[data-curve=design]")!;
+    expect(ghost.compareDocumentPosition(design) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // drawn behind
+    expect(container.querySelector("[data-curve=compare]")!.getAttribute("d")).not.toBe(design.getAttribute("d"));
+  });
+
+  it("without a comparison there is no ghost curve", () => {
+    const d: Diagram = { nominal: [[0, -1], [1, 0], [0, 1], [-1, 0]], design: [[0, -1], [1, 0], [0, 1], [-1, 0]], p0: 1, pt: -1, phi_pn_max: 1 };
+    const { container } = render(<InteractionChart diagram={d} rows={[row()]} axis="strong" />);
+    expect(container.querySelector("[data-curve=compare]")).toBeNull();
+  });
+});

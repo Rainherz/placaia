@@ -306,3 +306,17 @@ describe("ask", () => {
     expect(r.text).toMatch(/no pudo responder/i);
   });
 });
+
+describe("calculation report tool", () => {
+  it("passes the assistant's observations and returns where the report was saved", async () => {
+    const writeReport = vi.fn(async () => ({ saved: "/home/ing/Memoria P1a.md", markdown: "# Memoria de cálculo · Placa P1a" }));
+    const out = JSON.parse(await run(ctx({ writeReport }), "write_report", { observations: "Gobierna el extremo izquierdo." }));
+    expect(writeReport).toHaveBeenCalledWith("Gobierna el extremo izquierdo.");
+    expect(out.saved).toBe("/home/ing/Memoria P1a.md");
+    expect(out.report).toContain("Memoria de cálculo");
+  });
+
+  it("is not offered when the app cannot write reports", () => {
+    expect(buildTools(ctx()).map((t) => t.name)).not.toContain("write_report");
+  });
+});

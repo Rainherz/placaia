@@ -27,6 +27,8 @@ pub fn run() {
             commands::list_approvals,
             commands::propose_redesign,
             commands::apply_revision,
+            commands::restore_revision,
+            commands::save_text,
             commands::revert_revision,
             commands::list_revisions,
             commands::etabs_cli_info,

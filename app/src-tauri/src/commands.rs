@@ -57,6 +57,12 @@ pub fn check_biaxial(state: State<'_, AppState>, sign: SignRequest) -> Result<Bi
     with_project(&state, |p| Ok(service::biaxial(p, sign)))
 }
 
+/// Write a text file the user chose in the save dialog (the calculation report).
+#[tauri::command]
+pub fn save_text(path: String, contents: String) -> Result<(), String> {
+    std::fs::write(&path, contents).map_err(|e| format!("No se pudo guardar {path}: {e}"))
+}
+
 #[tauri::command]
 pub fn export_dxf(state: State<'_, AppState>, path: String) -> Result<(), String> {
     with_project(&state, |p| service::export_dxf(p, &path))
@@ -155,15 +161,32 @@ fn with_project_mut<T>(state: &State<'_, AppState>, f: impl FnOnce(&mut Project)
 }
 
 #[tauri::command]
-pub fn propose_redesign(state: State<'_, AppState>, db: State<'_, Db>, sign: SignConvention) -> Result<crate::audit::Revision, String> {
+pub fn propose_redesign(
+    state: State<'_, AppState>,
+    db: State<'_, Db>,
+    sign: SignConvention,
+    options: placa_core::redesign::RedesignOptions,
+) -> Result<service::Proposal, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    with_project(&state, |p| service::propose_redesign(&conn, p, sign))
+    let opts = options;
+    with_project(&state, |p| service::propose_redesign(&conn, p, sign, &opts))
 }
 
 #[tauri::command]
 pub fn apply_revision(state: State<'_, AppState>, db: State<'_, Db>, id: i64) -> Result<Project, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     with_project_mut(&state, |p| service::apply_revision(&conn, p, id).map(|_| p.clone()))
+}
+
+/// Layout the engineer accepted earlier for this wall and sign, re-applied (None: none).
+#[tauri::command]
+pub fn restore_revision(
+    state: State<'_, AppState>,
+    db: State<'_, Db>,
+    sign: SignConvention,
+) -> Result<Option<(Project, crate::audit::Revision)>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    with_project_mut(&state, |p| Ok(service::restore_applied(&conn, p, sign)?.map(|r| (p.clone(), r))))
 }
 
 #[tauri::command]

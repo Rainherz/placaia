@@ -75,3 +75,85 @@ fn every_step_is_recorded_with_its_effect() {
     }
     assert_eq!(r.section.bars.len(), sec.bars.len(), "positions are kept, only diameters change");
 }
+
+#[test]
+fn locked_zones_are_never_touched() {
+    use placa_core::redesign::{redesign_with, RedesignOptions};
+    let (sec, mat, forces) = p1a();
+    let z = zones(&sec);
+    // the engineer keeps the right end as it is: the engine must solve it elsewhere
+    let r = redesign_with(&sec, &mat, &forces, SignConvention::AsExported, &RedesignOptions { locked: vec![Zone::HighEnd], ..Default::default() });
+    assert!(r.passes);
+    assert!(r.steps.iter().all(|s| s.zone != Zone::HighEnd), "{:?}", r.steps);
+    for ((b0, b1), zone) in sec.bars.iter().zip(&r.section.bars).zip(&z) {
+        if *zone == Zone::HighEnd {
+            assert_eq!(b0.designation, b1.designation);
+        }
+    }
+    // with every zone locked nothing can change
+    let all = RedesignOptions { locked: vec![Zone::LowEnd, Zone::Web, Zone::HighEnd], ..Default::default() };
+    let none = redesign_with(&sec, &mat, &forces, SignConvention::AsExported, &all);
+    assert!(none.steps.is_empty() && !none.passes);
+}
+
+#[test]
+fn core_lengths_can_be_set_and_the_bars_follow() {
+    use placa_core::redesign::{redesign_with, Action, RedesignOptions};
+    let (sec, mat, forces) = p1a();
+    // equal 150 cm cores at both ends (today: 115 cm low, 155 cm high)
+    let opts = RedesignOptions { core_length_low: Some(150.0), core_length_high: Some(150.0), ..Default::default() };
+    let r = redesign_with(&sec, &mat, &forces, SignConvention::Inverted, &opts);
+    let hi = 595.0;
+    for (b, z) in r.section.bars.iter().zip(&r.zones) {
+        let want = if b.y <= 150.0 { Zone::LowEnd } else if hi - b.y <= 150.0 { Zone::HighEnd } else { Zone::Web };
+        assert_eq!(*z, want, "bar at y {}", b.y);
+    }
+    // each zone ends up with one bar size, the one its core had (the engine may then resize it)
+    for zone in [Zone::LowEnd, Zone::HighEnd] {
+        let sizes: std::collections::HashSet<_> = r.section.bars.iter().zip(&r.zones).filter(|(_, z)| **z == zone).map(|(b, _)| b.designation.clone()).collect();
+        assert_eq!(sizes.len(), 1, "{zone:?}: {sizes:?}");
+    }
+    let reshape: Vec<_> = r.steps.iter().filter(|s| s.action == Action::Reshape).collect();
+    assert_eq!(reshape.len(), 2, "one reshape step per end: {:?}", r.steps);
+    assert!(reshape.iter().all(|s| s.reason.contains("150")));
+    assert!(verify(&r.section, &mat, &forces, SignConvention::Inverted).passes() == r.passes);
+}
+
+#[test]
+fn a_core_length_longer_than_half_the_wall_is_ignored() {
+    use placa_core::redesign::{redesign_with, RedesignOptions};
+    let (sec, mat, forces) = p1a();
+    let opts = RedesignOptions { core_length_low: Some(400.0), ..Default::default() };
+    let r = redesign_with(&sec, &mat, &forces, SignConvention::Inverted, &opts);
+    assert!(r.steps.iter().all(|s| s.action != placa_core::redesign::Action::Reshape));
+}
+
+const ORDER: [&str; 6] = ["#3", "#4", "#5", "#6", "#8", "#11"];
+fn rank(d: &str) -> usize {
+    let code = match d { "3/8\"" => "#3", "1/2\"" => "#4", "5/8\"" => "#5", "3/4\"" => "#6", "1\"" => "#8", "1 3/8\"" => "#11", c => c };
+    ORDER.iter().position(|c| *c == code).unwrap()
+}
+
+#[test]
+fn a_minimum_core_bar_is_kept_and_reached() {
+    // as exported the low end has 3/4" and the high end 1"; ask 1" at least in both cores
+    use placa_core::redesign::{redesign_with, RedesignOptions};
+    let (sec, mat, forces) = p1a();
+    let r = redesign_with(&sec, &mat, &forces, SignConvention::Inverted,
+        &RedesignOptions { core_min_size: Some("1\"".into()), ..Default::default() });
+    for (b, z) in r.section.bars.iter().zip(&r.zones) {
+        if *z != Zone::Web { assert!(rank(&b.designation) >= rank("1\""), "{} in {:?}", b.designation, z); }
+    }
+    assert!(r.steps.iter().any(|s| s.reason.contains("mínimo")), "the raise is recorded");
+}
+
+#[test]
+fn no_bar_goes_above_the_maximum_asked() {
+    use placa_core::redesign::{redesign_with, RedesignOptions};
+    let (sec, mat, forces) = p1a();
+    let r = redesign_with(&sec, &mat, &forces, SignConvention::AsExported,
+        &RedesignOptions { max_size: Some("3/4\"".into()), ..Default::default() });
+    for s in &r.steps {
+        if s.action == Action::Upsize { for c in &s.changes { assert!(rank(&c.to) <= rank("3/4\""), "{:?}", c); } }
+    }
+}
