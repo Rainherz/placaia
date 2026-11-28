@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
+import { SignAllPanel, signableGroups, type SignAllEngine } from "./SignAllPanel";
 import type {
   CliInfo, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsGroup, EtabsPier, EtabsStatus, MuaCriterion, Sign,
 } from "../types";
 
 /** What this step needs from the backend; the app wires it to the Rust commands. */
-export interface EtabsEngine {
+export interface EtabsEngine extends SignAllEngine {
   cliInfo: () => Promise<CliInfo>;
   setCli: (path: string | null) => Promise<CliInfo>;
   status: () => Promise<EtabsStatus>;
@@ -44,7 +45,14 @@ function groupName(g: EtabsGroup) {
   return g.title ?? (g.stories.length > 1 ? `${g.stories[0]}-${g.stories[g.stories.length - 1]}` : (g.stories[0] ?? "-"));
 }
 
-function Results({ design, onOpen }: { design: EtabsDesign; onOpen: (pier: EtabsPier, group: EtabsGroup) => void }) {
+function Results({ design, signs, engine, onOpen }: {
+  design: EtabsDesign;
+  signs: Sign[];
+  engine: SignAllEngine;
+  onOpen: (pier: EtabsPier, group: EtabsGroup) => void;
+}) {
+  const [signing, setSigning] = useState<string | null>(null);
+  const signingPier = design.piers.find((p) => p.pier === signing);
   return (
     <div className="etabs-results">
       <p className="etabs-summary">
@@ -59,9 +67,13 @@ function Results({ design, onOpen }: { design: EtabsDesign; onOpen: (pier: Etabs
             {p.delta_u_cm !== null && <> · δu <span className="mono">{num(p.delta_u_cm, 2)} cm</span>{p.seismic_case ? ` (${p.seismic_case})` : ""}</>}
             {" · "}<span className={p.complete ? "ok" : "bad"}>{p.complete ? "completo" : "revisar"}</span>
             {p.advice && <span className="muted"> · {p.advice}</span>}
+            {signableGroups(p).length > 0 && (
+              <>{" · "}<button className="link" aria-label={`Aprobar y dibujar todas las de ${p.pier}`} onClick={() => setSigning(p.pier)}>Aprobar y dibujar todas</button></>
+            )}
           </li>
         ))}
       </ul>
+      {signingPier && <SignAllPanel key={signingPier.pier} pier={signingPier} signs={signs} engine={engine} onClose={() => setSigning(null)} />}
       <div className="table-wrap etabs-table">
         <table>
           <thead>
@@ -327,6 +339,8 @@ export function EtabsStep({ desktop, engine, onOpen }: {
       {design && (
         <Results
           design={design.result}
+          signs={design.request.signs}
+          engine={engine}
           onOpen={(p, g) => g.section && onOpen({ section: g.section, pier: p, group: g, request: design.request })}
         />
       )}
