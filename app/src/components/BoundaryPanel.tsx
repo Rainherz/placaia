@@ -5,11 +5,13 @@ const f1 = (v: number) => v.toLocaleString("es-PE", { minimumFractionDigits: 1, 
 const END_LABEL = { low: "Extremo izquierdo", high: "Extremo derecho" } as const;
 
 /** Boundary elements (E.060 21.9.7). δu and hm come from the engineer's model and are never assumed. */
-export function BoundaryPanel({ stories, fc, initial, locked, onRun }: {
+export function BoundaryPanel({ stories, fc, initial, locked, note, onRun }: {
   stories: string[];
   fc: number;
   initial: BoundaryParams | null;
   locked: boolean;
+  /** Where the starting values came from, when they were not typed by the engineer. */
+  note?: string;
   onRun: (p: BoundaryParams) => Promise<EndCheck[]>;
 }) {
   const [story, setStory] = useState(initial?.story ?? stories[0] ?? "");
@@ -56,6 +58,7 @@ export function BoundaryPanel({ stories, fc, initial, locked, onRun }: {
         </label>
         <button className="primary" type="submit" disabled={!ready || busy}>Verificar bordes</button>
       </form>
+      {note && <p className="note">{note}</p>}
       {locked && <p className="note">Demostración: valores de ejemplo de la plantilla P1a.xlsx (otro modelo). En la app de escritorio ingresas los de tu modelo.</p>}
       {error && <p className="error" role="alert">{error}</p>}
 

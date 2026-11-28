@@ -97,3 +97,60 @@ export interface ApprovalRecord {
   engineer: string; cip: string | null; notes: string; cdb: SourceFile; etabs: SourceFile;
   hm: number | null; delta_u: number | null;
 }
+
+// ---- "Desde ETABS": the PlacaIA command line run by the backend (app/src-tauri/src/etabs.rs) ----
+
+export type CliSource = "env" | "setting" | "path";
+export interface CliInfo { program: string; source: CliSource }
+
+export interface EtabsStatus {
+  model: string; version: string | null; analysed: boolean;
+  piers: string[]; stories: string[]; combos: string[];
+}
+
+export interface EtabsDisplacement {
+  pier: string; hm_m: number; two_stories_m: number;
+  /** Elastic top displacement (cm) of the governing case; δu is this times the engineer's factor. */
+  top_elastic_displacement_cm: number; seismic_case: string; per_case: Record<string, number>;
+}
+
+export type MuaCriterion = "base" | "critical_max";
+
+export interface EtabsDesignRequest {
+  /** One pier, or null for every wall of the model. */
+  pier: string | null;
+  r: number; drift_factor: number;
+  combos: string[]; seismic: string[];
+  /** Confirmed sign conventions; empty designs for both. */
+  signs: Sign[];
+  mua_at: MuaCriterion | null;
+  out_dir: string;
+}
+
+export interface EtabsGroup {
+  stories: string[]; title: string | null; found: boolean; reason: string | null;
+  layout: { core_bar: string; core_spacing: number; core_length: number; web_bar: string; web_spacing: number } | null;
+  max_demand_capacity: Partial<Record<Sign, number>>;
+  biaxial_demand_capacity: Partial<Record<Sign, number>>;
+  flexure_ok: boolean; biaxial_ok: boolean;
+  shear: { story: string; bar: string; spacing: number; ok: boolean }[]; shear_ok: boolean;
+  boundary_needed_cm: number; cores_failing_hx: unknown[];
+  steel: { total_kg: number } | null;
+  /** PlacaIA section file of the group: what "Abrir" loads. */
+  section: string | null; dxf: string | null; memoria: string | null;
+}
+
+export interface EtabsPier {
+  pier: string; found: boolean; complete: boolean;
+  hm_m: number | null; delta_u_cm: number | null; seismic_case: string | null;
+  steel_total_kg: number; infeasible_stories: string[]; advice: string | null;
+  groups: EtabsGroup[];
+}
+
+export interface EtabsDesign {
+  out_dir: string; piers: EtabsPier[]; skipped: Record<string, string>;
+  takeoff: string | null; steel_total_kg: number; complete: boolean;
+}
+
+/** Values of the ETABS design that pre-fill the shear and boundary panels (the engineer can edit them). */
+export interface DesignHint { hm: number; delta_u: number; r: number | null }

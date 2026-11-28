@@ -1,8 +1,13 @@
 """The no-AI command line uses the same engine tools as the agent."""
 
+import json
 from pathlib import Path
 
-from placaia import cli
+import pytest
+
+from placaia import cli, etabs_live
+from placaia import mcp_server as srv
+from test_design_pier import LEVELS, STORIES, fake_etabs  # noqa: F401  (fixture: ETABS simulated)
 
 ROOT = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -16,3 +21,134 @@ def test_check_accepts_cdb_and_json_sections_with_biaxial(capsys, tmp_path):
     code = cli.main(["check", "--cdb", str(ROOT / "etabs_section/rect.json"), "--etabs",
                      str(ROOT / "etabs_section/forces.csv"), "--dxf", str(tmp_path / "r.dxf")])
     assert code in (0, 1) and (tmp_path / "r.dxf").exists()
+
+
+# --- machine-readable output for the desktop app (`--json`) -------------------------------------
+
+
+def _json_out(capsys) -> dict:
+    out = capsys.readouterr().out
+    assert out.isascii()  # safe on any console code page (cp1252 pipes on Windows)
+    return json.loads(out)  # the WHOLE stdout must be one JSON document
+
+
+def _status(**over) -> dict:
+    base = {"model": "edificio.EDB", "version": "22.1", "units": 12, "analysed": True,
+            "piers": ["P1", "P2"], "stories": ["N3", "N2", "N1"], "combos": ["Comb1", "Comb2"]}
+    return {**base, **over}
+
+
+def test_status_json_prints_only_the_model_summary(capsys, monkeypatch):
+    monkeypatch.setattr(etabs_live, "connect", lambda: object())
+    monkeypatch.setattr(etabs_live, "status", lambda m: _status())
+    assert cli.main(["status", "--json"]) == 0
+    assert _json_out(capsys) == _status()
+
+
+def test_status_without_json_is_human_text(capsys, monkeypatch):
+    monkeypatch.setattr(etabs_live, "connect", lambda: object())
+    monkeypatch.setattr(etabs_live, "status", lambda m: _status(analysed=False))
+    assert cli.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "edificio.EDB" in out and "P1" in out
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(out)
+
+
+def test_status_json_reports_etabs_closed_as_json_error(capsys, monkeypatch):
+    def closed():
+        raise etabs_live.EtabsNotOpen("ETABS no está abierto (o no expone su API)")
+
+    monkeypatch.setattr(etabs_live, "connect", closed)
+    assert cli.main(["status", "--json"]) == 2
+    res = _json_out(capsys)
+    assert res["kind"] == "etabs_not_open" and "ETABS no está abierto" in res["error"]
+
+
+def test_displacement_json_picks_the_larger_case(capsys, monkeypatch):
+    monkeypatch.setattr(etabs_live, "connect", lambda: object())
+    monkeypatch.setattr(etabs_live, "wall_height_and_top_displacement", lambda model, pier, output: {
+        "pier": pier, "output": output, "hm_m": 11.1, "stories_m": LEVELS, "two_stories_m": 5.7,
+        "top_elastic_displacement_cm": 1.0 if output == "SX" else 0.4, "axis_angle": 90.0})
+    assert cli.main(["displacement", "--pier", "P1", "--cases", "SX,SY", "--json"]) == 0
+    res = _json_out(capsys)
+    assert res["pier"] == "P1" and res["seismic_case"] == "SX"
+    assert res["hm_m"] == 11.1 and res["two_stories_m"] == 5.7 and res["stories_m"] == LEVELS
+    assert res["top_elastic_displacement_cm"] == 1.0
+    assert res["per_case"] == {"SX": 1.0, "SY": 0.4}
+
+
+def test_displacement_json_error_is_json_with_nonzero_exit(capsys, monkeypatch):
+    monkeypatch.setattr(etabs_live, "connect", lambda: object())
+
+    def boom(model, pier, output):
+        raise ValueError(f"el pier {pier} no tiene muros")
+
+    monkeypatch.setattr(etabs_live, "wall_height_and_top_displacement", boom)
+    assert cli.main(["displacement", "--pier", "PZ", "--cases", "SX", "--json"]) == 2
+    assert "no tiene muros" in _json_out(capsys)["error"]
+
+
+def test_design_json_prints_the_summary_and_keeps_stdout_clean(fake_etabs, capsys):  # noqa: F811
+    out = fake_etabs / "out"
+    code = cli.main(["design", "--pier", "PX", "--out", str(out), "--r", "4.86", "--drift", "4.131",
+                     "--combos", "Comb1,Comb2", "--seismic", "SDX,SDY", "--json"])
+    res = _json_out(capsys)
+    assert code == 0 and res["complete"] and res["pier"] == "PX"
+    assert res["hm_m"] == pytest.approx(11.1) and res["delta_u_cm"] == pytest.approx(4.131)
+    assert all(g["found"] and Path(g["section"]).exists() for g in res["groups"])
+    assert json.loads((out / "resultado_design.json").read_text(encoding="utf-8"))["pier"] == "PX"
+
+
+def test_design_without_json_keeps_the_human_report(fake_etabs, capsys):  # noqa: F811
+    cli.main(["design", "--pier", "PX", "--out", str(fake_etabs / "out"), "--r", "4.86", "--drift", "4.131",
+              "--combos", "Comb1,Comb2", "--seismic", "SDX"])
+    assert "SIN APROBAR" in capsys.readouterr().out
+
+
+def test_design_json_forwards_signs_and_mua_and_silences_stray_prints(monkeypatch, tmp_path, capsys):
+    seen = {}
+
+    def fake(pier, out_dir, **kw):
+        seen.update(kw, pier=pier)
+        print("stray print inside the design")  # must go to stderr, never to stdout
+        return {"pier": pier, "found": True, "complete": True, "groups": [], "steel_total_kg": 0.0}
+
+    monkeypatch.setattr(srv, "design_pier", fake)
+    code = cli.main(["design", "--pier", "P1", "--out", str(tmp_path), "--r", "4.86", "--drift", "4.131",
+                     "--combos", "A", "--seismic", "SX", "--sign", "inverted", "--mua", "critical_max", "--json"])
+    res = _json_out(capsys)
+    assert code == 0 and res["pier"] == "P1"
+    assert seen["signs"] == ["inverted"] and seen["mua_at"] == "critical_max" and seen["r"] == 4.86
+
+
+def test_design_json_incomplete_exits_1_with_the_summary(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(srv, "design_pier", lambda pier, out_dir, **kw: {
+        "pier": pier, "found": False, "complete": False, "groups": [], "steel_total_kg": 0.0})
+    code = cli.main(["design", "--pier", "P1", "--out", str(tmp_path), "--r", "4", "--drift", "3",
+                     "--combos", "A", "--seismic", "SX", "--json"])
+    assert code == 1 and _json_out(capsys)["complete"] is False
+
+
+def test_design_json_etabs_closed_is_a_json_error(monkeypatch, tmp_path, capsys):
+    def closed(pier, out_dir, **kw):
+        raise etabs_live.EtabsNotOpen("ETABS no está abierto (o no expone su API)")
+
+    monkeypatch.setattr(srv, "design_pier", closed)
+    code = cli.main(["design", "--pier", "P1", "--out", str(tmp_path), "--r", "4", "--drift", "3",
+                     "--combos", "A", "--seismic", "SX", "--json"])
+    res = _json_out(capsys)
+    assert code == 2 and res["kind"] == "etabs_not_open"
+
+
+def test_building_json_lists_every_group_with_its_section_file(fake_etabs, monkeypatch, capsys):  # noqa: F811
+    monkeypatch.setattr(etabs_live, "status", lambda model: {
+        "model": "fake.EDB", "piers": ["PX"], "stories": list(reversed(STORIES))})
+    code = cli.main(["building", "--out", str(fake_etabs / "edificio"), "--r", "4.86", "--drift", "4.131",
+                     "--combos", "Comb1,Comb2", "--seismic", "SDX", "--json"])
+    res = _json_out(capsys)
+    assert code == 0 and set(res["designed"]) == {"PX"} and res["skipped"] == {}
+    pier = res["designed"]["PX"]
+    assert pier["hm_m"] == pytest.approx(11.1) and pier["delta_u_cm"] == pytest.approx(4.131)
+    for g in pier["groups"]:
+        assert Path(g["section"]).exists() and g["flexure_ok"] and g["shear"] and g["dxf"] and g["memoria"]

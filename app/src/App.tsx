@@ -7,6 +7,7 @@ import { AssistantPanel } from "./components/AssistantPanel";
 import { BiaxialPanel } from "./components/BiaxialPanel";
 import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
+import { EtabsStep, type EtabsEngine, type OpenTarget } from "./components/EtabsStep";
 import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
 import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
@@ -15,7 +16,7 @@ import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
 import { TitleBlock } from "./components/TitleBlock";
-import type { Analysis, ApprovalRecord, ApprovalRequest, Axis, BoundaryParams, Project, ShearParams, Sign } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, Axis, BoundaryParams, DesignHint, Project, ShearParams, Sign } from "./types";
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
@@ -34,6 +35,18 @@ const readKey = () => { try { return localStorage.getItem(KEY_STORE) ?? ""; } ca
 const writeKey = (k: string) => { try { if (k) localStorage.setItem(KEY_STORE, k); else localStorage.removeItem(KEY_STORE); } catch { /* private mode */ } };
 
 
+// Looked up at call time: the backend functions only exist in the desktop app.
+const etabsEngine: EtabsEngine = {
+  cliInfo: () => api.etabsCliInfo(),
+  setCli: (path) => api.etabsCliSet(path),
+  status: () => api.etabsStatus(),
+  displacement: (pier, cases) => api.etabsDisplacement(pier, cases),
+  design: (request) => api.etabsDesign(request),
+  pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
+};
+
+const HINT_NOTE = "Valores del diseño desde ETABS: hm del modelo y δu = factor × desplazamiento elástico. Puedes editarlos.";
+
 export default function App() {
   const [step, setStep] = useState<StepId>("files");
   const [files, setFiles] = useState<Files>({ cdb: null, etabs: null });
@@ -44,6 +57,8 @@ export default function App() {
   const [axis, setAxis] = useState<Axis>("strong");
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<Check>("flexure");
+  const [etabsSeen, setEtabsSeen] = useState(false); // the ETABS step keeps its form and results once visited
+  const [hint, setHint] = useState<DesignHint | null>(null);
   const [example, setExample] = useState<{ shear: ShearParams; boundary: BoundaryParams } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState(readKey);
@@ -58,7 +73,7 @@ export default function App() {
   });
 
   const reachable = useMemo(() => {
-    const s = new Set<StepId>(["files"]);
+    const s = new Set<StepId>(["etabs", "files"]);
     if (project) s.add("sign");
     if (project && sign) s.add("results");
     if (project && sign && analysis) s.add("approval");
@@ -66,8 +81,9 @@ export default function App() {
   }, [project, sign, analysis]);
 
   // A new project invalidates the confirmed sign and the verdict.
-  const adopt = (p: Project) => {
+  const adopt = (p: Project, designed: DesignHint | null = null) => {
     setProject(p);
+    setHint(designed);
     setSign(null);
     setChoice(null);
     setAnalysis(null);
@@ -95,6 +111,24 @@ export default function App() {
     }
   };
 
+  const go = (s: StepId) => {
+    if (s === "etabs") setEtabsSeen(true);
+    setStep(s);
+  };
+
+  // A group designed from ETABS opens like any section file; its hm and δu pre-fill the shear and boundary panels.
+  const openFromEtabs = async ({ section, pier, request }: OpenTarget) => {
+    try {
+      const p = await api.openProject(section, null);
+      setFiles({ cdb: section, etabs: null });
+      const designed = pier.hm_m !== null && pier.delta_u_cm !== null ? { hm: pier.hm_m, delta_u: pier.delta_u_cm, r: request.r } : null;
+      adopt(p, designed);
+      setStep("sign");
+    } catch (e) {
+      fail(e);
+    }
+  };
+
   const pick = async (kind: keyof Files) => {
     const path = kind === "cdb"
       ? await api.pickFile(SECTION_LABEL, SECTION_EXTENSIONS)
@@ -118,6 +152,9 @@ export default function App() {
 
   const stories = useMemo(() => [...new Set(project?.forces.map((f) => f.story) ?? [])].sort(), [project]);
   const demo = example !== null;
+  const firstStory = stories[0] ?? "";
+  const hintShear: ShearParams | null = hint ? { story: firstStory, hm: hint.hm, r: hint.r ?? 6, bar: '3/8"', layers: 2 } : null;
+  const hintBoundary: BoundaryParams | null = hint ? { story: firstStory, location: "Bottom", delta_u: hint.delta_u, hm: hint.hm } : null;
 
   const exportDxf = async () => {
     if (!project) return;
@@ -174,11 +211,17 @@ export default function App() {
     <div className={`sheet${step === "results" ? " sheet-fit" : ""}`}>
       <header className="toolbar">
         <div className="brand">Placa<span>IA</span></div>
-        <Stepper current={step} reachable={reachable} onGo={setStep} />
+        <Stepper current={step} reachable={reachable} onGo={go} />
       </header>
 
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="notice" role="status">{notice}</p>}
+
+      {etabsSeen && (
+        <div hidden={step !== "etabs"}>
+          <EtabsStep desktop={api.desktop} engine={etabsEngine} onOpen={openFromEtabs} />
+        </div>
+      )}
 
       {step === "files" && (
         <FilesStep
@@ -276,13 +319,13 @@ export default function App() {
               {check === "shear" && (
                 <>
                   <h2>Corte en el plano <small>E.060 · φ 0.85</small></h2>
-                  <ShearPanel key={`${sign}-${demo}`} stories={stories} initial={example?.shear ?? null} locked={demo} onRun={runShear} />
+                  <ShearPanel key={`${sign}-${demo}`} stories={stories} initial={example?.shear ?? hintShear} locked={demo} note={example ? undefined : hint ? HINT_NOTE : undefined} onRun={runShear} />
                 </>
               )}
               {check === "boundary" && (
                 <>
                   <h2>Elementos de borde <small>E.060 21.9.7</small></h2>
-                  <BoundaryPanel key={`${sign}-${demo}`} stories={stories} fc={project.wall.material.fc} initial={example?.boundary ?? null} locked={demo} onRun={runBoundary} />
+                  <BoundaryPanel key={`${sign}-${demo}`} stories={stories} fc={project.wall.material.fc} initial={example?.boundary ?? hintBoundary} locked={demo} note={example ? undefined : hint ? HINT_NOTE : undefined} onRun={runBoundary} />
                 </>
               )}
             </section>

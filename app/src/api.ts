@@ -1,7 +1,7 @@
 // Backend access. The desktop app calls the Rust commands. The bundled P1A example (also used in a
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Analysis, ApprovalRecord, ApprovalRequest, BiaxialReport, BoundaryParams, EndCheck, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsStatus, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
 
 export const desktop = isTauri();
 
@@ -91,4 +91,46 @@ export async function approve(sign: Sign, request: ApprovalRequest): Promise<App
 export async function listApprovals(): Promise<ApprovalRecord[]> {
   if (demoMode()) return [];
   return invoke<ApprovalRecord[]>("list_approvals");
+}
+
+// ---- "Desde ETABS": the backend runs the PlacaIA command line against the model open in ETABS ----
+
+const NEEDS_DESKTOP = "Leer ETABS está disponible en la app de escritorio, con ETABS abierto en este equipo.";
+const needDesktop = () => { if (!desktop) throw new Error(NEEDS_DESKTOP); };
+
+/** Where the `placaia` command line is looked for (env PLACAIA_CLI, saved setting, or PATH). */
+export async function etabsCliInfo(): Promise<CliInfo> {
+  needDesktop();
+  return invoke<CliInfo>("etabs_cli_info");
+}
+
+/** Save the path of the command line; blank clears it. */
+export async function etabsCliSet(path: string | null): Promise<CliInfo> {
+  needDesktop();
+  return invoke<CliInfo>("etabs_cli_set", { path });
+}
+
+/** Model open in ETABS: file, analysed?, piers, stories and combinations. */
+export async function etabsStatus(): Promise<EtabsStatus> {
+  needDesktop();
+  return invoke<EtabsStatus>("etabs_status");
+}
+
+/** hm and elastic top displacement of one wall for the seismic cases the engineer names. */
+export async function etabsDisplacement(pier: string, cases: string[]): Promise<EtabsDisplacement> {
+  needDesktop();
+  return invoke<EtabsDisplacement>("etabs_displacement", { pier, cases });
+}
+
+/** Design one wall (or all of them) with the open model. Takes minutes; the UI shows it running. */
+export async function etabsDesign(request: EtabsDesignRequest): Promise<EtabsDesign> {
+  needDesktop();
+  return invoke<EtabsDesign>("etabs_design", { request });
+}
+
+/** Ask for the output folder. Returns the path, or null if the engineer cancelled. */
+export async function pickFolder(title: string): Promise<string | null> {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const path = await open({ title, directory: true, multiple: false });
+  return typeof path === "string" ? path : null;
 }

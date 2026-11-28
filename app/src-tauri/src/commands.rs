@@ -6,6 +6,7 @@ use placa_core::check::SignConvention;
 use tauri::State;
 
 use crate::audit::ApprovalRecord;
+use crate::etabs;
 use crate::service::{self, Analysis, ApprovalRequest, BiaxialReport, BoundaryParams, Project, SignRequest, WallShear, WallShearParams};
 use placa_core::boundary::EndCheck;
 
@@ -83,4 +84,52 @@ pub fn approve(
 pub fn list_approvals(db: State<'_, Db>) -> Result<Vec<ApprovalRecord>, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     crate::audit::list(&conn, 50).map_err(|e| e.to_string())
+}
+
+// ---- "Desde ETABS": the PlacaIA command line, run as a child process ----------------------------
+
+fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    use tauri::Manager;
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+/// The slow calls block on a child process, so they run on the blocking pool, never on the UI thread.
+async fn off_ui<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("La tarea de ETABS se interrumpió: {e}"))?
+}
+
+#[tauri::command]
+pub fn etabs_cli_info(app: tauri::AppHandle) -> Result<etabs::CliInfo, String> {
+    Ok(etabs::current_cli(&data_dir(&app)?))
+}
+
+/// Save the path of `placaia` (blank clears it). The PLACAIA_CLI variable still wins over it.
+#[tauri::command]
+pub fn etabs_cli_set(app: tauri::AppHandle, path: Option<String>) -> Result<etabs::CliInfo, String> {
+    let dir = data_dir(&app)?;
+    if let Some(p) = path.as_deref() {
+        etabs::validate_cli_path(p)?;
+    }
+    etabs::write_setting(&dir, path.as_deref())?;
+    Ok(etabs::current_cli(&dir))
+}
+
+#[tauri::command]
+pub async fn etabs_status(app: tauri::AppHandle) -> Result<etabs::EtabsStatus, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::status(&cli.program)).await
+}
+
+#[tauri::command]
+pub async fn etabs_displacement(app: tauri::AppHandle, pier: String, cases: Vec<String>) -> Result<etabs::EtabsDisplacement, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::displacement(&cli.program, &pier, &cases)).await
+}
+
+#[tauri::command]
+pub async fn etabs_design(app: tauri::AppHandle, request: etabs::DesignRequest) -> Result<etabs::DesignOutcome, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::design(&cli.program, &request)).await
 }

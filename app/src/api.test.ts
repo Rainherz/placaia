@@ -45,4 +45,28 @@ describe("backend access", () => {
     expect(one.signs.map((s) => s.sign)).toEqual(["inverted"]);
     expect(invoke).not.toHaveBeenCalled();
   });
+
+  it("runs the ETABS commands with the engineer's request", async () => {
+    tauri = true;
+    invoke.mockResolvedValue({});
+    const api = await import("./api");
+    const request = { pier: null, r: 4.86, drift_factor: 4.131, combos: ["Comb1"], seismic: ["SX"], signs: [], mua_at: "base" as const, out_dir: "C:\\out" };
+    await api.etabsStatus();
+    expect(invoke).toHaveBeenLastCalledWith("etabs_status");
+    await api.etabsDisplacement("P1", ["SX", "SY"]);
+    expect(invoke).toHaveBeenLastCalledWith("etabs_displacement", { pier: "P1", cases: ["SX", "SY"] });
+    await api.etabsDesign(request);
+    expect(invoke).toHaveBeenLastCalledWith("etabs_design", { request });
+    await api.etabsCliInfo();
+    expect(invoke).toHaveBeenLastCalledWith("etabs_cli_info");
+    await api.etabsCliSet("C:\\tools\\placaia.exe");
+    expect(invoke).toHaveBeenLastCalledWith("etabs_cli_set", { path: "C:\\tools\\placaia.exe" });
+  });
+
+  it("refuses to read ETABS in a plain browser, in Spanish, without calling the backend", async () => {
+    const api = await import("./api");
+    await expect(api.etabsStatus()).rejects.toThrow(/app de escritorio/);
+    await expect(api.etabsDesign({ pier: null, r: 1, drift_factor: 1, combos: [], seismic: [], signs: [], mua_at: null, out_dir: "" })).rejects.toThrow(/escritorio/);
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });

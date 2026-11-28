@@ -24,6 +24,10 @@ HEADER = ["Story", "Pier", "Output Case", "Location", "P", "V2", "V3", "T", "M2"
 TABLE = "Pier Forces"
 
 
+class EtabsNotOpen(RuntimeError):
+    """ETABS is not running (or does not expose its API): the desktop app shows this as a hint."""
+
+
 def connect():
     """Attach to the running ETABS instance and return its SapModel."""
     import comtypes.client as cc
@@ -31,7 +35,7 @@ def connect():
     try:
         return cc.GetActiveObject("CSI.ETABS.API.ETABSObject").SapModel
     except OSError as e:  # COMError derives from OSError on comtypes
-        raise RuntimeError("ETABS no está abierto (o no expone su API)") from e
+        raise EtabsNotOpen("ETABS no está abierto (o no expone su API)") from e
 
 
 def status(model) -> dict:

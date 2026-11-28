@@ -1,0 +1,143 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Analysis, EtabsDesign, EtabsStatus, Project, Sign } from "./types";
+
+const project: Project = {
+  name: "P1",
+  sources: { cdb: { name: "P1_N1-N2.json", sha256: "0".repeat(64) }, etabs: { name: "P1_N1-N2.json", sha256: "0".repeat(64) } },
+  pier: "P1",
+  piers: ["P1"],
+  forces_in_section: true,
+  section_source: { etabs_model: "edificio.EDB", pier: "P1", story: "N1", stories: ["N1", "N2"], axis_angle: 90, panels: 2, layout: null },
+  wall: {
+    material: { fc: 350, fy: 4200 },
+    polygon: [[0, 0], [30, 0], [30, 300], [0, 300]],
+    section: { rects: [{ x: 0, y: 0, w: 30, h: 300 }], bars: [{ x: 6, y: 6, area: 1.99, designation: '5/8"' }] },
+  },
+  forces: [
+    { story: "N1", pier: "P1", combo: "Comb1", location: "Bottom", p: -50, v2: 5, v3: 0, t: 0, m2: 0, m3: 20 },
+    { story: "N2", pier: "P1", combo: "Comb1", location: "Top", p: -40, v2: 4, v3: 0, t: 0, m2: 0, m3: 15 },
+  ],
+};
+
+const analysis = (sign: Sign): Analysis => ({
+  sign,
+  summary: { passes: true, combinations: 2, failures: 0, max_demand_capacity: 0.5, steel_area: 5.1, rho: 0.001 },
+  strong: { nominal: [[0, -10], [10, 0], [0, 100], [-10, 0]], design: [[0, -9], [9, 0], [0, 80], [-9, 0]], p0: 100, pt: -10, phi_pn_max: 80 },
+  weak: { nominal: [[0, -10], [10, 0], [0, 100], [-10, 0]], design: [[0, -9], [9, 0], [0, 80], [-9, 0]], p0: 100, pt: -10, phi_pn_max: 80 },
+  checks: [{ story: "N1", combo: "Comb1", location: "Bottom", pu: 50, m3: 20, m2: 0, dc_strong: 0.5, dc_weak: 0.1, passes: true }],
+});
+
+const status: EtabsStatus = { model: "edificio.EDB", version: "22.1", analysed: true, piers: ["P1"], stories: ["N2", "N1"], combos: ["Comb1", "Comb2"] };
+const design: EtabsDesign = {
+  out_dir: "C:\\out", skipped: {}, takeoff: null, steel_total_kg: 900, complete: true,
+  piers: [{
+    pier: "P1", found: true, complete: true, hm_m: 24.3, delta_u_cm: 5.1, seismic_case: "SX", steel_total_kg: 900, infeasible_stories: [], advice: null,
+    groups: [{
+      stories: ["N1", "N2"], title: "N1-N2", found: true, reason: null,
+      layout: { core_bar: '3/4"', core_spacing: 10, core_length: 60, web_bar: '1/2"', web_spacing: 20 },
+      max_demand_capacity: { as_exported: 0.5, inverted: 0.4 }, biaxial_demand_capacity: { as_exported: 0.6, inverted: 0.5 },
+      flexure_ok: true, biaxial_ok: true, shear: [{ story: "N1", bar: '3/8"', spacing: 15, ok: true }], shear_ok: true,
+      boundary_needed_cm: 40, cores_failing_hx: [], steel: { total_kg: 900 },
+      section: "C:\\out\\P1\\P1_N1-N2.json", dxf: null, memoria: null,
+    }],
+  }],
+};
+
+const openProject = vi.fn(async (_cdb: string, _etabs: string | null, _pier?: string) => project);
+const etabsDesign = vi.fn(async () => design);
+vi.mock("./api", () => ({
+  desktop: true,
+  isDemo: () => false,
+  openDemo: vi.fn(),
+  openProject: (cdb: string, etabs: string | null, pier?: string) => openProject(cdb, etabs, pier),
+  pickFile: vi.fn(),
+  pickFolder: vi.fn(async () => "C:\\out"),
+  analyze: vi.fn(async (sign: Sign) => analysis(sign)),
+  checkBiaxial: vi.fn(),
+  exampleInputs: vi.fn(async () => null),
+  shear: vi.fn(),
+  boundary: vi.fn(),
+  exportDxf: vi.fn(),
+  alternative: vi.fn(),
+  approve: vi.fn(),
+  listApprovals: vi.fn(async () => []),
+  etabsCliInfo: vi.fn(async () => ({ program: "placaia", source: "path" })),
+  etabsCliSet: vi.fn(),
+  etabsStatus: vi.fn(async () => status),
+  etabsDisplacement: vi.fn(),
+  etabsDesign: () => etabsDesign(),
+}));
+
+const { default: App } = await import("./App");
+
+beforeEach(() => { openProject.mockClear(); etabsDesign.mockClear(); });
+afterEach(cleanup);
+
+const designFromEtabs = async () => {
+  fireEvent.click(screen.getByRole("button", { name: /Desde ETABS/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Leer modelo abierto" }));
+  await screen.findByText("Analizado");
+  fireEvent.change(screen.getByLabelText("R"), { target: { value: "4.86" } });
+  fireEvent.change(screen.getByLabelText("Factor de δu"), { target: { value: "4.131" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Comb1" }));
+  fireEvent.change(screen.getByLabelText("Casos sísmicos"), { target: { value: "SX" } });
+  fireEvent.click(screen.getByRole("button", { name: /Elegir carpeta/ }));
+  await screen.findByRole("button", { name: "C:\\out" });
+  fireEvent.click(screen.getByRole("button", { name: "Diseñar" }));
+  return screen.findByRole("button", { name: /Abrir N1-N2/ });
+};
+
+describe("Desde ETABS in the app", () => {
+  it("is the first step, and the flow still starts at Archivos", () => {
+    render(<App />);
+    const steps = within(screen.getByRole("navigation", { name: "Pasos" })).getAllByRole("button");
+    expect(steps.map((b) => b.textContent)).toEqual([
+      expect.stringContaining("Desde ETABS"), expect.stringContaining("Archivos"), expect.stringContaining("Signo de M"),
+      expect.stringContaining("Resultados"), expect.stringContaining("Aprobación"),
+    ]);
+    expect(steps[1].getAttribute("aria-current")).toBe("step");
+    expect((steps[0] as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("keeps the form and the results when the engineer leaves the step and comes back", async () => {
+    render(<App />);
+    await designFromEtabs();
+    fireEvent.click(screen.getByRole("button", { name: /Archivos/ }));
+    expect(screen.queryByRole("button", { name: "Leer modelo abierto" })).toBeNull(); // hidden while away
+    fireEvent.click(screen.getByRole("button", { name: /Desde ETABS/ }));
+    expect(screen.getByRole("button", { name: /Abrir N1-N2/ })).toBeTruthy();
+    expect((screen.getByLabelText("R") as HTMLInputElement).value).toBe("4.86");
+  });
+
+  it("opens a group's section alone, asks for the sign and pre-fills hm and δu in shear and boundary", async () => {
+    render(<App />);
+    fireEvent.click(await designFromEtabs());
+    await waitFor(() => expect(openProject).toHaveBeenCalledWith("C:\\out\\P1\\P1_N1-N2.json", null, undefined));
+    fireEvent.click(await screen.findByRole("radio", { name: /Invertido/ })); // the sign is still the engineer's call
+    fireEvent.click(screen.getByRole("button", { name: "Ver resultados" }));
+    await screen.findByText("CUMPLE");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Corte" }));
+    const panel = within(screen.getByRole("tabpanel"));
+    expect((panel.getByLabelText("hm, altura total (m)") as HTMLInputElement).value).toBe("24.3");
+    expect((panel.getByLabelText("R") as HTMLInputElement).value).toBe("4.86");
+    expect(screen.getByText(/Valores del diseño desde ETABS/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Elementos de borde" }));
+    expect((screen.getByLabelText("δu, desplazamiento en el tope (cm)") as HTMLInputElement).value).toBe("5.1");
+    expect((screen.getByLabelText("hm, altura total (m)") as HTMLInputElement).value).toBe("24.3");
+
+    // still editable
+    fireEvent.change(screen.getByLabelText("δu, desplazamiento en el tope (cm)"), { target: { value: "6" } });
+    expect((screen.getByLabelText("δu, desplazamiento en el tope (cm)") as HTMLInputElement).value).toBe("6");
+  });
+
+  it("reports a section that cannot be opened without leaving the ETABS step", async () => {
+    openProject.mockRejectedValueOnce("No se pudo leer la sección");
+    render(<App />);
+    fireEvent.click(await designFromEtabs());
+    expect((await screen.findByRole("alert")).textContent).toContain("No se pudo leer la sección");
+    expect(screen.getByRole("button", { name: /Abrir N1-N2/ })).toBeTruthy();
+  });
+});

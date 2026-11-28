@@ -4,10 +4,12 @@ import { BARS, type ShearParams, type WallShear } from "../types";
 const f1 = (v: number) => v.toLocaleString("es-PE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
 /** In-plane shear (E.060). The engineer supplies hm; R starts at the usual value for structural walls. */
-export function ShearPanel({ stories, initial, locked, onRun }: {
+export function ShearPanel({ stories, initial, locked, note, onRun }: {
   stories: string[];
   initial: ShearParams | null;
   locked: boolean;
+  /** Where the starting values came from, when they were not typed by the engineer. */
+  note?: string;
   onRun: (p: ShearParams) => Promise<WallShear>;
 }) {
   const [story, setStory] = useState(initial?.story ?? stories[0] ?? "");
@@ -58,6 +60,7 @@ export function ShearPanel({ stories, initial, locked, onRun }: {
         </label>
         <button className="primary" type="submit" disabled={!ready || busy}>Calcular corte</button>
       </form>
+      {note && <p className="note">{note}</p>}
       {locked && <p className="note">Demostración: valores de ejemplo de la plantilla P1a.xlsx (otro modelo). En la app de escritorio ingresas los de tu modelo.</p>}
       {error && <p className="error" role="alert">{error}</p>}
 

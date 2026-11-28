@@ -452,3 +452,23 @@ tr[data-state="fail"] .dc-bar span { background: var(--steel); }
 .tb-signed { display: flex; flex-direction: column; font-weight: 600; }
 .tb-signed small { font: 400 11.5px var(--font-mono); color: var(--ink-2); }
 @media (max-width: 700px) { .approval-form { grid-template-columns: 1fr; } }
+
+/* ================= Desde ETABS ================= */
+.etabs-step { width: min(1100px, 100%); }
+.etabs-read { justify-content: flex-start; gap: 16px; margin-top: 0; }
+.etabs-model { border: 0; padding: 0; }
+.etabs-form { display: flex; flex-direction: column; gap: 14px; margin-top: 16px; }
+.etabs-form input.wide, .etabs-cli input.wide { width: 260px; }
+.etabs-hint { margin: 0; font-size: 12.5px; }
+.etabs-form fieldset { border: 1px solid var(--rule); margin: 0; padding: 8px 12px 10px; }
+.etabs-form legend { font: 500 11.5px var(--font-display); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); padding: 0 6px; }
+.etabs-combos-tools { display: flex; gap: 14px; align-items: baseline; margin-bottom: 6px; }
+.etabs-combo-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 12px; max-height: 150px; overflow: auto; }
+.etabs-signs { display: flex; gap: 14px; align-items: center; }
+.etabs-preview { font: 12.5px var(--font-mono); }
+.etabs-results { margin-top: 22px; }
+.etabs-summary { margin: 0 0 8px; }
+.etabs-piers { margin: 0 0 12px; padding-left: 18px; font-size: 13px; display: grid; gap: 2px; }
+.etabs-table { max-height: 420px; }
+.etabs-table td { white-space: normal; }
+.etabs-cli { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; margin-top: 28px; padding-top: 12px; border-top: 1px dashed var(--rule); font-size: 12.5px; }

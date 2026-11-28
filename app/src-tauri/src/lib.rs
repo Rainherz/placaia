@@ -1,5 +1,6 @@
 pub mod audit;
 mod commands;
+pub mod etabs;
 pub mod service;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -16,7 +17,12 @@ pub fn run() {
             commands::export_dxf,
             commands::analyze_alternative,
             commands::approve,
-            commands::list_approvals
+            commands::list_approvals,
+            commands::etabs_cli_info,
+            commands::etabs_cli_set,
+            commands::etabs_status,
+            commands::etabs_displacement,
+            commands::etabs_design
         ])
         .setup(|app| {
             use tauri::Manager;

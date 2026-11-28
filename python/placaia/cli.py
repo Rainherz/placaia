@@ -4,15 +4,23 @@ agent uses, so results, runs and files are identical.
     placaia check    --cdb P1A.CDB|seccion.json --etabs fuerzas.xlsx|.csv --pier P1a [--biaxial] [--dxf P1A.dxf]
     placaia design   --pier P1 --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY
     placaia building --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--piers P1,P3d]
+    placaia status       [--json]
+    placaia displacement --pier P1 --cases SDX,SDY [--json]
 
-`design` and `building` read the model open in ETABS (Windows, analysed). R, the design
-displacement factor, the combinations and the seismic cases are the engineer's.
+`design`, `building`, `status` and `displacement` read the model open in ETABS (Windows, analysed).
+R, the design displacement factor, the combinations and the seismic cases are the engineer's.
+
+With `--json` stdout carries ONE JSON document and nothing else (whatever the tools print goes to
+stderr): that is the contract the desktop app relies on. Exit code 0 = ok / complete, 1 = designed
+but incomplete, 2 = failed; the JSON is then {"error": ..., "kind": "etabs_not_open" | "not_analysed" | "error"}.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import sys
 from pathlib import Path
 
 SIGNS = ["as_exported", "inverted"]
@@ -20,6 +28,10 @@ SIGNS = ["as_exported", "inverted"]
 
 def _list(text: str) -> list[str]:
     return [x.strip() for x in text.split(",") if x.strip()]
+
+
+def _json_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--json", action="store_true", help="salida legible por máquina: un único JSON en stdout")
 
 
 def _design_args(p: argparse.ArgumentParser) -> None:
@@ -35,6 +47,7 @@ def _design_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--sign", choices=SIGNS, action="append", help="signo confirmado (por defecto, ambos)")
     p.add_argument("--mua", choices=["base", "critical_max"], default="base",
                    help="Mua del factor de corte: base (lectura literal) o el máximo en el piso base (doble curvatura)")
+    _json_arg(p)
 
 
 def _print_groups(res: dict) -> None:
@@ -56,6 +69,64 @@ def _print_groups(res: dict) -> None:
         print(f"    acero {g['steel']['total_kg']:.0f} kg · {g['dxf']}")
 
 
+def _error_kind(e: Exception) -> str:
+    from . import etabs_live
+
+    if isinstance(e, etabs_live.EtabsNotOpen):
+        return "etabs_not_open"
+    if "no tiene resultados" in str(e):
+        return "not_analysed"
+    return "error"
+
+
+def _emit(doc: dict) -> None:
+    sys.stdout.write(json.dumps(doc) + "\n")  # ASCII-only: safe on any console code page
+    sys.stdout.flush()
+
+
+def _run_json(work) -> int:
+    """Run `work() -> (document, exit code)` keeping stdout reserved for the JSON document."""
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            doc, code = work()
+    except (RuntimeError, ValueError, OSError, KeyError) as e:
+        print(f"placaia: {e}", file=sys.stderr)
+        _emit({"error": str(e), "kind": _error_kind(e)})
+        return 2
+    _emit(doc)
+    return code
+
+
+def _displacement(pier: str, cases: list[str]) -> dict:
+    """hm, story levels and the larger elastic top displacement among the engineer's cases."""
+    from . import etabs_live
+
+    model = etabs_live.connect()
+    per_case = {c: etabs_live.wall_height_and_top_displacement(model, pier, c) for c in cases}
+    best = max(per_case.values(), key=lambda d: d["top_elastic_displacement_cm"])
+    return {"pier": pier, "hm_m": best["hm_m"], "stories_m": best["stories_m"],
+            "two_stories_m": best["two_stories_m"],
+            "top_elastic_displacement_cm": best["top_elastic_displacement_cm"],
+            "seismic_case": best["output"],
+            "per_case": {c: d["top_elastic_displacement_cm"] for c, d in per_case.items()}}
+
+
+def _print_report(cmd: str, pier: str | None, res: dict) -> None:
+    if cmd == "design":
+        print(f"Placa {pier}: hm {res['hm_m']:.2f} m · δu {res['delta_u_cm']:.2f} cm ({res['seismic_case']})")
+        if not res["found"] and res.get("infeasible_stories"):
+            print(f"  ningún armado cumple en {res['infeasible_stories']}: {res.get('advice', '')}")
+        _print_groups(res)
+        print(f"Acero total {res['steel_total_kg']:.0f} kg · {'COMPLETO' if res['complete'] else 'REVISAR'} · SIN APROBAR")
+        return
+    for name, info in res["designed"].items():
+        state = "completo" if info["complete"] else "revisar"
+        print(f"{name}: {info['steel_total_kg']:.0f} kg · {state}")
+    for name, why in res["skipped"].items():
+        print(f"{name}: omitido ({why})")
+    print(f"Acero total {res['steel_total_kg']:.0f} kg · metrado: {res['takeoff']} · SIN APROBAR")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="placaia", description="Diseño de placas E.060 sin IA")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -75,6 +146,14 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.add_parser("building", help="diseñar todas las placas del modelo y el metrado de acero")
     b.add_argument("--piers", type=_list, help="solo estos piers (por defecto, todos)")
     _design_args(b)
+
+    st = sub.add_parser("status", help="modelo abierto en ETABS: archivo, análisis, piers, pisos y combinaciones")
+    _json_arg(st)
+
+    ds = sub.add_parser("displacement", help="hm y desplazamiento elástico del tope de una placa (ETABS abierto)")
+    ds.add_argument("--pier", required=True)
+    ds.add_argument("--cases", required=True, type=_list, help="casos o combinaciones sísmicas, separados por comas")
+    _json_arg(ds)
 
     args = ap.parse_args(argv)
     from . import mcp_server as srv  # the same tools the agent calls
@@ -100,26 +179,47 @@ def main(argv: list[str] | None = None) -> int:
             print(f"DXF: {out['path']}")
         return 0 if ok else 1
 
+    if args.cmd == "status":
+        if args.json:
+            return _run_json(lambda: (srv.etabs_status(), 0))
+        info = srv.etabs_status()
+        print(f"Modelo: {info['model']} (ETABS {info['version']}) · "
+              f"{'analizado' if info['analysed'] else 'SIN ANALIZAR'}")
+        print(f"Piers: {', '.join(info['piers'])}")
+        print(f"Pisos: {', '.join(info['stories'])}")
+        print(f"Combinaciones: {', '.join(info['combos'])}")
+        return 0
+
+    if args.cmd == "displacement":
+        if args.json:
+            return _run_json(lambda: (_displacement(args.pier, args.cases), 0))
+        disp = _displacement(args.pier, args.cases)
+        print(f"Placa {disp['pier']}: hm {disp['hm_m']:.2f} m · desplazamiento elástico "
+              f"{disp['top_elastic_displacement_cm']:.3f} cm ({disp['seismic_case']})")
+        return 0
+
     common = dict(r=args.r, drift_factor=args.drift, combos=args.combos, seismic_cases=args.seismic,
                   max_groups=args.max_groups, tie_bar=args.tie, waste=args.waste, project=args.project,
                   signs=args.sign, mua_at=args.mua)
-    if args.cmd == "design":
-        res = srv.design_pier(args.pier, str(args.out), **common)
-        print(f"Placa {args.pier}: hm {res['hm_m']:.2f} m · δu {res['delta_u_cm']:.2f} cm ({res['seismic_case']})")
-        if not res["found"] and res.get("infeasible_stories"):
-            print(f"  ningún armado cumple en {res['infeasible_stories']}: {res.get('advice', '')}")
-        _print_groups(res)
-        print(f"Acero total {res['steel_total_kg']:.0f} kg · {'COMPLETO' if res['complete'] else 'REVISAR'} · SIN APROBAR")
-    else:
-        res = srv.design_building(str(args.out), piers=args.piers, **common)
-        for pier, info in res["designed"].items():
-            state = "completo" if info["complete"] else "revisar"
-            print(f"{pier}: {info['steel_total_kg']:.0f} kg · {state}")
-        for pier, why in res["skipped"].items():
-            print(f"{pier}: omitido ({why})")
-        print(f"Acero total {res['steel_total_kg']:.0f} kg · metrado: {res['takeoff']} · SIN APROBAR")
-    (Path(args.out) / f"resultado_{args.cmd}.json").write_text(
-        json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
+
+    def run() -> dict:
+        if args.cmd == "design":
+            res = srv.design_pier(args.pier, str(args.out), **common)
+        else:
+            res = srv.design_building(str(args.out), piers=args.piers, **common)
+        Path(args.out).mkdir(parents=True, exist_ok=True)
+        (Path(args.out) / f"resultado_{args.cmd}.json").write_text(
+            json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
+        return res
+
+    if args.json:
+        def work() -> tuple[dict, int]:
+            res = run()
+            return res, 0 if res.get("complete") else 1
+
+        return _run_json(work)
+    res = run()
+    _print_report(args.cmd, getattr(args, "pier", None), res)
     return 0 if res.get("complete") else 1
 
 

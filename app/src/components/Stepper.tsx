@@ -1,6 +1,7 @@
-export type StepId = "files" | "sign" | "results" | "approval";
+export type StepId = "etabs" | "files" | "sign" | "results" | "approval";
 
 export const STEPS: { id: StepId; label: string; hint: string }[] = [
+  { id: "etabs", label: "Desde ETABS", hint: "Diseño del modelo abierto" },
   { id: "files", label: "Archivos", hint: "Sección y fuerzas" },
   { id: "sign", label: "Signo de M", hint: "Eje local del pier" },
   { id: "results", label: "Resultados", hint: "Verificación E.060" },
