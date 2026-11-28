@@ -158,6 +158,28 @@ export interface EtabsDisplacement {
 
 export type MuaCriterion = "base" | "critical_max";
 
+/** Design rules: the engineer's criteria (repository Proyecto_BIM, the default) or the E.060 behaviour of before. */
+export type Criterio = "ingeniero" | "e060";
+
+/** A warning of the design criterion, raised by the engine: a point the source leaves open (`pendiente`),
+ * an E.060 article the engineer's rule is less strict than (`e060`), or a note (`info`). */
+export interface CriterioAdvertencia {
+  criterio: string; tipo: "pendiente" | "e060" | "info"; articulo: string | null; mensaje: string;
+}
+
+/** One criterion of the engineer's repository, with its source status. PlacaIA never marks it verified. */
+export interface CriterioRef {
+  id: string; descripcion: string; fuente: string;
+  estado: "pendiente_de_confirmar" | "verificar" | "pendiente";
+  implementado: boolean; verificado: boolean; referencia: string;
+}
+
+/** What a result was computed with: profile, criteria applied, points left open and the engine's warnings. */
+export interface CriterioBlock {
+  perfil: Criterio; etiqueta: string; redundante: boolean;
+  criterios: CriterioRef[]; pendientes: CriterioRef[]; advertencias: CriterioAdvertencia[];
+}
+
 export interface EtabsDesignRequest {
   /** One pier, or null for every wall of the model. */
   pier: string | null;
@@ -166,6 +188,10 @@ export interface EtabsDesignRequest {
   /** Confirmed sign conventions; empty designs for both. */
   signs: Sign[];
   mua_at: MuaCriterion | null;
+  /** Design rules; omitted leaves the command line's default (the engineer's criteria). */
+  criterio?: Criterio | null;
+  /** A redundant wall multiplies P, M and V by 1.25. */
+  redundante?: boolean;
   out_dir: string;
 }
 
@@ -178,6 +204,8 @@ export interface EtabsGroup {
   flexure_ok: boolean; biaxial_ok: boolean;
   shear: { story: string; bar: string; spacing: number; ok: boolean }[]; shear_ok: boolean;
   boundary_needed_cm: number; cores_failing_hx: unknown[];
+  /** Warnings of the design criterion for this group. */
+  advertencias?: CriterioAdvertencia[];
   steel: { total_kg: number } | null;
   /** PlacaIA section file of the group: what "Abrir" loads. */
   section: string | null; dxf: string | null; memoria: string | null;
@@ -188,11 +216,14 @@ export interface EtabsPier {
   hm_m: number | null; delta_u_cm: number | null; seismic_case: string | null;
   steel_total_kg: number; infeasible_stories: string[]; advice: string | null;
   groups: EtabsGroup[];
+  criterio?: CriterioBlock | null;
 }
 
 export interface EtabsDesign {
   out_dir: string; piers: EtabsPier[]; skipped: Record<string, string>;
   takeoff: string | null; steel_total_kg: number; complete: boolean;
+  /** Criterion block of the whole design: profile, criteria applied, warnings of every wall. */
+  criterio?: CriterioBlock | null;
 }
 
 /** Why a way of designing the pier is offered. `requires_engineer_decision`: Mua criterion and section changes are

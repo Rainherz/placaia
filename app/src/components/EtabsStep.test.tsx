@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EtabsStep, Ratios, type EtabsBridge, type EtabsEngine } from "./EtabsStep";
-import type { ApprovalRecord, AutocadOutcome, EtabsAlternative, EtabsDesign, EtabsGroup, EtabsImprovement, EtabsPier, EtabsStatus } from "../types";
+import type { ApprovalRecord, AutocadOutcome, CriterioBlock, EtabsAlternative, EtabsDesign, EtabsGroup, EtabsImprovement, EtabsPier, EtabsStatus } from "../types";
 
 afterEach(cleanup);
 
@@ -168,7 +168,7 @@ describe("EtabsStep", () => {
     fireEvent.click(designButton());
     expect(eng.design).toHaveBeenCalledWith({
       pier: null, r: 4.86, drift_factor: 4.131, combos: ["Comb1", "Comb2"], seismic: ["SX", "SY"],
-      signs: [], mua_at: "base", out_dir: "C:\\out",
+      signs: [], mua_at: "base", criterio: "ingeniero", redundante: false, out_dir: "C:\\out",
     });
     expect((await screen.findByRole("status")).textContent).toMatch(/Diseñando/);
     expect(designButton().disabled).toBe(true);
@@ -189,6 +189,76 @@ describe("EtabsStep", () => {
     fireEvent.click(designButton());
     await screen.findByRole("table");
     expect(eng.design).toHaveBeenCalledWith(expect.objectContaining({ pier: "P2", signs: ["inverted"], mua_at: "critical_max" }));
+  });
+
+  describe("design criterion", () => {
+    const block = (over: Partial<CriterioBlock> = {}): CriterioBlock => ({
+      perfil: "ingeniero", etiqueta: "Criterio del ingeniero (Proyecto_BIM)", redundante: false,
+      criterios: [{
+        id: "CRIT-03-§1.2-2", descripcion: "Diseño por cortante en el plano del muro", fuente: "03_acero_transversal.md §1",
+        estado: "pendiente_de_confirmar", implementado: true, verificado: false,
+        referencia: "Proyecto_BIM HACKATHON/criterios/03_acero_transversal.md §1 — pendiente de confirmar por el ingeniero",
+      }],
+      pendientes: [],
+      advertencias: [
+        { criterio: "CRIT-03-§1.no-verifica", tipo: "e060", articulo: "E060_2009.11.10.10", mensaje: "ρh queda bajo el mínimo de E.060" },
+        { criterio: "CRIT-01-§4.leb-adoptada", tipo: "pendiente", articulo: null, mensaje: "se propone Leb redondeada a 5 cm" },
+      ],
+      ...over,
+    });
+
+    it("offers the engineer's criterion by default and E.060 beside it, with what each means", async () => {
+      render(<EtabsStep desktop engine={engine()} onOpen={vi.fn()} />);
+      await readModel();
+      const select = screen.getByLabelText("Criterio de diseño") as HTMLSelectElement;
+      expect(select.value).toBe("ingeniero");
+      expect(Array.from(select.options).map((o) => [o.value, o.textContent])).toEqual([
+        ["ingeniero", "Ingeniero (Proyecto_BIM)"], ["e060", "E.060"],
+      ]);
+      expect(screen.getByText(/pendientes de que el ingeniero los confirme/)).toBeTruthy();
+      fireEvent.change(select, { target: { value: "e060" } });
+      expect(screen.getByText(/comportamiento anterior del motor/)).toBeTruthy();
+      expect((screen.getByRole("checkbox", { name: /Placa redundante/ }) as HTMLInputElement).checked).toBe(false);
+    });
+
+    it("sends the chosen criterion and the redundant flag with the design", async () => {
+      const eng = engine();
+      render(<EtabsStep desktop engine={eng} onOpen={vi.fn()} />);
+      await readModel();
+      await fill();
+      fireEvent.change(screen.getByLabelText("Criterio de diseño"), { target: { value: "e060" } });
+      fireEvent.click(screen.getByRole("checkbox", { name: /Placa redundante/ }));
+      fireEvent.click(designButton());
+      await screen.findByRole("table");
+      expect(eng.design).toHaveBeenCalledWith(expect.objectContaining({ criterio: "e060", redundante: true }));
+    });
+
+    it("shows the criterion of the result with its warnings, naming the E.060 article and the pending points", async () => {
+      const eng = engine({ design: vi.fn(async () => outcome({ criterio: block({ redundante: true }) })) });
+      render(<EtabsStep desktop engine={eng} onOpen={vi.fn()} />);
+      await readModel();
+      await fill();
+      fireEvent.click(designButton());
+      const note = await screen.findByRole("region", { name: "Criterio de diseño" });
+      expect(within(note).getByText(/Criterio del ingeniero \(Proyecto_BIM\)/)).toBeTruthy();
+      expect(within(note).getByText(/placa redundante/)).toBeTruthy();
+      const warnings = within(note).getByRole("list", { name: "Advertencias del criterio" });
+      const items = within(warnings).getAllByRole("listitem");
+      expect(items).toHaveLength(2);
+      expect(items[0].textContent).toMatch(/Menos estricto que E\.060.*CRIT-03-§1\.no-verifica.*E060_2009\.11\.10\.10/);
+      expect(items[1].textContent).toMatch(/Pendiente.*CRIT-01-§4\.leb-adoptada/);
+      fireEvent.click(within(note).getByText("Criterios aplicados"));
+      expect(within(note).getByText(/CRIT-03-§1\.2-2/)).toBeTruthy();
+    });
+
+    it("shows no criterion block for a result that has none", async () => {
+      render(<EtabsStep desktop engine={engine()} onOpen={vi.fn()} />);
+      await readModel();
+      await fill();
+      fireEvent.click(designButton());
+      await screen.findByRole("table");
+      expect(screen.queryByRole("region", { name: "Criterio de diseño" })).toBeNull();
+    });
   });
 
   it("lists every group with its layout, D/C per sign, shear, boundary, cores and steel", async () => {
@@ -426,7 +496,7 @@ describe("EtabsStep", () => {
       await improve();
       expect(eng.improve).toHaveBeenCalledWith({
         pier: "P1", r: 4.86, drift_factor: 4.131, combos: ["Comb1", "Comb2"], seismic: ["SX", "SY"],
-        signs: [], mua_at: "base", out_dir: "C:\\out", baseline: "C:\\out/P1/resultado_design.json",
+        signs: [], mua_at: "base", criterio: "ingeniero", redundante: false, out_dir: "C:\\out", baseline: "C:\\out/P1/resultado_design.json",
       });
     });
 

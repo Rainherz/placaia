@@ -62,6 +62,12 @@ pub fn config_json(req: &DesignRequest) -> Value {
     if let Some(m) = req.mua_at.as_deref() {
         map.insert("mua_at".into(), json!(m));
     }
+    if let Some(c) = req.criterio.as_deref() {
+        map.insert("criterio".into(), json!(c));
+    }
+    if req.redundante {
+        map.insert("redundante".into(), json!(true));
+    }
     if let Some(p) = req.pier.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         map.insert("piers".into(), json!([p]));
     }
@@ -308,6 +314,8 @@ mod tests {
             seismic: vec!["SX".into(), "SY".into()],
             signs: vec![],
             mua_at: None,
+            criterio: None,
+            redundante: false,
             out_dir: "salida".into(),
         }
     }
@@ -334,6 +342,17 @@ mod tests {
         assert_eq!(cfg["signs"], json!(["inverted"]));
         assert_eq!(cfg["mua_at"], "critical_max");
         assert_eq!(cfg["piers"], json!(["P1"]));
+    }
+
+    #[test]
+    fn the_config_carries_the_design_criterion_and_redundancy_only_when_chosen() {
+        let mut req = design_request();
+        req.criterio = Some("e060".into());
+        req.redundante = true;
+        let cfg = config_json(&req);
+        assert_eq!((cfg["criterio"].as_str(), cfg["redundante"].as_bool()), (Some("e060"), Some(true)));
+        let plain = config_json(&design_request());
+        assert!(plain.get("criterio").is_none() && plain.get("redundante").is_none());
     }
 
     #[test]

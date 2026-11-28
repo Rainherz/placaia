@@ -3,8 +3,9 @@ import { initialLive, reduceLive } from "../live";
 import type { LaunchInfo, LiveEvent, LivePier, LivePierGroup, LiveRequest } from "../live";
 import { LivePanel } from "./LivePanel";
 import { SignAllPanel, signableGroups, type SignAllEngine } from "./SignAllPanel";
+import { CRITERIO_LABEL, CRITERIO_NOTE, CriterioNote } from "./CriterioNote";
 import type {
-  CliInfo, EtabsAlternative, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsGroup, EtabsImproveRequest, EtabsImprovement,
+  CliInfo, Criterio, EtabsAlternative, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsGroup, EtabsImproveRequest, EtabsImprovement,
   EtabsPier, EtabsStatus, LastUsed, MuaCriterion, SeismicCase, Sign, Suggested, SuggestedPier,
 } from "../types";
 import { ImproveCard } from "./ImproveCard";
@@ -138,6 +139,7 @@ function Results({ design, signs, engine, onOpen, onImprove, improving, improvem
         <b className={design.complete ? "ok" : "bad"}>{design.complete ? "Diseño completo" : "Revisar: hay grupos sin cumplir"}</b>
         {" · "}acero total <span className="mono">{num(design.steel_total_kg, 1)} kg</span> · SIN APROBAR: la firma es del ingeniero en el paso Aprobación.
       </p>
+      {design.criterio && <CriterioNote block={design.criterio} />}
       <ul className="etabs-piers">
         {design.piers.map((p) => (
           <li key={p.pier}>
@@ -237,6 +239,8 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
   const [seismic, setSeismic] = useState("");
   const [signChoice, setSignChoice] = useState<Sign | "both">("both");
   const [mua, setMua] = useState<MuaCriterion>("base");
+  const [criterio, setCriterio] = useState<Criterio>("ingeniero");
+  const [redundante, setRedundante] = useState(false);
   const [pier, setPier] = useState(ALL);
   const [folder, setFolder] = useState<string | null>(null);
   const [folderDetected, setFolderDetected] = useState(false);
@@ -331,6 +335,8 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
     seismic: cases,
     signs: signChoice === "both" ? [] : [signChoice],
     mua_at: mua,
+    criterio,
+    redundante,
     out_dir: folder ?? "",
   });
 
@@ -604,12 +610,21 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
                 <option value="critical_max">Máximo en el piso base</option>
               </select>
             </label>
+            <label className="field">Criterio de diseño
+              <select value={criterio} onChange={(e) => setCriterio(e.target.value as Criterio)}>
+                {(Object.keys(CRITERIO_LABEL) as Criterio[]).map((c) => <option key={c} value={c}>{CRITERIO_LABEL[c]}</option>)}
+              </select>
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={redundante} onChange={(e) => setRedundante(e.target.checked)} />Placa redundante (fuerzas ×1.25)
+            </label>
             <div className="field">Carpeta de salida
               <button type="button" className="file" onClick={chooseFolder}>{folder ?? "Elegir carpeta…"}</button>
               {folderDetected && <span className="muted etabs-note">{DETECTED}: carpeta junto al modelo.</span>}
             </div>
           </div>
           <p className="muted etabs-hint">{MUA_NOTE[mua]}</p>
+          <p className="muted etabs-hint">{CRITERIO_NOTE[criterio]}</p>
 
           <div className="actions">
             <span>

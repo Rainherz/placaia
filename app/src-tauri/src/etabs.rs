@@ -350,7 +350,66 @@ pub struct DesignRequest {
     pub signs: Vec<String>,
     /// `base` (default) or `critical_max`.
     pub mua_at: Option<String>,
+    /// Design rules: `ingeniero` (the criteria of the engineer's repository Proyecto_BIM, the default of
+    /// the command line) or `e060`. `None` leaves the choice to the command line.
+    #[serde(default)]
+    pub criterio: Option<String>,
+    /// A redundant wall multiplies P, M and V by 1.25 (criterion CRIT-00-§6).
+    #[serde(default)]
+    pub redundante: bool,
     pub out_dir: String,
+}
+
+/// One warning of the design criterion: a pending point of the source, an E.060 article the engineer's
+/// rule is less strict than, or a note. Raised by the engine; the app only lists it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Advertencia {
+    #[serde(deserialize_with = "null_default")]
+    pub criterio: String,
+    #[serde(deserialize_with = "null_default")]
+    pub tipo: String,
+    pub articulo: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub mensaje: String,
+}
+
+/// A criterion of the engineer's repository with its source and status (never verified by PlacaIA).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CriterioRef {
+    #[serde(deserialize_with = "null_default")]
+    pub id: String,
+    #[serde(deserialize_with = "null_default")]
+    pub descripcion: String,
+    #[serde(deserialize_with = "null_default")]
+    pub fuente: String,
+    #[serde(deserialize_with = "null_default")]
+    pub estado: String,
+    #[serde(deserialize_with = "null_default")]
+    pub implementado: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub verificado: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub referencia: String,
+}
+
+/// Which rules a result was computed with, the criteria applied, the open points and the warnings.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CriterioBlock {
+    #[serde(deserialize_with = "null_default")]
+    pub perfil: String,
+    #[serde(deserialize_with = "null_default")]
+    pub etiqueta: String,
+    #[serde(deserialize_with = "null_default")]
+    pub redundante: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub criterios: Vec<CriterioRef>,
+    #[serde(deserialize_with = "null_default")]
+    pub pendientes: Vec<CriterioRef>,
+    #[serde(deserialize_with = "null_default")]
+    pub advertencias: Vec<Advertencia>,
 }
 
 
@@ -416,6 +475,8 @@ pub struct GroupOutcome {
     pub boundary_needed_cm: f64,
     #[serde(deserialize_with = "null_default")]
     pub cores_failing_hx: Vec<Value>,
+    #[serde(deserialize_with = "null_default")]
+    pub advertencias: Vec<Advertencia>,
     pub steel: Option<Steel>,
     /// PlacaIA section file of the group: what "Abrir" loads.
     pub section: Option<String>,
@@ -442,6 +503,7 @@ pub struct PierOutcome {
     pub advice: Option<String>,
     #[serde(deserialize_with = "null_default")]
     pub groups: Vec<GroupOutcome>,
+    pub criterio: Option<CriterioBlock>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -453,6 +515,8 @@ pub struct DesignOutcome {
     pub takeoff: Option<String>,
     pub steel_total_kg: f64,
     pub complete: bool,
+    /// Criterion block of the whole design (profile, criteria applied, warnings of every wall).
+    pub criterio: Option<CriterioBlock>,
 }
 
 #[derive(Deserialize, Default)]
@@ -467,6 +531,7 @@ struct BuildingDoc {
     steel_total_kg: f64,
     #[serde(deserialize_with = "null_default")]
     complete: bool,
+    criterio: Option<CriterioBlock>,
 }
 
 pub(crate) fn validate(req: &DesignRequest) -> Result<(), String> {
@@ -485,6 +550,11 @@ pub(crate) fn validate(req: &DesignRequest) -> Result<(), String> {
         && !matches!(m, "base" | "critical_max")
     {
         return Err(format!("Criterio de Mua desconocido: {m}."));
+    }
+    if let Some(c) = req.criterio.as_deref()
+        && !matches!(c, "ingeniero" | "e060")
+    {
+        return Err(format!("Criterio de diseño desconocido: {c}."));
     }
     if req.out_dir.trim().is_empty() {
         return Err("Elige la carpeta de salida.".into());
@@ -517,6 +587,12 @@ fn design_args(req: &DesignRequest) -> Vec<String> {
     if let Some(m) = req.mua_at.as_deref() {
         args.push(format!("--mua={m}"));
     }
+    if let Some(c) = req.criterio.as_deref() {
+        args.push(format!("--criterio={c}"));
+    }
+    if req.redundante {
+        args.push("--redundante".into());
+    }
     args.push("--json".into());
     args
 }
@@ -531,8 +607,8 @@ pub fn design(cli: &str, req: &DesignRequest) -> Result<DesignOutcome, String> {
         if pier.pier.is_empty() {
             pier.pier = pier_of(req).unwrap_or_default().to_string();
         }
-        let (steel, complete) = (pier.steel_total_kg, pier.complete);
-        return Ok(DesignOutcome { out_dir, piers: vec![pier], skipped: BTreeMap::new(), takeoff: None, steel_total_kg: steel, complete });
+        let (steel, complete, criterio) = (pier.steel_total_kg, pier.complete, pier.criterio.clone());
+        return Ok(DesignOutcome { out_dir, piers: vec![pier], skipped: BTreeMap::new(), takeoff: None, steel_total_kg: steel, complete, criterio });
     }
     let b: BuildingDoc = parse(doc)?;
     let piers = b.designed.into_iter().map(|(name, mut p)| {
@@ -546,6 +622,7 @@ pub fn design(cli: &str, req: &DesignRequest) -> Result<DesignOutcome, String> {
         takeoff: b.takeoff,
         steel_total_kg: b.steel_total_kg,
         complete: b.complete,
+        criterio: b.criterio,
     })
 }
 
@@ -709,6 +786,8 @@ mod tests {
             seismic: vec!["SX".into(), "SY".into()],
             signs: vec![],
             mua_at: None,
+            criterio: None,
+            redundante: false,
             out_dir: "salida".into(),
         }
     }
@@ -885,6 +964,71 @@ mod tests {
         assert_eq!(g.layout.as_ref().unwrap().core_bar, "3/4\"");
         assert_eq!(g.biaxial_demand_capacity["inverted"], 0.85);
         assert_eq!((g.shear[0].spacing, g.steel.as_ref().unwrap().total_kg), (15.0, 1234.5));
+    }
+
+    #[test]
+    fn the_design_criterion_and_redundancy_reach_the_command_line_only_when_chosen() {
+        let plain = design_args(&request(Some("P1"))).join(" ");
+        assert!(!plain.contains("--criterio") && !plain.contains("--redundante"), "{plain}");
+        let mut req = request(Some("P1"));
+        req.criterio = Some("e060".into());
+        req.redundante = true;
+        let args = design_args(&req);
+        assert_eq!(args[args.len() - 3..], ["--criterio=e060", "--redundante", "--json"]);
+        req.criterio = Some("ingeniero".into());
+        assert!(design_args(&req).contains(&"--criterio=ingeniero".to_string()));
+        // improve keeps the flags before --json too
+        let kept: Vec<String> = design_args(&req).into_iter().skip(2).collect();
+        assert!(kept.contains(&"--redundante".to_string()) && kept.last().map(String::as_str) == Some("--json"));
+    }
+
+    #[test]
+    fn an_unknown_design_criterion_is_refused_before_running_anything() {
+        let mut req = request(Some("P1"));
+        req.criterio = Some("aci".into());
+        assert!(validate(&req).unwrap_err().contains("Criterio de diseño desconocido"));
+        req.criterio = Some("ingeniero".into());
+        assert!(validate(&req).is_ok());
+        // a request from an older webview has no criterion at all
+        let old: DesignRequest = serde_json::from_str(
+            r#"{"pier":null,"r":4.86,"drift_factor":4.1,"combos":["A"],"seismic":["SX"],"out_dir":"C:/o"}"#,
+        )
+        .unwrap();
+        assert!(old.criterio.is_none() && !old.redundante);
+    }
+
+    #[test]
+    fn the_criterion_block_and_its_warnings_come_back_with_the_design() {
+        let doc = String::from(
+            r#"{"pier":"P1","found":true,"complete":true,"steel_total_kg":10.0,
+                "criterio":{"perfil":"ingeniero","etiqueta":"Criterio del ingeniero (Proyecto_BIM)","redundante":true,
+                  "criterios":[{"id":"CRIT-03-§1.2-2","descripcion":"d","fuente":"03_acero_transversal.md §1","estado":"pendiente_de_confirmar",
+                                "implementado":true,"verificado":false,"referencia":"Proyecto_BIM HACKATHON/criterios/03_acero_transversal.md §1 — pendiente de confirmar por el ingeniero"}],
+                  "pendientes":[],
+                  "advertencias":[{"criterio":"CRIT-03-§1.no-verifica","tipo":"e060","articulo":"E060_2009.11.10.10","mensaje":"m"},
+                                  {"criterio":"CRIT-01-§2","tipo":"pendiente","articulo":null,"mensaje":"p"}]},
+                "groups":[{"stories":["N1"],"found":false,"advertencias":[{"criterio":"CRIT-01-§2","tipo":"pendiente","mensaje":"p"}]}]}"#
+        );
+        let cli = FakeCli::ok("crit", &doc);
+        let mut req = request(Some("P1"));
+        req.criterio = Some("ingeniero".into());
+        req.redundante = true;
+        let out = design(&cli.program, &req).unwrap();
+        assert!(cli.calls().contains("--criterio=ingeniero") && cli.calls().contains("--redundante"));
+        let block = out.criterio.expect("the design carries its criterion block");
+        assert_eq!((block.perfil.as_str(), block.redundante), ("ingeniero", true));
+        assert_eq!(block.criterios[0].id, "CRIT-03-§1.2-2");
+        assert!(!block.criterios[0].verificado);
+        assert_eq!(block.advertencias[0].articulo.as_deref(), Some("E060_2009.11.10.10"));
+        assert_eq!(block.advertencias[1].tipo, "pendiente");
+        assert_eq!(out.piers[0].groups[0].advertencias[0].criterio, "CRIT-01-§2");
+    }
+
+    #[test]
+    fn a_result_without_criterion_block_still_parses() {
+        let doc = r#"{"pier":"P1","found":true,"complete":true,"steel_total_kg":1.0,"groups":[]}"#;
+        let cli = FakeCli::ok("nocrit", doc);
+        assert!(design(&cli.program, &request(Some("P1"))).unwrap().criterio.is_none());
     }
 
     #[test]

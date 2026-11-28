@@ -92,7 +92,7 @@ describe("Modo en vivo in Desde ETABS", () => {
     await waitFor(() => expect(live.start).toHaveBeenCalledTimes(1));
     expect(live.start).toHaveBeenCalledWith({
       pier: "P2", r: 4.86, drift_factor: 4.131, combos: ["Comb1", "Comb2"], seismic: ["SX", "SY"],
-      signs: ["inverted"], mua_at: "base", out_dir: "C:\\out", interval: 10,
+      signs: ["inverted"], mua_at: "base", criterio: "ingeniero", redundante: false, out_dir: "C:\\out", interval: 10,
     });
     const order = [vi.mocked(live.listen).mock.invocationCallOrder[0], vi.mocked(live.start).mock.invocationCallOrder[0]];
     expect(order[0]).toBeLessThan(order[1]); // no event can be missed

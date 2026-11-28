@@ -482,6 +482,11 @@ tr[data-state="fail"] .dc-bar span { background: var(--steel); }
 .etabs-preview { font: 12.5px var(--font-mono); }
 .etabs-results { margin-top: 22px; }
 .etabs-summary { margin: 0 0 8px; }
+.etabs-criterio { margin: 0 0 12px; font-size: 13px; }
+.etabs-criterio p { margin: 0 0 4px; }
+.etabs-warnings { margin: 0 0 6px; padding-left: 18px; }
+.etabs-warnings li[data-kind="e060"] { color: var(--bad, #b3261e); }
+.etabs-warnings li[data-kind="info"] { opacity: 0.8; }
 .etabs-piers { margin: 0 0 12px; padding-left: 18px; font-size: 13px; display: grid; gap: 2px; }
 .etabs-table { max-height: 420px; }
 .etabs-table td { white-space: normal; }
