@@ -4,6 +4,7 @@ mod commands;
 pub mod etabs;
 pub mod live;
 pub mod service;
+pub mod zapatas;
 #[cfg(test)]
 mod testing;
 
@@ -13,6 +14,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::AppState::default())
         .manage(commands::LiveState::default())
+        .manage(zapatas::Runner::default())
         .invoke_handler(tauri::generate_handler![
             commands::open_project,
             commands::analyze,
@@ -44,7 +46,13 @@ pub fn run() {
             commands::live_running,
             commands::model3d_load,
             commands::model3d_export_ifc,
-            commands::etabs_improve
+            commands::etabs_improve,
+            commands::zapatas_config_get,
+            commands::zapatas_config_set,
+            commands::zapatas_status,
+            commands::zapatas_start,
+            commands::zapatas_stop,
+            commands::zapatas_open_browser
         ])
         .setup(|app| {
             use tauri::Manager;
@@ -66,6 +74,10 @@ pub fn run() {
                 use tauri::Manager;
                 if let Some(live) = app.try_state::<commands::LiveState>() {
                     commands::stop_live(&live);
+                }
+                // So is the footing program, when this app was the one that started it.
+                if let Some(runner) = app.try_state::<zapatas::Runner>() {
+                    runner.stop();
                 }
             }
         });

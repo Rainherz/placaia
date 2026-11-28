@@ -698,3 +698,18 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
 .report-body th, .report-body td { border-bottom: 1px solid var(--rule); padding: 4px 10px; text-align: left; }
 .report-body h1 { font-size: 24px; margin: 16px 0 4px; letter-spacing: .02em; }
 .report-body h2 { font-size: 17px; margin: 22px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--rule); }
+
+/* ================= zapatas (external program in an iframe) ================= */
+.stepper-tools { margin-left: 0; }
+.zapatas-host:not([hidden]) { flex: 1; display: flex; flex-direction: column; min-height: 70vh; }
+.zapatas-view { flex: 1; display: flex; flex-direction: column; min-height: 0; border: 1.5px solid var(--rule-strong); background: var(--sheet); }
+.zapatas-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; padding: 6px 12px; border-bottom: 1px solid var(--rule); }
+.zapatas-url { overflow-wrap: anywhere; }
+.zapatas-bar-error { font-size: 12.5px; }
+.zapatas-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; }
+.zapatas-title { font: 700 20px/1.2 var(--font-display); margin: 4px 0 8px; }
+.zapatas-form { display: grid; gap: 14px; margin-bottom: 12px; }
+.zapatas-form .field { flex-direction: column; align-items: flex-start; gap: 6px; }
+.zapatas-form input { width: 100%; font: 13px var(--font-mono); padding: 6px 8px; background: var(--sheet); color: var(--ink); border: 1px solid var(--rule); }
+.zapatas-pick { display: flex; align-items: center; gap: 12px; width: 100%; }
+.zapatas-actions { justify-content: flex-start; margin-top: 12px; }
