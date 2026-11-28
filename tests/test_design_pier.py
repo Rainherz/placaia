@@ -1,0 +1,67 @@
+"""End-to-end design of a pier with ETABS simulated: forces, story groups, layout, boundary,
+shear, ties, steel take-off, DXF and report, all through the MCP tools and the engine."""
+
+from pathlib import Path
+
+import openpyxl
+import pytest
+
+from placaia import core, etabs_live
+from placaia import etabs_section as es
+from placaia import mcp_server as srv
+from placaia.etabs_section import Segment
+
+STORIES = ["N1", "N2", "N3", "N4"]
+LEVELS = {"N1": [0.0, 3.0], "N2": [3.0, 5.7], "N3": [5.7, 8.4], "N4": [8.4, 11.1]}
+
+
+class FakeModel:
+    def GetModelFilename(self, full):
+        return "fake.EDB"
+
+
+@pytest.fixture
+def fake_etabs(monkeypatch, tmp_path):
+    rows = ["Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3"]
+    for k, st in enumerate(STORIES):
+        scale = len(STORIES) - k
+        for combo, sgn in (("Comb1", 1), ("Comb2 Max", 1), ("Comb2 Min", -1)):
+            for loc in ("Top", "Bottom"):
+                rows.append(f"{st},PX,{combo},{loc},{-60 * scale},{sgn * 12 * scale},1,0,{sgn * 2},{sgn * 45 * scale}")
+
+    def export(out_path, combos, piers=None):
+        Path(out_path).write_text("\n".join(rows) + "\n", encoding="utf-8")
+        return {"path": out_path, "rows": len(rows) - 1}
+
+    monkeypatch.setattr(srv, "etabs_export_pier_forces", export)
+    monkeypatch.setattr(etabs_live, "connect", lambda: FakeModel())
+    monkeypatch.setattr(etabs_live, "wall_height_and_top_displacement", lambda model, pier, output: {
+        "output": output, "hm_m": 11.1, "stories_m": LEVELS, "two_stories_m": 5.7,
+        "top_elastic_displacement_cm": 1.0 if output == "SDX" else 0.4, "axis_angle": 90.0})
+    monkeypatch.setattr(es, "read_segments", lambda model, pier, story: ([Segment((0, 0), (0, 300), 25)], 90.0, 20.6))
+    return tmp_path
+
+
+def test_design_pier_end_to_end(fake_etabs):
+    res = srv.design_pier("PX", str(fake_etabs / "out"), r=4.86, drift_factor=4.131, combos=["Comb1", "Comb2"],
+                          seismic_cases=["SDX", "SDY"], max_groups=2, waste=0.05, project="Prueba")
+    assert res["found"] and res["run_id"] and res["seismic_case"] == "SDX"
+    assert res["delta_u_cm"] == pytest.approx(4.131)
+    covered = [s for g in res["groups"] for s in g["stories"]]
+    assert covered == STORIES  # consecutive groups cover every story once
+    for g in res["groups"]:
+        assert g["flexure_ok"] and g["boundary_needed_cm"] <= g["layout"]["core_length"]
+        assert all(x["spacing"] >= 10 for x in g["shear"])
+        assert g["steel"]["total_kg"] == pytest.approx(g["steel"]["net_kg"] * 1.05)
+        assert Path(g["dxf"]).exists()
+        assert "SIN APROBAR" in str(openpyxl.load_workbook(g["memoria"])["Resumen"]["A3"].value)
+    assert res["steel_total_kg"] == pytest.approx(sum(g["steel"]["total_kg"] for g in res["groups"]))
+
+
+def test_takeoff_binding_matches_hand_count():
+    t = core.takeoff(longitudinal_area=100.0, height=3.0, horizontal_length=4.0,
+                     horizontal=[{"height": 3.0, "bar_area": 0.71, "spacing": 20.0, "layers": 2}],
+                     cores=[], concrete_area=12000.0)
+    assert t["longitudinal_kg"] == pytest.approx(235.5)
+    assert t["horizontal_kg"] == pytest.approx(16 * 2 * 4.0 * 0.71 * 0.785)
+    assert t["confinement_kg"] == 0.0

@@ -505,7 +505,8 @@ def group_pier_stories(
     cands = [{"id": _layout_id(lay), "cost_per_m": round(c, 6)} for lay, c in zip(layouts, cost)]
     g = opt.group_stories(heights, cands, feasible, max_groups)
     if g is None:
-        return {"found": False, "stories": order, "max_groups": max_groups}
+        return {"found": False, "stories": order, "max_groups": max_groups,
+                "infeasible_stories": _infeasible(feasible, order)}
     groups = []
     for x in g["groups"]:
         members = order[x["first"]:x["last"] + 1]
@@ -551,6 +552,142 @@ def export_memoria(
     )
     return {"path": str(path), "runs": [x["run_id"] for _, x in traced], "approved": approval is not None,
             "unverified_articles": sum(1 for a in articles.values() if not a.get("verified"))}
+
+
+def _infeasible(feasible: list[list[bool]], order: list[str]) -> list[str]:
+    return [s for s, row in zip(order, feasible) if not any(row)]
+
+
+def _wall_length_m(wall: Wall) -> float:
+    """Total wall length in plan (m): the long side of every disjoint strip, for horizontal bars."""
+    return sum(max(r["w"], r["h"]) for r in wall.rects) / 100.0
+
+
+def _group_takeoff(wall: Wall, heights: dict[str, float], shear: list[dict], ties: list[dict], tie_bar: str,
+                   waste: float) -> dict:
+    """Steel take-off of a story group with the engine (placa-core takeoff)."""
+    cores = []
+    for c, conf in zip(wall.cores, ties):
+        if not conf.get("s"):
+            continue
+        cores.append({"hoop_perimeter": 2 * (c["w"] + c["h"]) - 16.0, "crossties": conf["crossties"],
+                      "crosstie_length": min(c["w"], c["h"]), "bar_area": REBAR[tie_bar][1], "spacing": conf["s"]})
+    horizontal = [{"height": heights[x["story"]], "bar_area": REBAR[x["bar"]][1], "spacing": x["spacing"], "layers": 2}
+                  for x in shear if x["spacing"] > 0]
+    return core.takeoff(longitudinal_area=wall.steel_area, height=sum(heights.values()),
+                        horizontal_length=_wall_length_m(wall), horizontal=horizontal, cores=cores,
+                        concrete_area=wall.concrete_area, waste=waste)
+
+
+@mcp.tool()
+@runs.traced("design_pier", norm=NORM, articles=_articles("interaction", "section", "shear", "boundary", "confinement"))
+def design_pier(
+    pier: str, out_dir: str, r: float, drift_factor: float, combos: list[str], seismic_cases: list[str],
+    max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0, project: str = "",
+    signs: list[Sign] | None = None, grid: dict | None = None,
+) -> dict:
+    """End-to-end design of one ETABS pier, for the engineer to review and approve:
+    pier forces for `combos` -> story groups by exact DP -> per group the cheapest layout passing
+    P-M with every sign -> boundary-element length (cores lengthened until they cover it) ->
+    critical-height shear with the base factor -> engine-designed ties and crossties -> steel
+    take-off -> DXF detail and Excel report (SIN APROBAR). r (E.030 R), drift_factor (e.g. 0.85R or
+    0.75R for the design displacement) and the combinations are the engineer's: always ask.
+    seismic_cases are the cases/combos whose elastic top displacement defines δu (the larger one,
+    along the wall length, is used). Nothing is approved or written into ETABS or AutoCAD."""
+    if tie_bar not in REBAR:
+        raise ValueError(f"diámetro de estribo desconocido {tie_bar}")
+    sign_list = list(signs or ("as_exported", "inverted"))
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    forces = str(out / f"{pier}_forces.csv")
+    etabs_export_pier_forces(forces, combos=combos, piers=[pier])
+    _forces.cache_clear()
+    model = etabs_live.connect()
+    disp = max((etabs_live.wall_height_and_top_displacement(model, pier, c) for c in seismic_cases),
+               key=lambda d: d["top_elastic_displacement_cm"])
+    levels, two, hm = disp["stories_m"], disp["two_stories_m"], disp["hm_m"]
+    du = drift_factor * disp["top_elastic_displacement_cm"]
+    order = list(levels)
+    base_story = order[0]
+    result = {"pier": pier, "hm_m": hm, "delta_u_cm": du, "seismic_case": disp["output"],
+              "stories": order, "forces": forces, "groups": []}
+
+    grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list)
+    if not grouping["found"]:
+        return {**result, "found": False, "infeasible_stories": grouping.get("infeasible_stories", []),
+                "advice": "ningún armado de la grilla cumple flexocompresión en esos pisos: amplía la grilla "
+                          "(diámetros, longitudes de núcleo) o revisa la sección en el modelo"}
+    groups = []
+    for g in grouping["groups"]:
+        run, prev = [], None
+        for s in g["stories"]:  # split where geometry, axis or f'c change
+            segs, ang, fc = etabs_section.read_segments(model, pier, s)
+            key = (tuple(etabs_section.merge(etabs_section.to_local(segs, ang))), round(ang, 6), round(fc, 6))
+            if run and key == prev:
+                run[-1].append(s)
+            else:
+                run.append([s])
+            prev = key
+        groups += run
+
+    for grp in groups:
+        name = f"{grp[0]}-{grp[-1]}" if len(grp) > 1 else grp[0]
+        sec = str(out / f"{pier}_{name}.json")
+        need, min_core, opt_res = 0.0, 0.0, None
+        for _ in range(4):
+            g_grid = dict(grid or {})
+            if min_core:
+                lengths = g_grid.get("core_lengths", LAYOUT_GRID["core_lengths"]) + [120, 150, 180, 200, 250]
+                g_grid["core_lengths"] = sorted({L for L in lengths if L >= min_core})
+            opt_res = optimize_layout(pier, grp[0], forces, sec, stories=grp, grid=g_grid or None, signs=sign_list)
+            if not opt_res["found"]:
+                break
+            need = max((e["length"] for s in sign_list for e in check_boundary_elements(
+                sec, forces, story=grp[0], delta_u=du, hm=hm, pier=pier, sign=s)["ends"]
+                if e["needs_by_stress"] or e["needs_by_displacement"]), default=0.0)
+            if need <= opt_res["layout"]["core_length"] + 1e-6:
+                break
+            min_core = need
+        if not opt_res or not opt_res["found"] or need > opt_res["layout"]["core_length"] + 1e-6:
+            result["groups"].append({"stories": grp, "found": False, "boundary_needed_cm": need})
+            continue
+        checks = {s: check_wall(sec, forces, pier=pier, sign=s) for s in sign_list}
+        shear = []
+        for st in grp:
+            sh = None
+            for bar in ('3/8"', '1/2"', '5/8"', '3/4"'):
+                sh = design_shear(sec, forces, story=st, hm=hm, pier=pier, r=r, bar=bar, z_bottom_m=levels[st][0],
+                                  two_stories_m=two, base_story=base_story if base_story in grp else None)
+                if sh["spacing"] >= 10:
+                    break
+            shear.append({"story": st, "bar": bar, "spacing": sh["spacing"], "amplified": sh["amplified"],
+                          "amplification": sh["amplification"], "vu": sh["vu"], "ok": sh["within_max_strength"],
+                          "run_id": sh["run_id"]})
+        wall = _wall(sec)
+        detail = export_dxf(sec, str(out / f"{pier}_{name}.dxf"), pier, ties_bar=tie_bar)
+        heights = {s: levels[s][1] - levels[s][0] for s in grp}
+        steel = _group_takeoff(wall, heights, shear, detail.get("confinement", []), tie_bar, waste)
+        gov = max(shear, key=lambda x: x["vu"])
+        report = export_memoria(str(out / f"memoria_{pier}_{name}.xlsx"), project or pier, sec, forces, pier=pier,
+                                story=gov["story"], hm=hm, sign=sign_list[0], delta_u=du, r=r, bar=gov["bar"],
+                                z_bottom_m=levels[gov["story"]][0], two_stories_m=two,
+                                base_story=base_story if base_story in grp else None)
+        result["groups"].append({
+            "stories": grp, "found": True, "title": detail["title"], "layout": opt_res["layout"], "section": sec,
+            "max_demand_capacity": {s: c["max_demand_capacity"] for s, c in checks.items()},
+            "flexure_ok": all(c["passes"] for c in checks.values()), "boundary_needed_cm": need,
+            "shear": shear, "shear_ok": all(x["ok"] and x["spacing"] >= 10 for x in shear),
+            "cores_failing_hx": detail.get("cores_failing_hx", []),
+            "cores_needing_closer_bars": detail.get("cores_needing_closer_bars", []),
+            "steel": steel, "dxf": detail["path"], "memoria": report["path"],
+            "check_runs": {s: c["run_id"] for s, c in checks.items()},
+        })
+    ok = [g for g in result["groups"] if g.get("found")]
+    result["found"] = bool(ok) and len(ok) == len(result["groups"])
+    result["complete"] = result["found"] and all(
+        g["flexure_ok"] and g["shear_ok"] and not g["cores_failing_hx"] for g in ok)
+    result["steel_total_kg"] = sum(g["steel"]["total_kg"] for g in ok)
+    return result
 
 
 def main() -> None:
