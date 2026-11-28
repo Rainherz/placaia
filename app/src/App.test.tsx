@@ -1,0 +1,81 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Analysis, Project, Sign } from "./types";
+
+const project: Project = {
+  name: "P1a",
+  pier: "P1a",
+  piers: ["P1a"],
+  wall: {
+    material: { fc: 350, fy: 4200 },
+    polygon: [[0, 0], [30, 0], [30, 300], [0, 300]],
+    section: { rects: [{ x: 0, y: 0, w: 30, h: 300 }], bars: [{ x: 5, y: 5, area: 5.1, designation: '1"' }] },
+  },
+  forces: [
+    { story: "N1", pier: "P1a", combo: "Comb1", location: "Bottom", p: -500, v2: 1, v3: 1, t: 0, m2: 1, m3: 10 },
+    { story: "N2", pier: "P1a", combo: "Comb1", location: "Top", p: -400, v2: 1, v3: 1, t: 0, m2: 1, m3: 10 },
+  ],
+};
+
+const analysis = (sign: Sign): Analysis => ({
+  sign,
+  summary: { passes: sign === "inverted", combinations: 2, failures: sign === "inverted" ? 0 : 1, max_demand_capacity: 1.2, steel_area: 5.1, rho: 0.001 },
+  strong: { nominal: [[0, -10], [10, 0], [0, 100], [-10, 0]], design: [[0, -9], [9, 0], [0, 80], [-9, 0]], p0: 100, pt: -10, phi_pn_max: 80 },
+  weak: { nominal: [[0, -10], [10, 0], [0, 100], [-10, 0]], design: [[0, -9], [9, 0], [0, 80], [-9, 0]], p0: 100, pt: -10, phi_pn_max: 80 },
+  checks: [{ story: "N1", combo: "Comb1", location: "Bottom", pu: 500, m3: 10, m2: 1, dc_strong: 1.2, dc_weak: 0.1, passes: sign === "inverted" }],
+});
+
+const analyze = vi.fn(async (sign: Sign) => analysis(sign));
+vi.mock("./api", () => ({
+  desktop: false,
+  openDemo: vi.fn(async () => project),
+  openProject: vi.fn(),
+  pickFile: vi.fn(),
+  analyze: (sign: Sign) => analyze(sign),
+}));
+
+const { default: App } = await import("./App");
+
+beforeEach(() => analyze.mockClear());
+afterEach(cleanup);
+
+const step = (name: RegExp) => screen.getByRole("button", { name });
+
+describe("guided flow", () => {
+  it("starts at step 1 with nothing loaded and the later steps locked", () => {
+    render(<App />);
+    expect(step(/Archivos/).getAttribute("aria-current")).toBe("step");
+    expect((step(/Signo de M/) as HTMLButtonElement).disabled).toBe(true);
+    expect((step(/Resultados/) as HTMLButtonElement).disabled).toBe(true);
+    expect((step(/Aprobación/) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("loads the example, summarises what was read, then asks for the sign with no default", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Usar archivos de ejemplo/ }));
+    expect(await screen.findByText(/2 combinaciones/)).toBeTruthy();
+    expect(screen.getByText(/1 barra/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    const go = screen.getByRole("button", { name: "Ver resultados" }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    expect(screen.getAllByRole("radio").every((r) => !(r as HTMLInputElement).checked)).toBe(true);
+    expect(analyze).not.toHaveBeenCalled(); // no verdict is computed before the sign is chosen
+  });
+
+  it("shows the verdict for the chosen sign and lets the engineer go back to change it", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Usar archivos de ejemplo/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continuar" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Ver resultados" }));
+
+    await waitFor(() => expect(screen.getByText("CUMPLE")).toBeTruthy());
+    expect(analyze).toHaveBeenCalledWith("inverted");
+    expect(step(/Resultados/).getAttribute("aria-current")).toBe("step");
+
+    fireEvent.click(screen.getByRole("button", { name: /Cambiar signo/ }));
+    expect(step(/Signo de M/).getAttribute("aria-current")).toBe("step");
+    expect((screen.getByRole("radio", { name: /Invertido/ }) as HTMLInputElement).checked).toBe(true);
+  });
+});
