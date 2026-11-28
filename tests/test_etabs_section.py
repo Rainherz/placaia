@@ -354,3 +354,19 @@ def test_one_section_file_carries_its_forces_for_every_check(tmp_path):
     bare = es.save(wall, tmp_path / "bare.json", source={"pier": "PX", "story": "N1"})
     with pytest.raises(ValueError, match="fuerzas"):
         srv.check_wall(str(bare), pier="PX")
+
+
+def test_base_factor_uses_the_critical_bottom_section_of_the_governing_combination(tmp_path):
+    wall = es.build_wall([Segment((0, 0), (0, 600), 30)], axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=LAYOUT)
+    path = str(es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1", "N2"]}))
+    forces = tmp_path / "f.csv"
+    # |V2| peaks at the TOP of N1 where M3 is small; the bottom of the same combination has the real Mua.
+    forces.write_text("Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3\n"
+                      "N1,PX,Comb1,Top,-300,90,0,0,0,50\n"
+                      "N1,PX,Comb1,Bottom,-310,85,0,0,0,600\n"
+                      "N2,PX,Comb1,Bottom,-250,70,0,0,0,100\n", encoding="utf-8")
+    r = srv.design_shear(path, str(forces), story="N2", hm=20, pier="PX", r=10, z_bottom_m=3.0,
+                         two_stories_m=5.5, base_story="N1")
+    mn = srv.core.capacity(srv._wall(path), 310, 1.0, axis="strong", kind="nominal")
+    assert r["base"]["mua"] == pytest.approx(600) and r["base"]["vua"] == pytest.approx(90)
+    assert r["amplification"] == pytest.approx(mn / 600)

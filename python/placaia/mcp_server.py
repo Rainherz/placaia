@@ -216,8 +216,9 @@ def design_shear(
         if base_path.lower().endswith(".json") and base_story not in etabs_section.stories(base_path):
             raise ValueError(f"la sección {Path(base_path).name} no incluye el piso base {base_story}: "
                              "pasa en base_cdb_path la sección del grupo de la base")
-        gb, m3b, mnb = _governing_shear(_wall(base_path), etabs_path, pier, base_story, sign)
-        base = {"vua": abs(gb["v2"]), "mua": abs(m3b), "mn": mnb}
+        gb, m3b, mnb = _governing_shear(_wall(base_path), etabs_path, pier, base_story, sign, critical=True)
+        vb = max(abs(f["v2"]) for f in _forces(etabs_path, pier) if f["story"] == base_story)
+        base = {"vua": vb, "mua": abs(m3b), "mn": mnb}
     result = core.design_shear(
         vua=abs(g["v2"]), mua=abs(m3), mn=mn, r=r, hm=hm, lm=(max(ys) - min(ys)) / 100, thickness=web,
         material=wall.material, bar_area=REBAR[bar][1], layers=layers,
@@ -229,12 +230,18 @@ def design_shear(
             "base": None if base is None else {**base, "story": base_story}}
 
 
-def _governing_shear(wall: Wall, etabs_path: str, pier: str | None, story: str, sign: Sign):
-    """Combination with the largest |V2| in `story`, its signed M3 and the strong-axis Mn at its Pu."""
+def _governing_shear(wall: Wall, etabs_path: str, pier: str | None, story: str, sign: Sign,
+                     critical: bool = False):
+    """Combination with the largest |V2| in `story`, its signed M3 and the strong-axis Mn at its Pu.
+    With critical=True Mua and Mn are taken at the story's bottom section (the wall's critical
+    section) for that same combination, as the Mn/Mua amplification requires; otherwise at the
+    location where |V2| peaks."""
     rows = [f for f in _forces(etabs_path, pier) if f["story"] == story]
     if not rows:
         raise ValueError(f"no combinations for story {story}")
     g = max(rows, key=lambda f: abs(f["v2"]))
+    if critical:
+        g = next((f for f in rows if f["combo"] == g["combo"] and f["location"] == "Bottom"), g)
     m3 = (1.0 if sign == "as_exported" else -1.0) * g["m3"]
     mn = core.capacity(wall, -g["p"], 1.0 if m3 >= 0 else -1.0, axis="strong", kind="nominal")
     return g, m3, mn
