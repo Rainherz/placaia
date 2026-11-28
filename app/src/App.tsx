@@ -4,6 +4,7 @@ import type { ModelData, ToolEvent, Turn } from "./assistant";
 import { ApprovalStep } from "./components/ApprovalStep";
 import { AssistantDrawer } from "./components/AssistantDrawer";
 import { AssistantPanel } from "./components/AssistantPanel";
+import { NO_MODEL_HINT, QUICK_ACTIONS, makeBuildingHost, quickIdOf, readPrices, runQuickAction, type HomeAgentBridge } from "./buildingAgent";
 import { buildReport } from "./report";
 import { ReportView } from "./components/ReportView";
 import { BiaxialPanel } from "./components/BiaxialPanel";
@@ -41,6 +42,7 @@ const CHECKS: { id: Check; label: string }[] = [
 const KEY_STORE = "placaia.anthropic-key";
 const CHAT_STORE = "placaia.chat-open";
 const TURNS_STORE = "placaia.turns.";
+const BUILDING_CHAT = "building"; // the Inicio conversation, apart from the per-wall ones
 /** Claude's side of a wall's conversation, kept with what the panel shows. */
 const readTurns = (k: string | null): Turn[] => {
   if (!k) return [];
@@ -148,6 +150,10 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
   const [modelData, setModelData] = useState<ModelData>({});
   const [chat, setChat] = useState<Turn[]>([]);
   const [chatOpen, setChatOpen] = useState(readChatOpen);
+  const homeAgent = useRef<HomeAgentBridge | null>(null); // what the building agent may do on the Inicio
+  const [buildingChatOpen, setBuildingChatOpen] = useState(false);
+  const [buildingChat, setBuildingChat] = useState<Turn[]>(() => readTurns(BUILDING_CHAT));
+  useEffect(() => { writeTurns(BUILDING_CHAT, buildingChat); }, [buildingChat]);
   const etabsBridge = useRef<EtabsBridge | null>(null); // lets the assistant ask for the improvement the "Mejorar" button runs
   const [approved, setApproved] = useState<ApprovalRecord | null>(null);
   const [report, setReport] = useState<{ markdown: string; saved: string | null } | null>(null);
@@ -311,6 +317,29 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
     }
   };
 
+  // The building agent of the Inicio: the same engine calls as the Inicio's own buttons, nothing approved.
+  const askBuildingChat = async (question: string, onTool: (e: ToolEvent) => void) => {
+    const host = makeBuildingHost({
+      bridge: () => homeAgent.current,
+      engine: { ...homeEngine, improve: (request) => api.etabsImprove(request) },
+      show3D: (dir) => { rememberDesignDir(dir); go("model3d"); },
+      showZapatas: () => go("zapatas"),
+      prices: readPrices,
+    });
+    if (apiKey === "") { // no model: the chips still run their deterministic action
+      const quick = quickIdOf(question);
+      return quick ? runQuickAction(quick, host, onTool) : NO_MODEL_HINT;
+    }
+    const { askBuilding, createClient, apiMessage } = await import("./assistant");
+    try {
+      const r = await askBuilding({ client: createClient(apiKey), history: buildingChat, question, ctx: { host, onTool } });
+      setBuildingChat(r.history);
+      return r.text;
+    } catch (e) {
+      throw new Error(apiMessage(e));
+    }
+  };
+
   // One conversation per wall (same files and pier) and sign convention, kept on this computer.
   const convKey = project && sign
     ? `${project.sources.cdb.sha256.slice(0, 16)}.${project.sources.etabs.sha256.slice(0, 16)}.${project.pier ?? project.name}.${sign}`
@@ -442,7 +471,26 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
             onShow3D={(dir) => { rememberDesignDir(dir); go("model3d"); }}
             onZapatas={() => go("zapatas")}
             onAdvanced={() => go("files")}
+            agent={homeAgent}
           />
+          <button type="button" className="assistant-fab" aria-haspopup="dialog" aria-expanded={buildingChatOpen} onClick={() => setBuildingChatOpen((o) => !o)}>
+            <span aria-hidden>✦</span>Asistente
+          </button>
+          <AssistantDrawer overlay open={buildingChatOpen} onToggle={() => setBuildingChatOpen(false)} label="Asistente del edificio"
+            sub="Diseña, mejora, presupuesta y dibuja desde el chat · las cifras vienen del motor · la aprobación es tuya">
+            <AssistantPanel
+              keyless
+              hasKey={apiKey !== ""}
+              onSaveKey={(k) => { writeKey(k); setApiKey(k); }}
+              onForgetKey={() => { writeKey(""); setApiKey(""); }}
+              onAsk={askBuildingChat}
+              storageKey={BUILDING_CHAT}
+              onReset={() => setBuildingChat([])}
+              quickActions={QUICK_ACTIONS.map((q) => q.prompt)}
+              intro="Pídeme acciones sobre todo el edificio: diseñarlo, ver qué placa está más exigida, mejorarla, el presupuesto, dibujarlo en AutoCAD (siempre como borrador) o abrir el 3D. Cada cifra sale del motor y la aprobación es tuya."
+              placeholder="Pide algo sobre el edificio…"
+            />
+          </AssistantDrawer>
         </div>
       )}
 

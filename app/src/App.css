@@ -830,3 +830,17 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
 .home-drawer-line { margin: 0; font: 12.5px var(--font-mono); color: var(--ink-2); }
 .home-drawer-view { display: flex; flex-direction: column; gap: 10px; min-height: 120px; }
 .home-drawer-foot { margin-top: auto; padding-top: 6px; position: sticky; bottom: 0; background: var(--sheet); }
+
+/* ================= building agent (Inicio) ================= */
+.assistant-fab {
+  position: fixed; right: 20px; bottom: 20px; z-index: 15; display: inline-flex; align-items: center; gap: 8px; padding: 12px 20px;
+  font: 700 15px var(--font-body); letter-spacing: 0.02em; cursor: pointer; color: var(--sheet); background: var(--ink); border: 1.5px solid var(--ink);
+  box-shadow: 4px 4px 0 var(--steel);
+}
+.assistant-fab:hover { transform: translate(-1px, -1px); box-shadow: 6px 6px 0 var(--steel); }
+.drawer-overlay { position: fixed; right: 0; top: 0; bottom: 0; z-index: 25; width: min(440px, 100vw); box-shadow: -8px 0 28px rgb(0 0 0 / 0.22); }
+.drawer-head { display: flex; align-items: center; gap: 12px; }
+.drawer-head h2 { margin: 0; font: 700 22px/1 var(--font-display); letter-spacing: 0.03em; }
+.drawer-head .icon-btn { margin-left: auto; font-size: 22px; line-height: 1; }
+.chips-quick { flex-direction: row; }
+.chat .chips.chips-quick { flex-direction: row; }

@@ -45,6 +45,29 @@ describe("AssistantPanel", () => {
   });
 });
 
+describe("AssistantPanel keyless mode", () => {
+  afterEach(() => localStorage.clear());
+
+  it("keeps the chat usable without a key, with the quick actions always visible", async () => {
+    const onAsk = vi.fn(async (q: string) => `Hecho: ${q}`);
+    render(<AssistantPanel keyless hasKey={false} quickActions={["Presupuesto", "Mostrame el 3D"]} onSaveKey={vi.fn()} onForgetKey={vi.fn()} onAsk={onAsk} />);
+    expect(screen.queryByLabelText(/Clave de API/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Presupuesto" }));
+    await screen.findByText("Hecho: Presupuesto");
+    expect(screen.getByRole("button", { name: "Mostrame el 3D" })).toBeTruthy(); // still there after the first answer
+  });
+
+  it("offers the key form on request and goes back to the chat", () => {
+    const onSaveKey = vi.fn();
+    render(<AssistantPanel keyless hasKey={false} quickActions={["Presupuesto"]} onSaveKey={onSaveKey} onForgetKey={vi.fn()} onAsk={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /Conversar con Claude/ }));
+    fireEvent.change(screen.getByLabelText(/Clave de API/), { target: { value: "sk-ant-x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar clave" }));
+    expect(onSaveKey).toHaveBeenCalledWith("sk-ant-x");
+    expect(screen.getByRole("button", { name: "Presupuesto" })).toBeTruthy();
+  });
+});
+
 describe("AssistantPanel formatting", () => {
   it("renders the answer's markdown: tables, bold and lists, never raw HTML", async () => {
     const md = "Resultado:\n\n| Extremo | c |\n|---|---|\n| izq. | **206.7 cm** |\n\n- uno\n- dos\n\n<img src=x onerror=alert(1)>";

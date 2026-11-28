@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { DesignOutcome, DesignOverrides, HomeAgentBridge } from "../buildingAgent";
 import type { IfcExport } from "../model3d/types";
 import type {
   Analysis, AutocadOutcome, Criterio, CriterioAdvertencia, EtabsDesign, EtabsDesignRequest, EtabsGroup, EtabsPier, EtabsStatus,
@@ -197,8 +198,10 @@ function WallDrawer({ pier, request, engine, onOpen, onClose }: {
 
 /** Home: ETABS status, the few values that matter, one button to design the building, and its results as cards.
  * The numbers come from the engine through the `placaia` command line; this screen only asks and shows. */
-export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapatas, onAdvanced }: {
+export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapatas, onAdvanced, agent }: {
   desktop: boolean;
+  /** Filled with what the chat agent may do on this screen (read ETABS, design with these values, the design shown). */
+  agent?: { current: HomeAgentBridge | null };
   engine: HomeEngine;
   /** Called with the output folder after a design finishes, so the 3D model can read it. */
   onDesigned: (outDir: string) => void;
@@ -227,6 +230,8 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
   const [working, setWorking] = useState<string | null>(null);
   const [toast, setToast] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const loadedModel = useRef<string | null>(null);
+  const modelRef = useRef<EtabsStatus | null>(null);
+  const resultRef = useRef<{ design: EtabsDesign; request: EtabsDesignRequest } | null>(null); // the design on screen, for the chat agent
   const touched = useRef(new Set<string>());
   const touch = (f: string) => touched.current.add(f);
 
@@ -250,8 +255,10 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
       if (!touched.current.has("folder")) setFolder(sg?.out_dir ?? null);
       if (!touched.current.has("r")) setR(last?.r ? String(last.r) : "");
       if (!touched.current.has("factor")) setFactor(last?.drift_factor ? String(last.drift_factor) : "");
+      modelRef.current = s;
       setModel(s);
     } catch (e) {
+      modelRef.current = null;
       setModel(null);
       setReadError(asText(e));
     } finally {
@@ -260,6 +267,18 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
   }, [engine]);
 
   useEffect(() => { void read(); }, [read]); // ETABS is read as soon as the app opens
+  useEffect(() => { resultRef.current = result ? { design: result.design, request: result.request } : null; }, [result]);
+  useEffect(() => { // refreshed on every render so the agent always sees the current values
+    if (!agent) return;
+    agent.current = {
+      read: async () => { await read(); await new Promise((done) => setTimeout(done, 0)); return modelRef.current; }, // lets React commit the new values first
+      status: () => modelRef.current,
+      values: () => ({ r: rNum >= 1 ? rNum : null, driftFactor: factorNum > 0 ? factorNum : null, criterio, combos, seismic, folder, blocker }),
+      current: () => resultRef.current,
+      run: (over) => run(over),
+    };
+    return () => { agent.current = null; };
+  });
 
   useEffect(() => {
     if (!busy) return;
@@ -277,21 +296,30 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
 
   const rNum = toNum(r);
   const factorNum = toNum(factor);
-  const blocker: string | null = !desktop ? "Disponible en la app de escritorio"
+  const blockerFor = (rv: number, fv: number): string | null => !desktop ? "Disponible en la app de escritorio"
     : !model ? "Abre un modelo en ETABS"
     : !model.analysed ? "Ejecuta el análisis en ETABS"
-    : !(rNum >= 1) ? "Falta R"
-    : !(factorNum > 0) ? "Falta el factor de δu"
+    : !(rv >= 1) ? "Falta R"
+    : !(fv > 0) ? "Falta el factor de δu"
     : combos.length === 0 ? "Sin combinaciones: elígelas en Avanzado"
     : seismic.length === 0 ? "Sin casos sísmicos: indícalos en Avanzado"
     : !folder ? "Elige la carpeta de salida"
     : null;
+  const blocker = blockerFor(rNum, factorNum);
 
-  const run = async () => {
-    if (blocker || busy || !model) return;
+  /** `over`: values the chat agent was given by the engineer; they also fill the fields so the screen shows what ran. */
+  const run = async (over?: DesignOverrides): Promise<DesignOutcome> => {
+    const rUse = over?.r ?? rNum;
+    const factorUse = over?.drift_factor ?? factorNum;
+    const criterioUse = over?.criterio ?? criterio;
+    const why = blockerFor(rUse, factorUse);
+    if (why || busy || !model) return { ok: false, error: why ?? (busy ? "Ya hay un diseño en curso." : "Abre un modelo en ETABS") };
+    if (over?.r !== undefined) { touch("r"); setR(String(over.r)); }
+    if (over?.drift_factor !== undefined) { touch("factor"); setFactor(String(over.drift_factor)); }
+    if (over?.criterio !== undefined) setCriterio(over.criterio);
     const request: EtabsDesignRequest = {
-      pier: null, r: rNum, drift_factor: factorNum,
-      combos: model.combos.filter((c) => combos.includes(c)), seismic, signs: [], mua_at: "base", criterio, redundante: false,
+      pier: null, r: rUse, drift_factor: factorUse,
+      combos: model.combos.filter((c) => combos.includes(c)), seismic, signs: [], mua_at: "base", criterio: criterioUse, redundante: false,
       out_dir: folder ?? "",
     };
     setBusy(true);
@@ -302,11 +330,14 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
     const t0 = Date.now();
     try {
       const design = await engine.design(request);
+      resultRef.current = { design, request };
       setResult({ design, request, secs: Math.max(1, Math.round((Date.now() - t0) / 1000)) });
       if (model.model) engine.saveLastUsed(model.model, { r: request.r, drift_factor: request.drift_factor }).catch(() => {});
       onDesigned(request.out_dir);
+      return { ok: true, design, request };
     } catch (e) {
       setError(asText(e));
+      return { ok: false, error: asText(e) };
     } finally {
       setBusy(false);
     }

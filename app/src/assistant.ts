@@ -4,6 +4,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaTool } from "@anthropic-ai/sdk/helpers/beta/json-schema";
 import type { EtabsBridge } from "./components/EtabsStep";
+import { buildingActions, VIEW_TARGETS, type BuildingHost, type ViewTarget } from "./buildingAgent";
 import {
   dcOf, type Analysis, type BiaxialReport, type BoundaryParams, type EndCheck, type EtabsImprovement, type Project, type ShearParams, type Sign, type SignRequest, type WallShear,
   type Proposal, type RedesignOptions, type Zone,
@@ -121,7 +122,7 @@ function improvement(r: EtabsImprovement) {
 }
 
 /** Runs an engine call, reports it to the UI, and turns failures into text the model can explain. */
-async function guarded(ctx: AssistantContext, name: string, input: unknown, call: () => Promise<{ data: unknown; summary: string }>) {
+async function guarded(ctx: Pick<AssistantContext, "onTool">, name: string, input: unknown, call: () => Promise<{ data: unknown; summary: string }>) {
   try {
     const { data, summary } = await call();
     ctx.onTool({ name, input, ok: true, summary });
@@ -325,6 +326,106 @@ export function buildTools(ctx: AssistantContext) {
   ];
 }
 
+// ---- building level: the agent of the Inicio drives the whole design from chat ----
+
+export interface BuildingContext { host: BuildingHost; onTool: (e: ToolEvent) => void }
+
+export function buildBuildingTools(ctx: BuildingContext) {
+  const a = buildingActions(ctx.host);
+  const none = { type: "object", properties: {}, additionalProperties: false } as const;
+  return [
+    betaTool({
+      name: "read_etabs",
+      description: "Lee el modelo abierto en ETABS (solo lectura): nombre, si está analizado, placas, pisos, número de combinaciones, lo que el modelo sugiere (combinaciones y casos sísmicos) y los valores que ya tiene la pantalla de Inicio (R, factor de δu, criterio). Devuelve un resumen compacto. Úsala antes de diseñar si no sabes si el modelo está listo.",
+      inputSchema: none,
+      run: () => guarded(ctx, "read_etabs", {}, () => a.readEtabs()),
+    }),
+    betaTool({
+      name: "design_building",
+      description: "Diseña TODO el edificio con el motor y los valores actuales del Inicio (combinaciones, casos sísmicos, carpeta, R y factor de δu recordados). El resultado queda en pantalla. Devuelve por placa: si cumple, kg de acero, D/C máximo, armado en una línea y número de avisos, más el total. Tarda varios minutos. r, drift_factor y criterio solo si el ingeniero los indicó: nunca los supongas.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          r: { type: "number", minimum: 1, description: "Coeficiente de reducción sísmica R, solo si el ingeniero lo indicó." },
+          drift_factor: { type: "number", exclusiveMinimum: 0, description: "Factor de δu (δu = factor × desplazamiento elástico), solo si el ingeniero lo indicó." },
+          criterio: { type: "string", enum: ["ingeniero", "e060"], description: "Criterio de diseño; omítelo para mantener el del Inicio." },
+        },
+        additionalProperties: false,
+      },
+      run: (input) => guarded(ctx, "design_building", input, () => {
+        const i = input as { r?: number; drift_factor?: number; criterio?: "ingeniero" | "e060" };
+        return a.designBuilding({ r: i.r, drift_factor: i.drift_factor, criterio: i.criterio });
+      }),
+    }),
+    betaTool({
+      name: "improve_pier",
+      description: "Busca con el motor cómo mejorar UNA placa del diseño del edificio: más grupos de pisos, grilla extendida de armados y ambos criterios de Mua lado a lado, además del espesor que haría falta si el corte supera la resistencia máxima. Devuelve solo la comparación compacta (acero, D/C, corte, qué cambia). El criterio de Mua y el cambio de espesor los decide el ingeniero: preséntalos, nunca los recomiendes. Nunca aplica nada ni escribe en ETABS; tarda varios minutos. Requiere design_building antes.",
+      inputSchema: {
+        type: "object",
+        properties: { pier: { type: "string", description: "Nombre de la placa tal como aparece en el diseño, por ejemplo P4." } },
+        required: ["pier"],
+        additionalProperties: false,
+      },
+      run: (input) => guarded(ctx, "improve_pier", input, () => a.improvePier(String((input as { pier?: string }).pier ?? ""))),
+    }),
+    betaTool({
+      name: "building_budget",
+      description: "Presupuesto directo del edificio: kg de acero × precio + m³ de concreto × precio, con los precios de referencia de la app (acero S/ 4.10 por kg y concreto S/ 295 por m³ si el ingeniero no los cambió). Las cantidades salen del diseño del motor y la multiplicación la hace la app: tú solo la presentas. Requiere design_building antes.",
+      inputSchema: none,
+      run: () => guarded(ctx, "building_budget", {}, () => a.buildingBudget()),
+    }),
+    betaTool({
+      name: "draw_autocad",
+      description: "Dibuja en AutoCAD (o escribe un DXF si está cerrado) todos los grupos diseñados del edificio. SIEMPRE es un BORRADOR - SIN APROBAR: no hay ingeniero, CIP ni aprobación. Los planos aprobados los emite el ingeniero desde la app tras firmar; tú no puedes. Requiere design_building antes.",
+      inputSchema: none,
+      run: () => guarded(ctx, "draw_autocad", {}, () => a.drawAutocad()),
+    }),
+    betaTool({
+      name: "open_view",
+      description: "Abre en la app lo mismo que los botones del Inicio: edificio_3d (edificio completo en 3D), diagramas (diagramas de interacción de cada grupo), zapatas (programa de zapatas) o revit_ifc (exporta el IFC4 para Revit; el ingeniero elige dónde guardarlo). Todas salvo zapatas requieren design_building antes.",
+      inputSchema: {
+        type: "object",
+        properties: { target: { type: "string", enum: VIEW_TARGETS } },
+        required: ["target"],
+        additionalProperties: false,
+      },
+      run: (input) => guarded(ctx, "open_view", input, () => a.openView((input as { target: ViewTarget }).target)),
+    }),
+    betaTool({
+      name: "explain_wall",
+      description: "Cifras compactas de UNA placa del diseño para explicarlas: por grupo de pisos si cumple flexión, biaxial y corte, D/C por signo, armado, acero, separación de estribos, longitud de borde necesaria, núcleos que fallan y avisos. Sin barras ni geometría. Requiere design_building antes.",
+      inputSchema: {
+        type: "object",
+        properties: { pier: { type: "string", description: "Nombre de la placa, por ejemplo P4." } },
+        required: ["pier"],
+        additionalProperties: false,
+      },
+      run: (input) => guarded(ctx, "explain_wall", input, () => a.explainWall(String((input as { pier?: string }).pier ?? ""))),
+    }),
+  ];
+}
+
+export function buildingSystemPrompt(): string {
+  return [
+    "Eres el agente de diseño de PlacaIA para edificios con placas de concreto armado según la norma peruana E.060 (con E.030 para el sismo).",
+    "Trabajas desde la pantalla de Inicio: el ingeniero te pide acciones sobre TODO el edificio y tú las ejecutas con herramientas. Respondes en español neutro, breve y técnico; el panel es angosto, usa markdown simple.",
+    "Flujo de trabajo del edificio:",
+    "1. read_etabs: ver si el modelo está abierto y analizado y qué valores tiene el Inicio.",
+    "2. design_building: diseñar todo el edificio. Si R o el factor de δu faltan, pídeselos al ingeniero (una pregunta); nunca los inventes.",
+    "3. explain_wall, improve_pier: explicar o mejorar la placa que pida el ingeniero (por ejemplo la más exigida, que sale de los D/C de design_building).",
+    "4. building_budget: presupuesto de acero y concreto con los precios de referencia de la app.",
+    "5. draw_autocad, open_view (edificio_3d, diagramas, zapatas, revit_ifc): dibujar y abrir vistas.",
+    "Reglas:",
+    "- Todo número que cites (D/C, kg, m³, soles, separaciones, longitudes) sale de las herramientas, que llaman al motor verificado. Nunca calcules ni estimes por tu cuenta, ni siquiera sumas o multiplicaciones: usa building_budget para costos.",
+    "- No puedes aprobar ni firmar un diseño. La aprobación (nombre + CIP) es del ingeniero responsable en la app. Nada se escribe en ETABS ni se emiten planos aprobados desde el chat.",
+    "- AutoCAD desde el chat siempre es un borrador: dilo en tu respuesta («BORRADOR - SIN APROBAR»). Los planos aprobados los emite el ingeniero tras firmar.",
+    "- Si un diseño no cumple, presenta las placas que fallan con sus D/C y ofrece improve_pier; el criterio de Mua y el cambio de espesor los decide el ingeniero: preséntalos, nunca los recomiendes ni digas que se aplicaron.",
+    "- Los artículos con verified=false se reportan como sin verificar. Los avisos del motor se mencionan, no se ocultan.",
+    "- Si una herramienta devuelve ERROR, explica qué falta (por ejemplo «diseña primero» o «abre el modelo en ETABS») y propón el siguiente paso.",
+    "- Llama solo a las herramientas necesarias; design_building e improve_pier tardan minutos, no las repitas sin motivo.",
+  ].join("\n");
+}
+
 export function systemPrompt(project: Project, sign: Sign, data: ModelData) {
   const bars = new Map<string, number>();
   for (const b of project.wall.section.bars) bars.set(b.designation, (bars.get(b.designation) ?? 0) + 1);
@@ -375,6 +476,30 @@ export async function ask({ client, history, question, ctx }: {
   const text =
     final.stop_reason === "refusal"
       ? "El modelo no pudo responder esta consulta. Reformúlala o revisa los resultados directamente."
+      : final.content.filter((b) => b.type === "text").map((b) => b.text).join("\n").trim() || "(sin respuesta)";
+  return { text, history: [...history, { role: "user", content: question }, { role: "assistant", content: text }] };
+}
+
+/** One question to the building agent: the same model and loop, the building tools and its own prompt. */
+export async function askBuilding({ client, history, question, ctx }: {
+  client: ToolRunnerClient;
+  history: Turn[];
+  question: string;
+  ctx: BuildingContext;
+}): Promise<{ text: string; history: Turn[] }> {
+  const final = await client.beta.messages.toolRunner({
+    model: MODEL,
+    max_tokens: 16000,
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: "default",
+    system: buildingSystemPrompt(),
+    tools: buildBuildingTools(ctx),
+    max_iterations: 10,
+    messages: [...history, { role: "user", content: question }],
+  });
+  const text =
+    final.stop_reason === "refusal"
+      ? "El modelo no pudo responder esta consulta. Reformúlala o usa los botones rápidos."
       : final.content.filter((b) => b.type === "text").map((b) => b.text).join("\n").trim() || "(sin respuesta)";
   return { text, history: [...history, { role: "user", content: question }, { role: "assistant", content: text }] };
 }

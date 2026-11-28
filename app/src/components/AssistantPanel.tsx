@@ -49,8 +49,15 @@ const SUGGESTIONS = [
 
 /** Chat with the design assistant. The engine calls it makes are shown inline, so the engineer
  * can see which numbers came from the verified engine. */
-export function AssistantPanel({ hasKey, onSaveKey, onForgetKey, onAsk, storageKey, onReset, proposalId = null, renderProposal, header }: {
+export function AssistantPanel({ hasKey, onSaveKey, onForgetKey, onAsk, storageKey, onReset, proposalId = null, renderProposal, header, keyless = false, quickActions, intro, placeholder = "Pregunta sobre esta placa…" }: {
   hasKey: boolean;
+  /** The chat works without a key: `onAsk` answers the quick actions by itself and the key form is one click away. */
+  keyless?: boolean;
+  /** Chips above the input that send their own text, always visible. */
+  quickActions?: string[];
+  /** Text of the empty conversation. */
+  intro?: string;
+  placeholder?: string;
   /** Where this wall's conversation is kept on this computer; none: not kept. */
   storageKey?: string;
   onReset?: () => void;
@@ -71,6 +78,7 @@ export function AssistantPanel({ hasKey, onSaveKey, onForgetKey, onAsk, storageK
   if (loadedKey !== storageKey) { setLoadedKey(storageKey); setEntries(load(storageKey)); } // another wall
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [askKey, setAskKey] = useState(false);
 
   useEffect(() => { save(storageKey, entries); }, [storageKey, entries]);
   useEffect(() => {
@@ -81,12 +89,12 @@ export function AssistantPanel({ hasKey, onSaveKey, onForgetKey, onAsk, storageK
 
   const live = (id: number) => renderProposal?.(id, id === proposalId) ?? null;
 
-  if (!hasKey) {
+  if ((!hasKey && !keyless) || askKey) {
     return (
       <>
       {header}
       {proposalId != null && live(proposalId)}
-      <form className="calc" onSubmit={(e) => { e.preventDefault(); if (key.trim()) onSaveKey(key.trim()); }}>
+      <form className="calc" onSubmit={(e) => { e.preventDefault(); if (key.trim()) { onSaveKey(key.trim()); setAskKey(false); } }}>
         <p className="lede">
           El asistente usa Claude. Ingresa tu clave de API de Anthropic: se guarda solo en este equipo y se usa
           únicamente para hablar con Claude. Cada consulta consume uso de tu cuenta.
@@ -96,6 +104,7 @@ export function AssistantPanel({ hasKey, onSaveKey, onForgetKey, onAsk, storageK
             <input type="password" className="key" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-ant-…" />
           </label>
           <button className="primary" type="submit" disabled={!key.trim()}>Guardar clave</button>
+          {keyless && <button type="button" className="link" onClick={() => setAskKey(false)}>Volver al chat</button>}
         </div>
       </form>
       </>
@@ -136,8 +145,7 @@ export function AssistantPanel({ hasKey, onSaveKey, onForgetKey, onAsk, storageK
       <div className="chat-log" aria-live="polite">
         {entries.length === 0 && (
           <p className="muted">
-            Pregunta sobre esta placa. El asistente explica y propone, pero cada número sale del motor de cálculo,
-            y la aprobación es siempre tuya.
+            {intro ?? "Pregunta sobre esta placa. El asistente explica y propone, pero cada número sale del motor de cálculo, y la aprobación es siempre tuya."}
           </p>
         )}
         {entries.map((e) => e.role === "proposal" ? (
@@ -159,7 +167,12 @@ export function AssistantPanel({ hasKey, onSaveKey, onForgetKey, onAsk, storageK
         ))}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
-      {entries.length === 0 && (
+      {quickActions && (
+        <div className="chips chips-quick" role="group" aria-label="Acciones rápidas">
+          {quickActions.map((q) => <button key={q} type="button" disabled={busy} onClick={() => send(q)}>{q}</button>)}
+        </div>
+      )}
+      {entries.length === 0 && !quickActions && (
         <div className="chips">
         {SUGGESTIONS.map((s) => (
           <button key={s} disabled={busy} onClick={() => send(s)}>{s}</button>
@@ -168,11 +181,13 @@ export function AssistantPanel({ hasKey, onSaveKey, onForgetKey, onAsk, storageK
       )}
       <form className="chat-input" onSubmit={(e) => { e.preventDefault(); send(question); }}>
         <label className="sr-only" htmlFor="q">Pregunta</label>
-        <input id="q" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Pregunta sobre esta placa…" disabled={busy} />
+        <input id="q" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={placeholder} disabled={busy} />
         <button className="primary" type="submit" disabled={busy || !question.trim()}>Preguntar</button>
         <span className="chat-links">
           {entries.length > 0 && <button type="button" className="link" disabled={busy} onClick={reset}>Nueva conversación</button>}
-          <button type="button" className="link" onClick={onForgetKey}>Cambiar clave</button>
+          {hasKey
+            ? <button type="button" className="link" onClick={onForgetKey}>Cambiar clave</button>
+            : <button type="button" className="link" onClick={() => setAskKey(true)}>Conversar con Claude (clave de API)</button>}
         </span>
       </form>
     </div>
