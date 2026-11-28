@@ -2,12 +2,13 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { initialLive, reduceLive } from "../live";
 import type { LaunchInfo, LiveEvent, LivePier, LivePierGroup, LiveRequest } from "../live";
 import { LivePanel } from "./LivePanel";
+import { SignAllPanel, signableGroups, type SignAllEngine } from "./SignAllPanel";
 import type {
   CliInfo, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsGroup, EtabsPier, EtabsStatus, MuaCriterion, Sign,
 } from "../types";
 
 /** What this step needs from the backend; the app wires it to the Rust commands. */
-export interface EtabsEngine {
+export interface EtabsEngine extends SignAllEngine {
   cliInfo: () => Promise<CliInfo>;
   setCli: (path: string | null) => Promise<CliInfo>;
   status: () => Promise<EtabsStatus>;
@@ -57,7 +58,14 @@ function groupName(g: EtabsGroup) {
   return g.title ?? (g.stories.length > 1 ? `${g.stories[0]}-${g.stories[g.stories.length - 1]}` : (g.stories[0] ?? "-"));
 }
 
-function Results({ design, onOpen }: { design: EtabsDesign; onOpen: (pier: EtabsPier, group: EtabsGroup) => void }) {
+function Results({ design, signs, engine, onOpen }: {
+  design: EtabsDesign;
+  signs: Sign[];
+  engine: SignAllEngine;
+  onOpen: (pier: EtabsPier, group: EtabsGroup) => void;
+}) {
+  const [signing, setSigning] = useState<string | null>(null);
+  const signingPier = design.piers.find((p) => p.pier === signing);
   return (
     <div className="etabs-results">
       <p className="etabs-summary">
@@ -72,9 +80,13 @@ function Results({ design, onOpen }: { design: EtabsDesign; onOpen: (pier: Etabs
             {p.delta_u_cm !== null && <> · δu <span className="mono">{num(p.delta_u_cm, 2)} cm</span>{p.seismic_case ? ` (${p.seismic_case})` : ""}</>}
             {" · "}<span className={p.complete ? "ok" : "bad"}>{p.complete ? "completo" : "revisar"}</span>
             {p.advice && <span className="muted"> · {p.advice}</span>}
+            {signableGroups(p).length > 0 && (
+              <>{" · "}<button className="link" aria-label={`Aprobar y dibujar todas las de ${p.pier}`} onClick={() => setSigning(p.pier)}>Aprobar y dibujar todas</button></>
+            )}
           </li>
         ))}
       </ul>
+      {signingPier && <SignAllPanel key={signingPier.pier} pier={signingPier} signs={signs} engine={engine} onClose={() => setSigning(null)} />}
       <div className="table-wrap etabs-table">
         <table>
           <thead>
@@ -322,7 +334,7 @@ export function EtabsStep({ desktop, engine, onOpen, live }: {
       {error && <p className="error" role="alert">{error}</p>}
 
       {model && (
-        <form className="etabs-form" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) run(); }}>
+        <form className="etabs-form" onSubmit={(e) => { e.preventDefault(); if (ready && !busy && !liveOn) run(); }}>
           <div className="calc-form">
             <label className="field">R
               <input type="number" min="1" step="any" value={r} onChange={(e) => setR(e.target.value)} />
@@ -381,7 +393,7 @@ export function EtabsStep({ desktop, engine, onOpen, live }: {
 
           <div className="actions">
             <span>
-              <button type="button" className="link" disabled={pier === ALL || cases.length === 0 || busy} onClick={showDisplacement}>Ver desplazamiento</button>
+              <button type="button" className="link" disabled={pier === ALL || cases.length === 0 || busy || liveOn} onClick={showDisplacement}>Ver desplazamiento</button>
               {preview && (
                 <span className="etabs-preview">
                   {" "}<span>hm {num(preview.hm_m, 2)} m · desplazamiento elástico {num(preview.top_elastic_displacement_cm, 3)} cm ({preview.seismic_case})</span>
@@ -389,8 +401,9 @@ export function EtabsStep({ desktop, engine, onOpen, live }: {
                 </span>
               )}
             </span>
-            <button className="primary" type="submit" disabled={!ready || busy}>{busy ? "Diseñando…" : "Diseñar"}</button>
+            <button className="primary" type="submit" disabled={!ready || busy || liveOn}>{busy ? "Diseñando…" : "Diseñar"}</button>
           </div>
+          {liveOn && <p className="muted etabs-hint live-guard">Modo en vivo activo: apágalo para diseñar o leer el desplazamiento a mano, así solo un programa usa ETABS a la vez.</p>}
         </form>
       )}
 
@@ -419,6 +432,8 @@ export function EtabsStep({ desktop, engine, onOpen, live }: {
       {design && (
         <Results
           design={design.result}
+          signs={design.request.signs}
+          engine={engine}
           onOpen={(p, g) => g.section && onOpen({ section: g.section, pier: p, group: g, request: design.request })}
         />
       )}

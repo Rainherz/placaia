@@ -2,7 +2,7 @@
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { stampEvent, type LaunchInfo, type LiveEvent, type LiveRequest } from "./live";
-import type { Analysis, ApprovalRecord, ApprovalRequest, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsStatus, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsStatus, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
 
 export const desktop = isTauri();
 
@@ -89,6 +89,18 @@ export async function approve(sign: Sign, request: ApprovalRequest): Promise<App
   return invoke<ApprovalRecord>("approve", { sign, request });
 }
 
+/** One signature over several story groups; each group is re-verified and recorded as its own approval. */
+export async function approveGroups(sign: Sign, request: ApprovalRequest, sections: string[]): Promise<ApprovalRecord[]> {
+  needDesktop(APPROVE_DESKTOP);
+  return invoke<ApprovalRecord[]>("approve_groups", { sign, request, sections });
+}
+
+/** Send approved groups to the open AutoCAD (a DXF when it is closed). Never draws without a signature. */
+export async function autocadDraw(items: AutocadItem[]): Promise<AutocadOutcome> {
+  needDesktop(AUTOCAD_DESKTOP);
+  return invoke<AutocadOutcome>("autocad_draw", { items });
+}
+
 export async function listApprovals(): Promise<ApprovalRecord[]> {
   if (demoMode()) return [];
   return invoke<ApprovalRecord[]>("list_approvals");
@@ -97,7 +109,9 @@ export async function listApprovals(): Promise<ApprovalRecord[]> {
 // ---- "Desde ETABS": the backend runs the PlacaIA command line against the model open in ETABS ----
 
 const NEEDS_DESKTOP = "Leer ETABS está disponible en la app de escritorio, con ETABS abierto en este equipo.";
-const needDesktop = () => { if (!desktop) throw new Error(NEEDS_DESKTOP); };
+const APPROVE_DESKTOP = "La aprobación se registra en la app de escritorio.";
+const AUTOCAD_DESKTOP = "Dibujar en AutoCAD está disponible en la app de escritorio, con AutoCAD abierto en este equipo.";
+function needDesktop(message: string = NEEDS_DESKTOP): void { if (!desktop) throw new Error(message); }
 
 /** Where the `placaia` command line is looked for (env PLACAIA_CLI, saved setting, or PATH). */
 export async function etabsCliInfo(): Promise<CliInfo> {

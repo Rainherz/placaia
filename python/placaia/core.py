@@ -59,6 +59,14 @@ def spectrum(z: float, u: float, s: float, tp: float, tl: float, r: float, g: fl
     return json.loads(_core.spectrum(json.dumps(data), t_max, dt))
 
 
+def dynamic_shear_check(v_static: float, v_dynamic: float, regular: bool) -> dict:
+    """Minimum dynamic base shear (E.030-2018 art. 29.4) by placa-core: ratio Vd/Vs, required ratio
+    (0.80 regular, 0.90 irregular), ok and scale_factor = max(1, required·Vs/Vd) for all dynamic
+    results except displacements. Both shears in the same unit. Raises ValueError if not positive."""
+    data = {"v_static": v_static, "v_dynamic": v_dynamic, "regular": regular}
+    return json.loads(_core.dynamic_shear_check(json.dumps(data)))
+
+
 def articles(module: str = "all") -> list[dict]:
     """Code articles applied by the engine (all, or one module such as "shear"), each with its verification state."""
     return json.loads(_core.articles(module))

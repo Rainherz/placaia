@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EtabsStep, type EtabsEngine } from "./EtabsStep";
-import type { EtabsDesign, EtabsGroup, EtabsPier, EtabsStatus } from "../types";
+import type { ApprovalRecord, AutocadOutcome, EtabsDesign, EtabsGroup, EtabsPier, EtabsStatus } from "../types";
 
 afterEach(cleanup);
 
@@ -31,6 +31,17 @@ const outcome = (over: Partial<EtabsDesign> = {}): EtabsDesign => ({
   out_dir: "C:\\out", piers: [pier()], skipped: {}, takeoff: null, steel_total_kg: 1234.5, complete: true, ...over,
 });
 
+const record = (id: number, engineer: string, cip: string | null, section: string): ApprovalRecord => ({
+  id, created_at: "2026-11-28T15:04:05Z", engine_version: "0.1.0", pier: "P1", sign: "inverted", passes: true,
+  max_demand_capacity: 0.8, failures: 0, combinations: 3, steel_area: 10, engineer, cip, notes: "",
+  cdb: { name: section.split("\\").pop() ?? section, sha256: String(id).padEnd(64, "0") }, etabs: { name: "x", sha256: "y" }, hm: 24.3, delta_u: 5.1,
+});
+
+const drawn = (over: Partial<AutocadOutcome> = {}): AutocadOutcome => ({
+  mode: "autocad", drawn: 1, autocad_open: true, drawing: "C:\\planos\\e.dwg", dxf: null, warning: null, details: [],
+  message: "Dibujado en AutoCAD: 1 detalle.", ...over,
+});
+
 const engine = (over: Partial<EtabsEngine> = {}): EtabsEngine => ({
   cliInfo: vi.fn(async () => ({ program: "placaia", source: "path" as const })),
   setCli: vi.fn(async (p: string | null) => ({ program: p ?? "placaia", source: p ? ("setting" as const) : ("path" as const) })),
@@ -38,6 +49,8 @@ const engine = (over: Partial<EtabsEngine> = {}): EtabsEngine => ({
   displacement: vi.fn(async (p: string) => ({ pier: p, hm_m: 24.3, two_stories_m: 6, top_elastic_displacement_cm: 1.2, seismic_case: "SX", per_case: { SX: 1.2, SY: 0.9 } })),
   design: vi.fn(async () => outcome()),
   pickFolder: vi.fn(async () => "C:\\out"),
+  approveGroups: vi.fn(async (_sign, request, sections: string[]) => sections.map((sec, i) => record(i + 1, request.engineer, request.cip, sec))),
+  autocadDraw: vi.fn(async (items) => drawn({ drawn: items.length, message: `Dibujado en AutoCAD: ${items.length} ${items.length === 1 ? "detalle" : "detalles"}.` })),
   ...over,
 });
 
@@ -224,5 +237,137 @@ describe("EtabsStep", () => {
     fireEvent.click(screen.getByRole("button", { name: "Guardar ruta" }));
     await waitFor(() => expect(eng.setCli).toHaveBeenCalledWith("C:\\tools\\placaia.exe"));
     expect(await screen.findByText(/C:\\tools\\placaia\.exe \(guardada\)/)).toBeTruthy();
+  });
+
+  // ---- one signature for every group of a pier, then straight to AutoCAD ----
+
+  const twoGroups = outcome({
+    piers: [pier({ groups: [group(), group({ stories: ["N3", "N4"], title: "N3-N4", section: "C:\\out\\P1\\P1_N3-N4.json" })] })],
+  });
+
+  const openSigning = async (eng: EtabsEngine, design = twoGroups) => {
+    render(<EtabsStep desktop engine={{ ...eng, design: vi.fn(async () => design) }} onOpen={vi.fn()} />);
+    await readModel();
+    await fill();
+    fireEvent.click(designButton());
+    await screen.findByRole("table");
+    fireEvent.click(screen.getByRole("button", { name: "Aprobar y dibujar todas las de P1" }));
+    return screen.getByRole("form", { name: /Aprobar y dibujar todas las de P1/ });
+  };
+
+  const signAll = (form: HTMLElement, { name = "Ing. Ana Quispe", cip = "123456", sign = "Invertido" as string | null, confirm = true } = {}) => {
+    const q = within(form);
+    fireEvent.change(q.getByLabelText(/Ingeniero responsable/), { target: { value: name } });
+    if (cip) fireEvent.change(q.getByLabelText(/^CIP/), { target: { value: cip } });
+    if (sign) fireEvent.click(q.getByRole("radio", { name: sign }));
+    if (confirm) fireEvent.click(q.getByLabelText(/Revisé la convención de signo/));
+    return q.getByRole("button", { name: "Aprobar y dibujar todas" }) as HTMLButtonElement;
+  };
+
+  it("lists the groups one signature covers", async () => {
+    const form = await openSigning(engine());
+    expect(within(form).getByText(/N1-N2/)).toBeTruthy();
+    expect(within(form).getByText(/N3-N4/)).toBeTruthy();
+    expect(within(form).getByText(/estos 2 grupos/)).toBeTruthy();
+  });
+
+  it("has no signing button for a pier whose groups found no layout", async () => {
+    const none = outcome({ piers: [pier({ found: false, complete: false, groups: [group({ found: false, layout: null, section: null, reason: "sin armado", steel: null })] })] });
+    render(<EtabsStep desktop engine={engine({ design: vi.fn(async () => none) })} onOpen={vi.fn()} />);
+    await readModel();
+    await fill();
+    fireEvent.click(designButton());
+    await screen.findByRole("table");
+    expect(screen.queryByRole("button", { name: /Aprobar y dibujar todas/ })).toBeNull();
+  });
+
+  it("signs once, records every group and draws them all in AutoCAD", async () => {
+    const eng = engine();
+    const form = await openSigning(eng);
+    const go = signAll(form);
+    expect(go.disabled).toBe(false);
+    fireEvent.click(go);
+    expect(await screen.findByText("Dibujado en AutoCAD: 2 detalles.")).toBeTruthy();
+    expect(eng.approveGroups).toHaveBeenCalledTimes(1);
+    expect(eng.approveGroups).toHaveBeenCalledWith(
+      "inverted",
+      { engineer: "Ing. Ana Quispe", cip: "123456", notes: "", sign_confirmed: true, hm: 24.3, delta_u: 5.1 },
+      ["C:\\out\\P1\\P1_N1-N2.json", "C:\\out\\P1\\P1_N3-N4.json"],
+    );
+    expect(eng.autocadDraw).toHaveBeenCalledWith([
+      { approval_id: 1, section: "C:\\out\\P1\\P1_N1-N2.json" },
+      { approval_id: 2, section: "C:\\out\\P1\\P1_N3-N4.json" },
+    ]);
+  });
+
+  it("shows progress while AutoCAD draws", async () => {
+    let finish: (o: AutocadOutcome) => void = () => {};
+    const eng = engine({ autocadDraw: vi.fn(() => new Promise<AutocadOutcome>((r) => { finish = r; })) });
+    const form = await openSigning(eng);
+    fireEvent.click(signAll(form));
+    expect((await within(form).findByText(/Dibujando 2 detalles en AutoCAD/)).getAttribute("role")).toBe("status");
+    finish(drawn({ drawn: 2, message: "Dibujado en AutoCAD: 2 detalles." }));
+    expect(await screen.findByText("Dibujado en AutoCAD: 2 detalles.")).toBeTruthy();
+  });
+
+  it("reports the DXF written when AutoCAD is closed", async () => {
+    const msg = "AutoCAD no está abierto: se generó DXF en C:\\o\\detalles_1-2.dxf (2 detalles).";
+    const eng = engine({ autocadDraw: vi.fn(async () => drawn({ mode: "dxf", autocad_open: false, drawing: null, dxf: "C:\\o\\detalles_1-2.dxf", drawn: 2, message: msg })) });
+    const form = await openSigning(eng);
+    fireEvent.click(signAll(form));
+    expect(await screen.findByText(msg)).toBeTruthy();
+  });
+
+  it("will not sign without name, CIP, a sign choice and the sign confirmation", async () => {
+    const form = await openSigning(engine());
+    const q = within(form);
+    const go = () => q.getByRole("button", { name: "Aprobar y dibujar todas" }) as HTMLButtonElement;
+    expect(go().disabled).toBe(true);
+    fireEvent.change(q.getByLabelText(/Ingeniero responsable/), { target: { value: "Ing. Ana Quispe" } });
+    fireEvent.change(q.getByLabelText(/^CIP/), { target: { value: "  " } });
+    fireEvent.click(q.getByRole("radio", { name: "Invertido" }));
+    fireEvent.click(q.getByLabelText(/Revisé la convención de signo/));
+    expect(go().disabled).toBe(true); // a blank CIP
+    fireEvent.change(q.getByLabelText(/^CIP/), { target: { value: "123456" } });
+    expect(go().disabled).toBe(false);
+    fireEvent.click(q.getByLabelText(/Revisé la convención de signo/));
+    expect(go().disabled).toBe(true); // sign not confirmed
+  });
+
+  it("draws nothing when the backend refuses to record the approvals", async () => {
+    const eng = engine({ approveGroups: vi.fn(async () => { throw "P1_N3-N4.json: No se puede aprobar: 2 de 3 combinaciones quedan fuera del diagrama."; }) });
+    const form = await openSigning(eng);
+    fireEvent.click(signAll(form));
+    expect((await within(form).findByRole("alert")).textContent).toMatch(/No se puede aprobar/);
+    expect(eng.autocadDraw).not.toHaveBeenCalled();
+  });
+
+  it("keeps the signatures when drawing fails and retries only the drawing", async () => {
+    const eng = engine({
+      autocadDraw: vi.fn()
+        .mockRejectedValueOnce("AutoCAD: aprobación no válida. la sección cambió")
+        .mockResolvedValueOnce(drawn({ drawn: 2, message: "Dibujado en AutoCAD: 2 detalles." })),
+    });
+    const form = await openSigning(eng);
+    fireEvent.click(signAll(form));
+    expect((await within(form).findByRole("alert")).textContent).toMatch(/Aprobado y registrado, pero no se dibujó/);
+    fireEvent.click(within(form).getByRole("button", { name: "Reintentar" }));
+    expect(await screen.findByText("Dibujado en AutoCAD: 2 detalles.")).toBeTruthy();
+    expect(eng.approveGroups).toHaveBeenCalledTimes(1);
+    expect(eng.autocadDraw).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers only the sign the design was run for", async () => {
+    const eng = engine();
+    render(<EtabsStep desktop engine={eng} onOpen={vi.fn()} />);
+    await readModel();
+    await fill();
+    fireEvent.click(screen.getByRole("radio", { name: "Invertido" }));
+    fireEvent.click(designButton());
+    await screen.findByRole("table");
+    fireEvent.click(screen.getByRole("button", { name: "Aprobar y dibujar todas las de P1" }));
+    const form = screen.getByRole("form", { name: /Aprobar y dibujar todas las de P1/ });
+    expect(within(form).queryByRole("radio", { name: "Como ETABS" })).toBeNull();
+    expect((within(form).getByRole("radio", { name: "Invertido" }) as HTMLInputElement).checked).toBe(true);
   });
 });

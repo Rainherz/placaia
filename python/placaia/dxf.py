@@ -34,19 +34,25 @@ def level_title(name: str, stories: list[str]) -> str:
     return f"PLACA {name} ({span} NIVEL)"
 
 
-def build_section(wall: Wall, name: str, title: str | None = None, ties: dict | list | None = None):
+def build_section(wall: Wall, name: str, title: str | None = None, ties: dict | list | None = None,
+                  offset: tuple[float, float] = (0.0, 0.0), doc=None):
     """Draw the section in plan (wall length along X, cm), with bars, confined cores, callouts,
     dimensions and a bar schedule. `ties` = {"bar": '3/8"', "spacing": cm} labels the core ties;
-    the spacing comes from the engine (design_confinement), never from the drawing."""
-    doc = ezdxf.new("R2010", setup=True)
-    doc.header["$INSUNITS"] = 5  # centimetres
+    the spacing comes from the engine (design_confinement), never from the drawing.
+    `offset` moves the whole detail (cm) and `doc` adds it to an existing drawing, so several details
+    can share one sheet side by side."""
+    if doc is None:
+        doc = ezdxf.new("R2010", setup=True)
+        doc.header["$INSUNITS"] = 5  # centimetres
     for layer, color in LAYERS.items():
-        doc.layers.add(layer, color=color)
+        if layer not in doc.layers:
+            doc.layers.add(layer, color=color)
     msp = doc.modelspace()
+    dx, dy = offset
 
     width = max(x for x, _ in wall.polygon)
     # Rotate the CSiCOL frame by -90° so the wall lies horizontally: (x, y) -> (y, width - x).
-    to_plan = lambda x, y: (y, width - x)  # noqa: E731
+    to_plan = lambda x, y: (y + dx, width - x + dy)  # noqa: E731
 
     msp.add_lwpolyline([to_plan(x, y) for x, y in wall.polygon], close=True, dxfattribs={"layer": "CONCRETO"})
 
@@ -58,8 +64,8 @@ def build_section(wall: Wall, name: str, title: str | None = None, ties: dict | 
         hatch.paths.add_edge_path().add_arc(centre, radius, 0, 360)
 
     _cores(msp, wall, to_plan, ties)
-    _dimensions(msp, wall, to_plan)
-    _schedule(msp, wall, title or f"PLACA {name}", origin=(0.0, -90.0))
+    _dimensions(msp, wall, to_plan, dx)
+    _schedule(msp, wall, title or f"PLACA {name}", origin=(dx, dy - 90.0))
     return doc
 
 
@@ -102,7 +108,7 @@ def _cores(msp, wall: Wall, to_plan, ties: dict | None) -> None:
         )
 
 
-def _dimensions(msp, wall: Wall, to_plan) -> None:
+def _dimensions(msp, wall: Wall, to_plan, dx: float = 0.0) -> None:
     attrs = {"layer": "COTAS"}
     style = {"dimtxt": TEXT_H, "dimlfac": 1.0, "dimasz": TEXT_H * 0.6, "dimexo": 2.0, "dimexe": 2.0, "dimgap": 1.5, "dimdec": 2, "dimzin": 8}
     xs = [to_plan(x, y)[0] for x, y in wall.polygon]
@@ -114,7 +120,7 @@ def _dimensions(msp, wall: Wall, to_plan) -> None:
     # One thickness dimension per strip (flanges and web); end strips are dimensioned outside the wall.
     gap = 25.0
     for r in wall.rects:
-        s0, s1 = r["y"], r["y"] + r["h"]  # strip extent along plan X
+        s0, s1 = r["y"] + dx, r["y"] + r["h"] + dx  # strip extent along plan X
         at = x0 - gap if s0 <= x0 else x1 + gap if s1 >= x1 else (s0 + s1) / 2
         xe = s0 if s0 <= x0 else s1 if s1 >= x1 else at  # extension lines start at the wall edge
         ay, by = to_plan(r["x"], r["y"])[1], to_plan(r["x"] + r["w"], r["y"])[1]

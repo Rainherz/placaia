@@ -18,6 +18,8 @@ const engine = (): EtabsEngine => ({
   displacement: vi.fn(),
   design: vi.fn(),
   pickFolder: vi.fn(async () => "C:\\out"),
+  approveGroups: vi.fn(),
+  autocadDraw: vi.fn(),
 });
 
 /** A live backend whose events the test pushes by hand. */
@@ -179,5 +181,24 @@ describe("Modo en vivo in Desde ETABS", () => {
     render(<EtabsStep desktop engine={engine()} onOpen={vi.fn()} live={live} />);
     await readModel();
     expect(screen.getByText(/Nunca escribe en ETABS ni aprueba/)).toBeTruthy();
+  });
+
+  it("disables the one-off design and displacement while live mode runs, so only one client uses ETABS", async () => {
+    const { live } = fakeLive();
+    const eng = engine();
+    render(<EtabsStep desktop engine={eng} onOpen={vi.fn()} live={live} />);
+    await readModel();
+    await fill();
+    const design = screen.getByRole("button", { name: "Diseñar" }) as HTMLButtonElement;
+    expect(design.disabled).toBe(false);
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle().checked).toBe(true));
+    expect(design.disabled).toBe(true);
+    expect(screen.getByText(/Modo en vivo activo: apágalo para diseñar/)).toBeTruthy();
+    fireEvent.submit(design.closest("form") as HTMLFormElement); // Enter in a field must not slip past the guard
+    expect(eng.design).not.toHaveBeenCalled();
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle().checked).toBe(false));
+    expect(design.disabled).toBe(false);
   });
 });

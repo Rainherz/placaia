@@ -6,6 +6,7 @@ use placa_core::check::SignConvention;
 use tauri::State;
 
 use crate::audit::ApprovalRecord;
+use crate::autocad;
 use crate::etabs;
 use crate::live;
 use crate::service::{self, Analysis, ApprovalRequest, BiaxialReport, BoundaryParams, Project, SignRequest, WallShear, WallShearParams};
@@ -79,6 +80,19 @@ pub fn approve(
 ) -> Result<ApprovalRecord, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     with_project(&state, |p| service::approve(&conn, p, sign, &request))
+}
+
+/// One signature over several story groups of a pier ("Aprobar y dibujar todas"): each group is
+/// re-verified by the engine and recorded as its own approval, all or none.
+#[tauri::command]
+pub fn approve_groups(
+    db: State<'_, Db>,
+    sign: SignConvention,
+    request: ApprovalRequest,
+    sections: Vec<String>,
+) -> Result<Vec<ApprovalRecord>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    service::approve_groups(&conn, &sections, sign, &request)
 }
 
 #[tauri::command]
@@ -175,4 +189,29 @@ pub fn live_stop(state: State<'_, LiveState>) {
 #[tauri::command]
 pub fn live_running(state: State<'_, LiveState>) -> bool {
     state.0.lock().map(|s| s.as_ref().is_some_and(live::Supervisor::is_running)).unwrap_or(false)
+}
+
+/// Send approved groups to the open AutoCAD (a DXF when it is closed). The signature of every group is
+/// checked here and again by the command line before anything is drawn.
+#[tauri::command]
+pub async fn autocad_draw(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    items: Vec<autocad::DrawItem>,
+) -> Result<autocad::DrawOutcome, String> {
+    let signed = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        items
+            .into_iter()
+            .map(|i| {
+                let record = crate::audit::get(&conn, i.approval_id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("No existe la aprobación {}: no se dibuja.", i.approval_id))?;
+                Ok((record, i.section))
+            })
+            .collect::<Result<Vec<_>, String>>()?
+    };
+    let dir = data_dir(&app)?;
+    let cli = etabs::current_cli(&dir);
+    off_ui(move || autocad::draw(&cli.program, &dir, &signed)).await
 }

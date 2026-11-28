@@ -6,14 +6,20 @@ agent uses, so results, runs and files are identical.
     placaia building --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--piers P1,P3d]
     placaia status       [--json]
     placaia displacement --pier P1 --cases SDX,SDY [--json]
+    placaia seismic --static SISMOX,SISMOY --dynamic SX,SY --regular yes|no [--json]
+    placaia draw     --section P1_N1-N2.json --approval approval.json [--all-from resultado_design.json] [--json]
     placaia watch    --out carpeta --config cfg.json [--interval 10] [--jsonl]
 
-`design`, `building`, `status`, `displacement` and `watch` read the model open in ETABS (Windows, analysed).
+`design`, `building`, `status`, `displacement`, `seismic` and `watch` read the model open in ETABS (Windows, analysed).
 R, the design displacement factor, the combinations and the seismic cases are the engineer's.
 
 With `--json` stdout carries ONE JSON document and nothing else (whatever the tools print goes to
 stderr): that is the contract the desktop app relies on. Exit code 0 = ok / complete, 1 = designed
-but incomplete, 2 = failed; the JSON is then {"error": ..., "kind": "etabs_not_open" | "not_analysed" | "error"}.
+but incomplete (for `seismic`: some direction needs the E.030 29.4 scale factor), 2 = failed; the JSON is
+then {"error": ..., "kind": "etabs_not_open" | "not_analysed" | "approval_refused" | "error"}.
+
+`draw` writes into AutoCAD only with a signed approval file (engineer name + CIP) that names the exact
+section files; without AutoCAD open it writes one DXF instead and says so ("mode": "dxf").
 
 `watch` is the live mode: it keeps running while the engineer works in ETABS, re-designs only the
 piers whose analysis changed and prints one JSON event per line with --jsonl (see placaia.live).
@@ -34,6 +40,11 @@ SIGNS = ["as_exported", "inverted"]
 
 def _list(text: str) -> list[str]:
     return [x.strip() for x in text.split(",") if x.strip()]
+
+
+def _point(text: str) -> tuple[float, float]:
+    x, y = (float(v) for v in text.split(","))
+    return x, y
 
 
 def _json_arg(p: argparse.ArgumentParser) -> None:
@@ -78,6 +89,8 @@ def _print_groups(res: dict) -> None:
 def _error_kind(e: Exception) -> str:
     from . import etabs_live
 
+    if isinstance(e, PermissionError):
+        return "approval_refused"
     if isinstance(e, etabs_live.EtabsNotOpen):
         return "etabs_not_open"
     if "no tiene resultados" in str(e):
@@ -167,6 +180,26 @@ def _watch(args: argparse.Namespace) -> int:
         pass
     return 0
 
+def _print_seismic(res: dict) -> None:
+    kind = "regular" if res["regular"] else "irregular"
+    print(f"Cortante basal mínimo E.030 art. 29.4 · estructura {kind} (artículo por contrastar)")
+    for d in res["directions"]:
+        c = d["min_dynamic_shear"]
+        print(f"Dirección {d['direction']}: estático {d['static_case']} · dinámico {d['dynamic_case']}")
+        if d["applied_kn"]:
+            a, t = d["applied_kn"], d["applied_tonf"]
+            print(f"  carga aplicada: Fx {a['fx']:.1f} kN ({t['fx']:.1f} tonf) · Fy {a['fy']:.1f} kN ({t['fy']:.1f} tonf)")
+        for label, key in (("reacción estática", "static_reaction"), ("reacción dinámica", "dynamic_reaction")):
+            r, t = d[f"{key}_kn"], d[f"{key}_tonf"]
+            print(f"  {label}: FX {r['fx']:.1f} kN ({t['fx']:.1f} tonf) · FY {r['fy']:.1f} kN ({t['fy']:.1f} tonf)")
+        print(f"  Vs {d['v_static_kn']:.1f} kN ({d['v_static_tonf']:.1f} tonf) · "
+              f"Vd {d['v_dynamic_kn']:.1f} kN ({d['v_dynamic_tonf']:.1f} tonf) · "
+              f"Vd/Vs {c['ratio']:.4f} (mínimo {c['required_ratio']:.2f}) -> "
+              f"{'CUMPLE' if c['ok'] else 'NO CUMPLE, factor de escala ' + format(c['scale_factor'], '.4f')}")
+    for w in res["warnings"]:
+        print(f"AVISO: {w['message']}")
+    print(f"corrida: {res['run_id']}")
+
 
 def _print_report(cmd: str, pier: str | None, res: dict) -> None:
     if cmd == "design":
@@ -182,6 +215,22 @@ def _print_report(cmd: str, pier: str | None, res: dict) -> None:
     for name, why in res["skipped"].items():
         print(f"{name}: omitido ({why})")
     print(f"Acero total {res['steel_total_kg']:.0f} kg · metrado: {res['takeoff']} · SIN APROBAR")
+
+
+def _print_draw(res: dict) -> None:
+    n = res["drawn"]
+    noun = "detalle" if n == 1 else "detalles"
+    if res["mode"] == "autocad":
+        print(f"Dibujado en AutoCAD: {n} {noun} ({res['drawing']})")
+    else:
+        print(f"AutoCAD no está abierto: se generó DXF en {res['dxf']} ({n} {noun})")
+    for d in res["details"]:
+        print(f"  {d['title']} · aprobación {d['approval_id']}")
+    for s in res["skipped"]:
+        print(f"  omitido {s['stories']}: {s['reason']}")
+    if res.get("warning"):
+        print(f"  aviso: {res['warning']}")
+    print(f"Aprobado por {res['engineer']} (CIP {res['cip']})")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -222,6 +271,25 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--exit-on-stdin-close", action="store_true",
                    help="terminar si el proceso padre cierra la entrada estándar (lo usa la app de escritorio)")
 
+
+    sm = sub.add_parser("seismic", help="cortante basal estático vs dinámico y mínimo E.030 29.4 (ETABS abierto)")
+    sm.add_argument("--static", required=True, type=_list, help="casos sísmicos estáticos, p. ej. SISMOX,SISMOY")
+    sm.add_argument("--dynamic", required=True, type=_list,
+                    help="casos dinámicos emparejados en orden con los estáticos, p. ej. SX,SY")
+    sm.add_argument("--regular", required=True, choices=["yes", "no"],
+                    help="estructura regular (80 %% del cortante estático) o irregular (90 %%)")
+    _json_arg(sm)
+    dr = sub.add_parser("draw", help="dibujar en AutoCAD los detalles aprobados por el ingeniero (DXF si AutoCAD está cerrado)")
+    dr.add_argument("--section", action="append", default=[], type=Path, help="sección (.json o .CDB) a dibujar; se puede repetir")
+    dr.add_argument("--approval", required=True, type=Path, help="archivo de aprobación firmado (nombre + CIP + huella de cada sección)")
+    dr.add_argument("--all-from", type=Path, help="resultado_design.json o resultado_building.json: dibuja todos sus grupos")
+    dr.add_argument("--scale", type=float, default=0.01, help="unidades de dibujo por cm del detalle (0.01 = metros)")
+    dr.add_argument("--origin", type=_point, help="punto de inserción X,Y (por defecto, a la derecha de lo ya dibujado)")
+    dr.add_argument("--dimstyle", default="ESCALA 1-25", help="estilo de cota del dibujo")
+    dr.add_argument("--tie", default='3/8"', help='diámetro de estribos de los núcleos, p. ej. 3/8"')
+    dr.add_argument("--dxf-out", type=Path, help="DXF de respaldo si AutoCAD no está abierto")
+    _json_arg(dr)
+
     args = ap.parse_args(argv)
     if args.cmd == "watch":
         return _watch(args)
@@ -257,6 +325,35 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Piers: {', '.join(info['piers'])}")
         print(f"Pisos: {', '.join(info['stories'])}")
         print(f"Combinaciones: {', '.join(info['combos'])}")
+        return 0
+
+    if args.cmd == "seismic":
+        def seismic_work() -> tuple[dict, int]:
+            res = srv.etabs_check_seismic(args.static, args.dynamic, args.regular == "yes")
+            return res, 0 if res["ok"] else 1
+
+        if args.json:
+            return _run_json(seismic_work)
+        res, code = seismic_work()
+        _print_seismic(res)
+        return code
+
+    if args.cmd == "draw":
+        from . import autocad_draw
+
+        def work() -> tuple[dict, int]:
+            return autocad_draw.draw(
+                args.section, args.approval, all_from=args.all_from, scale=args.scale, origin=args.origin,
+                dimstyle=args.dimstyle, tie_bar=args.tie, dxf_out=args.dxf_out), 0
+
+        if args.json:
+            return _run_json(work)
+        try:
+            res = work()[0]
+        except (RuntimeError, ValueError, OSError, KeyError) as e:
+            print(f"placaia: {e}", file=sys.stderr)
+            return 2
+        _print_draw(res)
         return 0
 
     if args.cmd == "displacement":
