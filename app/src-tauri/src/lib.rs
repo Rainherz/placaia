@@ -1,7 +1,10 @@
 pub mod audit;
+pub mod autocad;
 mod commands;
 pub mod etabs;
 pub mod service;
+#[cfg(test)]
+mod testing;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -17,6 +20,8 @@ pub fn run() {
             commands::export_dxf,
             commands::analyze_alternative,
             commands::approve,
+            commands::approve_groups,
+            commands::autocad_draw,
             commands::list_approvals,
             commands::etabs_cli_info,
             commands::etabs_cli_set,

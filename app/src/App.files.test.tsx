@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Project } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, Project } from "./types";
 
 const project: Project = {
   name: "P1",
@@ -28,25 +28,43 @@ const openProject = vi.fn(async (_cdb: string, etabs: string | null, _pier?: str
   }
   return project;
 });
+const flat = { nominal: [[0, -10], [10, 0], [0, 100], [-10, 0]], design: [[0, -9], [9, 0], [0, 80], [-9, 0]], p0: 100, pt: -10, phi_pn_max: 80 };
+const verdict: Analysis = {
+  sign: "inverted",
+  summary: { passes: true, combinations: 1, failures: 0, max_demand_capacity: 0.4, steel_area: 1.99, rho: 0.001 },
+  strong: flat as Analysis["strong"], weak: flat as Analysis["weak"],
+  checks: [{ story: "N1", combo: "Comb1", location: "Bottom", pu: 50, m3: 20, m2: 0, dc_strong: 0.4, dc_weak: 0.1, passes: true }],
+};
+const recorded = (r: ApprovalRequest): ApprovalRecord => ({
+  id: 9, created_at: "2026-11-28T15:04:05Z", engine_version: "0.1.0", pier: "P1", sign: "inverted", passes: true,
+  max_demand_capacity: 0.4, failures: 0, combinations: 1, steel_area: 1.99, engineer: r.engineer, cip: r.cip, notes: "",
+  cdb: project.sources.cdb, etabs: project.sources.etabs, hm: null, delta_u: null,
+});
+const approve = vi.fn(async (_sign: string, r: ApprovalRequest) => recorded(r));
+const autocadDraw = vi.fn(async (items: AutocadItem[]) => ({
+  mode: "autocad" as const, drawn: items.length, autocad_open: true, drawing: "e.dwg", dxf: null, warning: null, details: [],
+  message: "Dibujado en AutoCAD: 1 detalle.",
+}));
 vi.mock("./api", () => ({
   desktop: true,
   isDemo: () => false,
   openDemo: vi.fn(),
   openProject: (cdb: string, etabs: string | null, pier?: string) => openProject(cdb, etabs, pier),
   pickFile: (title: string, extensions: string[]) => pickFile(title, extensions),
-  analyze: vi.fn(),
+  analyze: vi.fn(async () => verdict),
   exampleInputs: vi.fn(async () => null),
   shear: vi.fn(),
   boundary: vi.fn(),
   exportDxf: vi.fn(),
   alternative: vi.fn(),
-  approve: vi.fn(),
+  approve: (sign: string, r: ApprovalRequest) => approve(sign, r),
+  autocadDraw: (items: AutocadItem[]) => autocadDraw(items),
   listApprovals: vi.fn(async () => []),
 }));
 
 const { default: App } = await import("./App");
 
-beforeEach(() => { pickFile.mockReset(); openProject.mockClear(); stored = false; });
+beforeEach(() => { pickFile.mockReset(); openProject.mockClear(); approve.mockClear(); autocadDraw.mockClear(); stored = false; });
 afterEach(cleanup);
 
 describe("opening files in the desktop app", () => {
@@ -108,5 +126,27 @@ describe("opening files in the desktop app", () => {
     fireEvent.click(screen.getByRole("button", { name: "Elegir .xlsx o .csv" }));
     await screen.findByText(/\.xlsx.*\.csv/);
     expect(openProject).not.toHaveBeenCalled(); // the wrong file never reaches the backend
+  });
+});
+
+describe("drawing the approved design in AutoCAD", () => {
+  it("sends the signed approval and the opened section file to AutoCAD right after the engineer signs", async () => {
+    stored = true;
+    pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1.json`);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continuar" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Ver resultados" }));
+    await screen.findByText("CUMPLE");
+    fireEvent.click(screen.getByRole("button", { name: /Aprobación/ }));
+    fireEvent.change(await screen.findByLabelText(/Ingeniero responsable/), { target: { value: "Ing. Ana Quispe" } });
+    fireEvent.change(screen.getByLabelText(/^CIP/), { target: { value: "123456" } });
+    fireEvent.click(screen.getByLabelText(/Revisé la convención de signo/));
+    expect(autocadDraw).not.toHaveBeenCalled(); // nothing is drawn before the signature
+    fireEvent.click(screen.getByRole("button", { name: "Aprobar y dibujar en AutoCAD" }));
+    expect(await screen.findByText("Dibujado en AutoCAD: 1 detalle.")).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(autocadDraw).toHaveBeenCalledWith([{ approval_id: 9, section: String.raw`C:\obra\P1.json` }]);
   });
 });

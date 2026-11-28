@@ -23,6 +23,8 @@ UNITS = {
 }
 HEADER = ["Story", "Pier", "Output Case", "Location", "P", "V2", "V3", "T", "M2", "M3"]
 TABLE = "Pier Forces"
+USER_LOADS_TABLE = "Load Pattern Definitions - Auto Seismic - User Loads"
+REACTIONS_TABLE = "Base Reactions"
 
 
 class EtabsNotOpen(RuntimeError):
@@ -156,6 +158,78 @@ def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
         "two_stories_m": levels[order[1]][1] if len(order) > 1 else levels[order[0]][1],
         "note": "desplazamiento elástico del análisis; el factor de la E.030 para δu lo fija el ingeniero",
     }
+
+
+def read_auto_seismic_loads(model, patterns: list[str]) -> dict[str, dict]:
+    """Lateral load applied by each auto-seismic pattern defined as User Loads: {pattern: {"fx", "fy"}}
+    in kN (sum over the story rows). Patterns that are not User Loads (or a model without that
+    table) are left out: their load can only be seen through the base reactions. Read-only."""
+    r = model.DatabaseTables.GetTableForDisplayArray(USER_LOADS_TABLE, [], "All")
+    if r[-1] != 0 or not r[3]:
+        return {}
+    fields, n, data = list(r[2]), r[3], r[4]
+    col = {f.upper(): i for i, f in enumerate(fields)}  # ETABS writes Fx in one table, FX in another
+    for f in ("NAME", "FX", "FY"):
+        if f not in col:
+            raise ValueError(f"la tabla {USER_LOADS_TABLE} no trae la columna {f}: {fields}")
+    kn = _kn_per_force_unit(model)
+    width, wanted = len(fields), set(patterns)
+    out: dict[str, dict] = {}
+    for i in range(n):
+        row = data[i * width:(i + 1) * width]
+        name = row[col["NAME"]]
+        if name in wanted:
+            acc = out.setdefault(name, {"fx": 0.0, "fy": 0.0})
+            acc["fx"] += _num0(row[col["FX"]]) * kn
+            acc["fy"] += _num0(row[col["FY"]]) * kn
+    return out
+
+
+def read_base_reactions(model, cases: list[str], dynamic: list[str] = ()) -> dict[str, dict]:
+    """Base reactions {case: {"fx", "fy"}} in kN with ETABS signs, for load cases. For the cases
+    listed in `dynamic` (response spectrum) the StepType Max row is used. Read-only."""
+    if not model.GetModelIsLocked():
+        raise RuntimeError("el modelo no tiene resultados: ejecuta el análisis en ETABS")
+    kn = _kn_per_force_unit(model)
+    known = set(_names(model.LoadCases.GetNameList()))
+    missing = [c for c in cases if c not in known]
+    if missing:
+        raise ValueError(f"casos de carga inexistentes en el modelo: {missing}")
+    tables = model.DatabaseTables
+    _check(tables.SetLoadCombinationsSelectedForDisplay([]), "deseleccionar combinaciones")
+    _check(tables.SetLoadCasesSelectedForDisplay(list(cases)), "seleccionar casos de carga")
+    r = tables.GetTableForDisplayArray(REACTIONS_TABLE, [], "All")
+    _check(r[-1], f"leer la tabla {REACTIONS_TABLE}")
+    fields, n, data = list(r[2]), r[3], r[4]
+    col = {f.upper(): i for i, f in enumerate(fields)}  # ETABS writes Fx in one table, FX in another
+    for f in ("OUTPUTCASE", "FX", "FY"):
+        if f not in col:
+            raise ValueError(f"la tabla {REACTIONS_TABLE} no trae la columna {f}: {fields}")
+    width = len(fields)
+    rows = [data[i * width:(i + 1) * width] for i in range(n)]
+    out: dict[str, dict] = {}
+    for case in cases:
+        mine = [row for row in rows if row[col["OUTPUTCASE"]] == case]
+        if case in dynamic and "STEPTYPE" in col:
+            mine = [row for row in mine if row[col["STEPTYPE"]] == "Max"] or mine
+        if not mine:
+            raise ValueError(f"ETABS no devolvió reacciones en la base para {case}")
+        values = {k: [_num0(row[col[k.upper()]]) * kn for row in mine] for k in ("fx", "fy")}
+        # A static case has one row; several Max rows (modal combinations) keep the largest magnitude.
+        out[case] = {k: max(v, key=abs) if case in dynamic else v[0] for k, v in values.items()}
+    return out
+
+
+def _kn_per_force_unit(model) -> float:
+    units = model.GetPresentUnits()
+    if units not in UNITS:
+        raise ValueError(f"unidades de ETABS desconocidas: {units}")
+    return UNITS[units][0] / 1000.0
+
+
+def _num0(text) -> float:
+    """Like `_num`, with an empty cell read as zero."""
+    return 0.0 if str(text).strip() == "" else _num(text)
 
 
 def _ret(r) -> int:

@@ -6,6 +6,7 @@ use placa_core::check::SignConvention;
 use tauri::State;
 
 use crate::audit::ApprovalRecord;
+use crate::autocad;
 use crate::etabs;
 use crate::service::{self, Analysis, ApprovalRequest, BiaxialReport, BoundaryParams, Project, SignRequest, WallShear, WallShearParams};
 use placa_core::boundary::EndCheck;
@@ -80,6 +81,19 @@ pub fn approve(
     with_project(&state, |p| service::approve(&conn, p, sign, &request))
 }
 
+/// One signature over several story groups of a pier ("Aprobar y dibujar todas"): each group is
+/// re-verified by the engine and recorded as its own approval, all or none.
+#[tauri::command]
+pub fn approve_groups(
+    db: State<'_, Db>,
+    sign: SignConvention,
+    request: ApprovalRequest,
+    sections: Vec<String>,
+) -> Result<Vec<ApprovalRecord>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    service::approve_groups(&conn, &sections, sign, &request)
+}
+
 #[tauri::command]
 pub fn list_approvals(db: State<'_, Db>) -> Result<Vec<ApprovalRecord>, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
@@ -143,4 +157,29 @@ pub fn etabs_last_used_get(app: tauri::AppHandle, model: String) -> Result<Optio
 #[tauri::command]
 pub fn etabs_last_used_set(app: tauri::AppHandle, model: String, used: etabs::LastUsed) -> Result<(), String> {
     etabs::write_last_used(&data_dir(&app)?, &model, &used)
+}
+
+/// Send approved groups to the open AutoCAD (a DXF when it is closed). The signature of every group is
+/// checked here and again by the command line before anything is drawn.
+#[tauri::command]
+pub async fn autocad_draw(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    items: Vec<autocad::DrawItem>,
+) -> Result<autocad::DrawOutcome, String> {
+    let signed = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        items
+            .into_iter()
+            .map(|i| {
+                let record = crate::audit::get(&conn, i.approval_id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("No existe la aprobación {}: no se dibuja.", i.approval_id))?;
+                Ok((record, i.section))
+            })
+            .collect::<Result<Vec<_>, String>>()?
+    };
+    let dir = data_dir(&app)?;
+    let cli = etabs::current_cli(&dir);
+    off_ui(move || autocad::draw(&cli.program, &dir, &signed)).await
 }

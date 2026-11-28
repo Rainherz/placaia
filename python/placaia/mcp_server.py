@@ -15,7 +15,7 @@ from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 
-from . import acad_live, approvals, core, csicol, dxf, etabs, etabs_live, etabs_model, etabs_section, ifc, memoria, opt, runs
+from . import acad_live, approvals, core, csicol, dxf, etabs, etabs_live, etabs_model, etabs_section, ifc, memoria, opt, runs, seismic
 from .model import REBAR, Wall
 
 Sign = Literal["as_exported", "inverted"]
@@ -26,7 +26,8 @@ mcp = MCPServer(
         "Structural design assistant for reinforced-concrete shear walls (Peruvian E.060 / E.030). "
         "Every number comes from the placa-core engine through these tools; never compute capacities, "
         "ratios, spacings or steel weights yourself, and cite the run_id each result carries. "
-        "Workflow: etabs_status (model, analysed?) -> ask the engineer for the design combinations, the "
+        "Workflow: etabs_status (model, analysed?) -> check the seismic cases with etabs_check_seismic "
+        "(static vs dynamic base shear, E.030 minimum; ask whether the building is regular) -> ask the engineer for the design combinations, the "
         "seismic cases, R and the design-displacement factor -> design_pier for one wall or "
         "design_building for all -> review groups, shear, cores and steel take-off with the engineer -> "
         "the engineer approves in the PlacaIA app (name + CIP) -> autocad_draw_detail with that approval. "
@@ -553,6 +554,24 @@ def etabs_status() -> dict:
     decisions: R and the design-displacement factor are not derivable from the model, so ask."""
     etabs_section.clear_cache()
     return etabs_live.status(etabs_live.connect())
+
+
+@mcp.tool()
+@runs.traced("etabs_check_seismic", norm="E030_2018", articles=lambda r: r["articles"])
+def etabs_check_seismic(static_cases: list[str], dynamic_cases: list[str], regular: bool) -> dict:
+    """Seismic data check of the open ETABS model, read-only. static_cases (auto-seismic load
+    patterns, e.g. SISMOX, SISMOY) are paired in order with dynamic_cases (response spectrum, e.g.
+    SX, SY); the direction X/Y is the dominant component of each static case. Per direction: the
+    lateral load applied by the static pattern (when it is a User Loads pattern), the base
+    reactions FX/FY of both cases, warnings (static case not unidirectional; applied load not
+    balanced by the reaction) and the E.030-2018 art. 29.4 minimum dynamic shear (80 % regular,
+    90 % irregular) with the scale factor, evaluated by the engine. Forces in kN and tonf.
+    regular is the engineer's classification of the building: ask, never assume."""
+    seismic.validate_cases(static_cases, dynamic_cases)
+    model = etabs_live.connect()
+    applied = etabs_live.read_auto_seismic_loads(model, list(static_cases))
+    reactions = etabs_live.read_base_reactions(model, [*static_cases, *dynamic_cases], dynamic=list(dynamic_cases))
+    return seismic.analyse(static_cases, dynamic_cases, regular, applied, reactions)
 
 
 @mcp.tool()

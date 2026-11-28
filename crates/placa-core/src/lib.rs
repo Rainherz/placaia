@@ -12,6 +12,7 @@ pub mod interaction;
 pub mod predim;
 pub mod rebar;
 pub mod section;
+pub mod seismic;
 pub mod shear;
 pub mod spectrum;
 pub mod takeoff;

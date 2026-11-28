@@ -144,6 +144,7 @@ pub fn write_last_used(data_dir: &Path, model: &str, used: &LastUsed) -> Result<
 fn error_for(kind: &str, message: &str) -> String {
     match kind {
         "etabs_not_open" => "ETABS no está abierto: abre el modelo en ETABS y vuelve a intentarlo.".into(),
+        "approval_refused" => format!("AutoCAD: aprobación no válida. {message}"),
         "not_analysed" => "El modelo abierto no tiene resultados: ejecuta el análisis en ETABS y vuelve a intentarlo.".into(),
         _ => format!("placaia: {message}"),
     }
@@ -172,7 +173,7 @@ fn stderr_tail(stderr: &str) -> String {
 
 /// Run `program args…`. Exit 0 (complete) and 1 (designed, incomplete) return the JSON; exit 2 and
 /// anything unreadable become a Spanish error.
-fn run_cli(program: &str, args: &[String]) -> Result<Value, String> {
+pub(crate) fn run_cli(program: &str, args: &[String]) -> Result<Value, String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .env("PYTHONIOENCODING", "utf-8")
@@ -510,51 +511,7 @@ pub fn design(cli: &str, req: &DesignRequest) -> Result<DesignOutcome, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-
-    /// A throwaway "placaia" that logs its arguments, prints a canned stdout/stderr and exits with a code.
-    struct FakeCli {
-        dir: PathBuf,
-        program: String,
-    }
-
-    impl FakeCli {
-        fn new(name: &str, stdout: &str, stderr: &str, code: i32) -> Self {
-            let dir = std::env::temp_dir().join(format!("placaia_etabs_{}_{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("stdout.txt"), stdout).unwrap();
-            std::fs::write(dir.join("stderr.txt"), stderr).unwrap();
-            let script = dir.join(if cfg!(windows) { "placaia.cmd" } else { "placaia.sh" });
-            let body = if cfg!(windows) {
-                format!("@echo off\r\necho %* >> \"%~dp0args.log\"\r\ntype \"%~dp0stdout.txt\"\r\ntype \"%~dp0stderr.txt\" 1>&2\r\nexit /b {code}\r\n")
-            } else {
-                format!("#!/bin/sh\nd=$(dirname \"$0\")\necho \"$@\" >> \"$d/args.log\"\ncat \"$d/stdout.txt\"\ncat \"$d/stderr.txt\" >&2\nexit {code}\n")
-            };
-            std::fs::write(&script, body).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            Self { dir, program: script.to_string_lossy().into_owned() }
-        }
-
-        fn ok(name: &str, stdout: &str) -> Self {
-            Self::new(name, stdout, "", 0)
-        }
-
-        /// What the CLI was called with (one line per call).
-        fn calls(&self) -> String {
-            std::fs::read_to_string(self.dir.join("args.log")).unwrap_or_default()
-        }
-    }
-
-    impl Drop for FakeCli {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
+    use crate::testing::FakeCli;
 
     fn request(pier: Option<&str>) -> DesignRequest {
         DesignRequest {

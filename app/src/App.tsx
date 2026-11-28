@@ -45,6 +45,8 @@ const etabsEngine: EtabsEngine = {
   lastUsed: (model) => api.etabsLastUsed(model),
   saveLastUsed: (model, used) => api.etabsSaveLastUsed(model, used),
   pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
+  approveGroups: (sign, request, sections) => api.approveGroups(sign, request, sections),
+  autocadDraw: (items) => api.autocadDraw(items),
 };
 
 const HINT_NOTE = "Valores del diseño desde ETABS: hm del modelo y δu = factor × desplazamiento elástico. Puedes editarlos.";
@@ -202,6 +204,9 @@ export default function App() {
     return record;
   };
 
+  // The signed approval and the exact section file it covers go to AutoCAD; the backend checks both again.
+  const drawApproved = (record: ApprovalRecord) => api.autocadDraw([{ approval_id: record.id, section: files.cdb! }]);
+
   useEffect(() => {
     if ((step !== "results" && step !== "approval") || !sign) return;
     let live = true;
@@ -257,6 +262,7 @@ export default function App() {
           approved={approved}
           locked={demo}
           onApprove={approve}
+          onDraw={api.desktop && !demo && files.cdb ? drawApproved : undefined}
         />
       )}
 

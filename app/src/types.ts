@@ -98,6 +98,19 @@ export interface ApprovalRecord {
   hm: number | null; delta_u: number | null;
 }
 
+// ---- "Dibujar en AutoCAD": approved groups sent through `placaia draw` (src-tauri/src/autocad.rs) ----
+
+/** An approval the engineer signed and the section file it covers. */
+export interface AutocadItem { approval_id: number; section: string }
+export interface AutocadOutcome {
+  /** `autocad`: drawn in the open drawing. `dxf`: AutoCAD was closed and a DXF was written instead. */
+  mode: "autocad" | "dxf";
+  drawn: number; autocad_open: boolean; drawing: string | null; dxf: string | null; warning: string | null;
+  details: { name: string; title: string; approval_id: number | null }[];
+  /** What the engineer reads, written by the backend. */
+  message: string;
+}
+
 // ---- "Desde ETABS": the PlacaIA command line run by the backend (app/src-tauri/src/etabs.rs) ----
 
 export type CliSource = "env" | "setting" | "path";

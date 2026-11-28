@@ -51,6 +51,8 @@ const engine = (over: Partial<EtabsEngine> = {}): EtabsEngine => ({
   pickFolder: vi.fn(async () => "C:\\otra"),
   lastUsed: vi.fn(async () => null),
   saveLastUsed: vi.fn(async () => {}),
+  approveGroups: vi.fn(),
+  autocadDraw: vi.fn(),
   ...over,
 });
 
