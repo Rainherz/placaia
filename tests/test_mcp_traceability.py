@@ -34,3 +34,12 @@ def test_memoria_without_approval_is_marked_unapproved(tmp_path):
     wb = openpyxl.load_workbook(out["path"])
     assert "SIN APROBAR" in str(wb["Resumen"]["A3"].value)
     assert {"Resumen", "Artículos"} <= set(wb.sheetnames)
+
+
+def test_biaxial_check_is_traced_and_not_softer_than_the_axis_checks():
+    bi = srv.check_wall_biaxial(CDB, XLSX, pier="P1a", sign="inverted")
+    uni = srv.check_wall(CDB, XLSX, pier="P1a", sign="inverted")
+    assert bi["combinations"] == uni["combinations"] and bi["run_id"]
+    assert bi["max_demand_capacity"] >= 0.98 * uni["max_demand_capacity"]
+    stored = runs.get(bi["run_id"])
+    assert "E060_2009.10.2" in {a["code"] for a in stored["articles"]}

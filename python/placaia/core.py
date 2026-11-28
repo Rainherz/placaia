@@ -59,3 +59,9 @@ def articles(module: str = "all") -> list[dict]:
 def takeoff(**inputs) -> dict:
     """Steel take-off (kg) of a story group, computed by placa-core (see crates/placa-core/src/takeoff.rs)."""
     return json.loads(_core.takeoff(json.dumps(inputs)))
+
+
+def check_biaxial(wall: Wall, forces: list[dict], sign: Sign = "as_exported", angles: int = 72) -> dict:
+    """Biaxial P-M2-M3 check by placa-core: demand/capacity along the demand direction at Pu."""
+    out = _core.check_biaxial(json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), sign, angles)
+    return json.loads(out)

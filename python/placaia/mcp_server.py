@@ -135,6 +135,31 @@ def _stories(cdb_path: str, requested: list[str] | None) -> list[str] | None:
 
 
 @mcp.tool()
+@runs.traced("check_wall_biaxial", norm=NORM, articles=_articles("biaxial"), files=("cdb_path", "etabs_path"))
+def check_wall_biaxial(
+    cdb_path: str, etabs_path: str, pier: str | None = None, sign: Sign = "as_exported",
+    stories: list[str] | None = None, angles: int = 72,
+) -> dict:
+    """Biaxial flexo-compression check (M2 and M3 acting together): for every combination, the
+    ratio of the demand moment to the design contour φMn at its Pu, measured along the demand
+    direction. Complements check_wall, which checks each axis on its own."""
+    wall = _wall(cdb_path)
+    stories = _stories(cdb_path, stories)
+    forces = [f for f in _forces(etabs_path, pier) if stories is None or f["story"] in stories]
+    if not forces:
+        raise ValueError(f"no hay combinaciones para los pisos {stories}")
+    r = core.check_biaxial(wall, forces, sign=sign, angles=angles)
+    worst = sorted(r["checks"], key=lambda c: -c["demand_capacity"])[:5]
+    return {
+        "passes": r["passes"], "max_demand_capacity": r["max_demand_capacity"], "combinations": len(forces),
+        "governing": [{"story": c["force"]["story"], "combo": c["force"]["combo"], "location": c["force"]["location"],
+                       "pu_t": round(c["pu"], 1), "mu2": round(c["mu2"], 1), "mu3": round(c["mu3"], 1),
+                       "dc": round(c["demand_capacity"], 3)} for c in worst],
+        "failures": sum(1 for c in r["checks"] if not c["inside"]), "sign": sign, "angles": r["angles"],
+    }
+
+
+@mcp.tool()
 @runs.traced("design_shear", norm=NORM, articles=_articles("shear"), files=("cdb_path", "etabs_path"))
 def design_shear(
     cdb_path: str,
@@ -689,6 +714,7 @@ def design_pier(
             result["groups"].append({"stories": grp, "found": False, "boundary_needed_cm": need})
             continue
         checks = {s: check_wall(sec, forces, pier=pier, sign=s) for s in sign_list}
+        biaxial = {s: check_wall_biaxial(sec, forces, pier=pier, sign=s) for s in sign_list}
         if base_story in grp:
             base_section = sec
         shear = []
@@ -715,6 +741,8 @@ def design_pier(
             "stories": grp, "found": True, "title": detail["title"], "layout": opt_res["layout"], "section": sec,
             "max_demand_capacity": {s: c["max_demand_capacity"] for s, c in checks.items()},
             "flexure_ok": all(c["passes"] for c in checks.values()), "boundary_needed_cm": need,
+            "biaxial_demand_capacity": {s: b["max_demand_capacity"] for s, b in biaxial.items()},
+            "biaxial_ok": all(b["passes"] for b in biaxial.values()),
             "shear": shear, "shear_ok": all(x["ok"] and x["spacing"] >= 10 for x in shear),
             "cores_failing_hx": detail.get("cores_failing_hx", []),
             "cores_needing_closer_bars": detail.get("cores_needing_closer_bars", []),
@@ -724,7 +752,7 @@ def design_pier(
     ok = [g for g in result["groups"] if g.get("found")]
     result["found"] = bool(ok) and len(ok) == len(result["groups"])
     result["complete"] = result["found"] and all(
-        g["flexure_ok"] and g["shear_ok"] and not g["cores_failing_hx"] for g in ok)
+        g["flexure_ok"] and g["biaxial_ok"] and g["shear_ok"] and not g["cores_failing_hx"] for g in ok)
     result["steel_total_kg"] = sum(g["steel"]["total_kg"] for g in ok)
     return result
 

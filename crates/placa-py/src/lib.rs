@@ -126,6 +126,16 @@ fn takeoff(input: &str) -> PyResult<String> {
     dump(&placa_core::takeoff::takeoff(&i).map_err(PyValueError::new_err)?)
 }
 
+/// Biaxial check of every pier-force row (ratio along the demand direction at Pu).
+#[pyfunction]
+fn check_biaxial(section: &str, material: &str, forces: &str, sign: &str, angles: usize) -> PyResult<String> {
+    let sec: Section = parse("section", section)?;
+    let mat: Material = parse("material", material)?;
+    let forces: Vec<PierForce> = parse("pier forces", forces)?;
+    let sign: SignConvention = parse("sign convention", &format!("\"{sign}\""))?;
+    dump(&placa_core::biaxial::check_biaxial(&sec, &mat, &forces, sign, angles))
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(interaction, m)?)?;
@@ -136,6 +146,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(design_confinement, m)?)?;
     m.add_function(wrap_pyfunction!(spectrum, m)?)?;
     m.add_function(wrap_pyfunction!(takeoff, m)?)?;
+    m.add_function(wrap_pyfunction!(check_biaxial, m)?)?;
     m.add_function(wrap_pyfunction!(articles, m)?)?;
     opt::register(m)?;
     Ok(())

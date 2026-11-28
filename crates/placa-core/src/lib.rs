@@ -3,6 +3,7 @@
 //! Units in: cm, kg/cm². Units out: tonf and tonf·m.
 
 pub mod articles;
+pub mod biaxial;
 pub mod boundary;
 pub mod check;
 pub mod confinement;

@@ -1,0 +1,503 @@
+//! Biaxial flexo-compression: strain compatibility with the neutral axis at any angle (εcu =
+//! 0.003, Whitney block clipped exactly against each rectangle, no fibres) and E.060 φ.
+//!
+//! Conventions match `interaction` and `check`: the compression direction is the unit vector
+//! u = (cos θ, sin θ) in the section plane; the weak-axis moment (ETABS M2) is Σ F·(x − cx) and the
+//! strong-axis moment (ETABS M3) is Σ F·(y − cy), so θ = 90° reproduces the strong-axis diagram and
+//! θ = 0° the weak-axis one. The demand/capacity ratio is measured along the ray of the demand
+//! (M2, M3) in the moment plane at the demand's Pu.
+
+use serde::Serialize;
+
+use crate::check::{PierForce, SignConvention};
+use crate::section::{Material, Section, beta1};
+use crate::spectrum::Article;
+
+const ECU: f64 = 0.003;
+const ES: f64 = 2.0e6;
+
+pub const ARTICLES: [Article; 2] = [
+    Article {
+        code: "E060_2009.10.2",
+        description: "Compatibilidad de deformaciones, εcu = 0.003 y bloque de Whitney con eje neutro en cualquier dirección",
+        verified: false,
+        reference: "E.060-2009, art. 10.2 (por contrastar con el texto oficial)",
+    },
+    Article {
+        code: "E060_2009.9.3.2",
+        description: "Factor φ de flexocompresión aplicado a la resistencia biaxial",
+        verified: false,
+        reference: "E.060-2009, art. 9.3.2 (por contrastar con el texto oficial)",
+    },
+];
+
+/// Design resultant for one neutral-axis direction (tonf, tonf·m).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct BiaxialPoint {
+    pub theta: f64,
+    pub c: f64,
+    pub p: f64,
+    /// Weak-axis (ETABS M2) and strong-axis (ETABS M3) moments.
+    pub m2: f64,
+    pub m3: f64,
+    pub phi: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BiaxialCheck {
+    pub force: PierForce,
+    pub pu: f64,
+    /// Signed demand in the section convention (sign convention applied).
+    pub mu2: f64,
+    pub mu3: f64,
+    /// Design capacity |φMn| along the demand direction at Pu (0 when Pu is out of range).
+    pub capacity: f64,
+    pub demand_capacity: f64,
+    pub inside: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BiaxialVerification {
+    pub checks: Vec<BiaxialCheck>,
+    pub max_demand_capacity: f64,
+    pub passes: bool,
+    pub angles: usize,
+    pub articles: Vec<Article>,
+}
+
+struct Geometry {
+    rects: Vec<[(f64, f64); 4]>,
+    cx: f64,
+    cy: f64,
+    area: f64,
+    steel: f64,
+}
+
+fn geometry(sec: &Section) -> Geometry {
+    let p = sec.props();
+    let rects = sec
+        .rects
+        .iter()
+        .map(|r| {
+            [
+                (r.x, r.y),
+                (r.x + r.w, r.y),
+                (r.x + r.w, r.y + r.h),
+                (r.x, r.y + r.h),
+            ]
+        })
+        .collect();
+    Geometry {
+        rects,
+        cx: p.cx,
+        cy: p.cy,
+        area: p.area,
+        steel: p.steel_area,
+    }
+}
+
+/// Area and first moments (∫x dA, ∫y dA) of a polygon clipped to the half-plane u·p >= limit.
+fn clipped(poly: &[(f64, f64)], u: (f64, f64), limit: f64) -> (f64, f64, f64) {
+    let inside = |p: (f64, f64)| p.0 * u.0 + p.1 * u.1 >= limit;
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(8);
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        let (ia, ib) = (inside(a), inside(b));
+        if ia {
+            out.push(a);
+        }
+        if ia != ib {
+            let (da, db) = (a.0 * u.0 + a.1 * u.1 - limit, b.0 * u.0 + b.1 * u.1 - limit);
+            let t = da / (da - db);
+            out.push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)));
+        }
+    }
+    if out.len() < 3 {
+        return (0.0, 0.0, 0.0);
+    }
+    let (mut a2, mut sx, mut sy) = (0.0, 0.0, 0.0);
+    for i in 0..out.len() {
+        let (p, q) = (out[i], out[(i + 1) % out.len()]);
+        let cr = p.0 * q.1 - q.0 * p.1;
+        a2 += cr;
+        sx += (p.0 + q.0) * cr;
+        sy += (p.1 + q.1) * cr;
+    }
+    let area = a2 / 2.0;
+    if area.abs() < 1e-12 {
+        return (0.0, 0.0, 0.0);
+    }
+    (area, sx / 6.0, sy / 6.0)
+}
+
+struct Nominal {
+    p: f64,
+    m2: f64,
+    m3: f64,
+    eps_t: f64,
+}
+
+/// Nominal resultant for compression direction `u` and neutral-axis depth `c` (cm).
+fn nominal(sec: &Section, g: &Geometry, mat: &Material, u: (f64, f64), c: f64) -> Nominal {
+    let top = g
+        .rects
+        .iter()
+        .flatten()
+        .map(|p| p.0 * u.0 + p.1 * u.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let a = beta1(mat.fc) * c;
+    let (mut n, mut m2, mut m3) = (0.0, 0.0, 0.0);
+    for r in &g.rects {
+        let (area, qx, qy) = clipped(r, u, top - a);
+        if area <= 0.0 {
+            continue;
+        }
+        let k = 0.85 * mat.fc;
+        n += k * area;
+        m2 += k * (qx - g.cx * area);
+        m3 += k * (qy - g.cy * area);
+    }
+    let (mut eps_t, mut dt) = (f64::INFINITY, f64::NEG_INFINITY);
+    for b in &sec.bars {
+        let d = top - (b.x * u.0 + b.y * u.1);
+        let eps = ECU * (c - d) / c;
+        let mut fs = (ES * eps).clamp(-mat.fy, mat.fy);
+        if d <= a && fs > 0.0 {
+            fs -= 0.85 * mat.fc; // concrete displaced by the bar
+        }
+        let f = fs * b.area;
+        n += f;
+        m2 += f * (b.x - g.cx);
+        m3 += f * (b.y - g.cy);
+        if d > dt {
+            dt = d;
+            eps_t = eps;
+        }
+    }
+    Nominal {
+        p: n / 1000.0,
+        m2: m2 / 1e5,
+        m3: m3 / 1e5,
+        eps_t,
+    }
+}
+
+fn depth_extent(g: &Geometry, u: (f64, f64)) -> f64 {
+    let z = g.rects.iter().flatten().map(|p| p.0 * u.0 + p.1 * u.1);
+    let (lo, hi) = z.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+        (lo.min(v), hi.max(v))
+    });
+    hi - lo
+}
+
+/// Axial load at balanced failure for direction `u`, defined as in `interaction`: the last depth
+/// of the same c-grid whose extreme steel strain still reaches yield in tension.
+fn balanced_p(sec: &Section, g: &Geometry, mat: &Material, u: (f64, f64)) -> f64 {
+    let h = depth_extent(g, u);
+    let ey = mat.fy / ES;
+    (0..=160)
+        .map(|i| h * 10f64.powf(-2.2 + 3.0 * i as f64 / 160.0))
+        .map(|c| nominal(sec, g, mat, u, c))
+        .rfind(|q| q.eps_t <= -ey)
+        .map_or(0.0, |q| q.p)
+}
+
+/// φ of E.060 9.3.2, identical to the uniaxial diagram.
+fn phi(pn: f64, g: &Geometry, mat: &Material, pb: f64) -> f64 {
+    let lim = (0.1 * mat.fc * g.area / 1000.0).min(0.7 * pb);
+    if pn <= 0.0 {
+        return 0.9;
+    }
+    let phi_pn = 0.7 * pn;
+    if phi_pn >= lim {
+        0.7
+    } else {
+        0.9 - 0.2 * (phi_pn / lim)
+    }
+}
+
+/// Design point at Pu for compression direction θ (degrees), or None when Pu is beyond the design
+/// range (above φPn,max or below φ times pure tension).
+fn design_at(
+    sec: &Section,
+    g: &Geometry,
+    mat: &Material,
+    theta: f64,
+    pu: f64,
+) -> Option<BiaxialPoint> {
+    let u = (theta.to_radians().cos(), theta.to_radians().sin());
+    let p0 = (0.85 * mat.fc * (g.area - g.steel) + mat.fy * g.steel) / 1000.0;
+    let pt = -(mat.fy * g.steel) / 1000.0;
+    if pu > 0.7 * 0.8 * p0 || pu < 0.9 * pt {
+        return None;
+    }
+    let pb = balanced_p(sec, g, mat, u);
+    let h = depth_extent(g, u);
+    let design_p = |c: f64| {
+        let q = nominal(sec, g, mat, u, c);
+        (phi(q.p, g, mat, pb) * q.p, q)
+    };
+    let (mut a, mut b) = (1e-4 * h, 1e3 * h);
+    if pu < design_p(a).0 || pu > design_p(b).0 {
+        return None;
+    }
+    for _ in 0..80 {
+        let m = 0.5 * (a + b);
+        if design_p(m).0 < pu {
+            a = m
+        } else {
+            b = m
+        }
+        if b - a < 1e-9 * h {
+            break;
+        }
+    }
+    let c = 0.5 * (a + b);
+    let (_, q) = design_p(c);
+    let f = phi(q.p, g, mat, pb);
+    Some(BiaxialPoint {
+        theta,
+        c,
+        p: f * q.p,
+        m2: f * q.m2,
+        m3: f * q.m3,
+        phi: f,
+    })
+}
+
+/// Design moment contour (φMn2, φMn3) at Pu, one point per neutral-axis direction.
+pub fn contour_at(sec: &Section, mat: &Material, pu: f64, angles: usize) -> Vec<BiaxialPoint> {
+    let g = geometry(sec);
+    (0..angles)
+        .filter_map(|k| design_at(sec, &g, mat, 360.0 * k as f64 / angles as f64, pu))
+        .collect()
+}
+
+/// Distance from the origin to the contour polygon along the unit direction `dir` in (M2, M3).
+fn radius_along(contour: &[BiaxialPoint], dir: (f64, f64)) -> f64 {
+    let mut best: f64 = 0.0;
+    let n = contour.len();
+    for i in 0..n {
+        let (a, b) = (contour[i], contour[(i + 1) % n]);
+        let (ex, ey) = (b.m2 - a.m2, b.m3 - a.m3);
+        // t·dir = a + s·e  ->  [dir, -e] [t, s]^T = a
+        let det = dir.0 * (-ey) - dir.1 * (-ex);
+        if det.abs() < 1e-15 {
+            continue;
+        }
+        let t = (a.m2 * (-ey) - a.m3 * (-ex)) / det;
+        let s = (dir.0 * a.m3 - dir.1 * a.m2) / det;
+        if t > 0.0 && (-1e-12..=1.0 + 1e-12).contains(&s) {
+            best = best.max(t);
+        }
+    }
+    best
+}
+
+/// Biaxial check of every pier-force row: ratio |Mu| / |φMn| along the demand direction at Pu.
+pub fn check_biaxial(
+    sec: &Section,
+    mat: &Material,
+    forces: &[PierForce],
+    sign: SignConvention,
+    angles: usize,
+) -> BiaxialVerification {
+    let k = match sign {
+        SignConvention::AsExported => 1.0,
+        SignConvention::Inverted => -1.0,
+    };
+    let angles = angles.max(8);
+    let checks: Vec<BiaxialCheck> = forces
+        .iter()
+        .map(|f| {
+            let pu = -f.p;
+            let (mu2, mu3) = (k * f.m2, k * f.m3);
+            let contour = contour_at(sec, mat, pu, angles);
+            let norm = (mu2 * mu2 + mu3 * mu3).sqrt();
+            let (capacity, ratio) = if contour.len() < 3 {
+                (0.0, f64::INFINITY)
+            } else if norm == 0.0 {
+                (0.0, 0.0)
+            } else {
+                let cap = radius_along(&contour, (mu2 / norm, mu3 / norm));
+                (cap, if cap > 0.0 { norm / cap } else { f64::INFINITY })
+            };
+            BiaxialCheck {
+                force: f.clone(),
+                pu,
+                mu2,
+                mu3,
+                capacity,
+                demand_capacity: ratio,
+                inside: ratio <= 1.0,
+            }
+        })
+        .collect();
+    let max_demand_capacity = checks.iter().map(|c| c.demand_capacity).fold(0.0, f64::max);
+    BiaxialVerification {
+        passes: checks.iter().all(|c| c.inside),
+        max_demand_capacity,
+        checks,
+        angles,
+        articles: ARTICLES.to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interaction::{Axis, interaction};
+    use crate::section::{Bar, Rect};
+
+    fn rect_wall(b: f64, h: f64, bars_per_face: usize) -> Section {
+        let mut bars = Vec::new();
+        for i in 0..bars_per_face {
+            let y = 6.0 + (h - 12.0) * i as f64 / (bars_per_face - 1) as f64;
+            for x in [6.0, b - 6.0] {
+                bars.push(Bar {
+                    x,
+                    y,
+                    area: 2.84,
+                    designation: "3/4\"".into(),
+                });
+            }
+        }
+        Section {
+            rects: vec![Rect {
+                x: 0.0,
+                y: 0.0,
+                w: b,
+                h,
+            }],
+            bars,
+            web: None,
+        }
+    }
+
+    const MAT: Material = Material {
+        fc: 280.0,
+        fy: 4200.0,
+    };
+
+    fn force(p: f64, m2: f64, m3: f64) -> PierForce {
+        PierForce {
+            story: "N1".into(),
+            pier: "PX".into(),
+            combo: "C".into(),
+            location: "Bottom".into(),
+            p,
+            v2: 0.0,
+            v3: 0.0,
+            t: 0.0,
+            m2,
+            m3,
+        }
+    }
+
+    #[test]
+    fn clipping_a_square_gives_exact_area_and_centroid() {
+        let sq = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let (a, qx, qy) = clipped(&sq, (0.0, 1.0), 6.0); // top 4 cm strip
+        assert!(
+            (a - 40.0).abs() < 1e-12
+                && (qx / a - 5.0).abs() < 1e-12
+                && (qy / a - 8.0).abs() < 1e-12
+        );
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let (a, qx, _) = clipped(&sq, (s, s), 15.0 * s); // corner triangle x + y >= 15
+        assert!((a - 12.5).abs() < 1e-9, "{a}");
+        assert!((qx / a - 25.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn axis_directions_reproduce_the_uniaxial_diagrams() {
+        let sec = rect_wall(30.0, 300.0, 12);
+        let g = geometry(&sec);
+        for pu in [-50.0, 0.0, 150.0, 400.0] {
+            let strong = interaction(&sec, &MAT, Axis::Strong).design_capacity(pu, 1.0);
+            let weak = interaction(&sec, &MAT, Axis::Weak).design_capacity(pu, 1.0);
+            let s = design_at(&sec, &g, &MAT, 90.0, pu).unwrap();
+            let w = design_at(&sec, &g, &MAT, 0.0, pu).unwrap();
+            assert!(
+                (s.m3 - strong).abs() <= 0.01 * strong,
+                "Pu {pu}: biaxial {} vs strong {strong}",
+                s.m3
+            );
+            assert!(
+                (w.m2 - weak).abs() <= 0.01 * weak,
+                "Pu {pu}: biaxial {} vs weak {weak}",
+                w.m2
+            );
+            assert!(s.m2.abs() < 1e-6 * s.m3.abs().max(1.0)); // symmetric: no cross moment
+        }
+    }
+
+    #[test]
+    fn demand_on_an_axis_matches_the_uniaxial_ratio() {
+        let sec = rect_wall(30.0, 300.0, 12);
+        let forces = [force(-200.0, 0.0, 300.0), force(-200.0, 20.0, 0.0)];
+        let bi = check_biaxial(&sec, &MAT, &forces, SignConvention::AsExported, 144);
+        let uni = crate::check::verify(&sec, &MAT, &forces, SignConvention::AsExported);
+        let r_strong = uni.checks[0].strong.demand_capacity;
+        let r_weak = uni.checks[1].weak.demand_capacity;
+        assert!((bi.checks[0].demand_capacity - r_strong).abs() <= 0.01 * r_strong);
+        assert!((bi.checks[1].demand_capacity - r_weak).abs() <= 0.01 * r_weak);
+    }
+
+    #[test]
+    fn symmetric_section_gives_the_same_ratio_for_opposite_demands() {
+        let sec = rect_wall(40.0, 40.0, 4);
+        let a = check_biaxial(
+            &sec,
+            &MAT,
+            &[force(-60.0, 8.0, 5.0)],
+            SignConvention::AsExported,
+            144,
+        );
+        let b = check_biaxial(
+            &sec,
+            &MAT,
+            &[force(-60.0, -8.0, -5.0)],
+            SignConvention::AsExported,
+            144,
+        );
+        let ra = a.checks[0].demand_capacity;
+        assert!((ra - b.checks[0].demand_capacity).abs() < 1e-6 * ra);
+    }
+
+    #[test]
+    fn diagonal_demand_is_harder_than_its_axis_components_alone() {
+        // Square column: the contour lies inside the box of the axis capacities.
+        let sec = rect_wall(40.0, 40.0, 4);
+        let diag = 10.0 / std::f64::consts::SQRT_2;
+        let f = [force(-80.0, diag, diag)];
+        let bi = check_biaxial(&sec, &MAT, &f, SignConvention::AsExported, 144);
+        let uni = crate::check::verify(&sec, &MAT, &f, SignConvention::AsExported);
+        let separate = uni.checks[0]
+            .strong
+            .demand_capacity
+            .max(uni.checks[0].weak.demand_capacity);
+        assert!(bi.checks[0].demand_capacity > separate);
+    }
+
+    #[test]
+    fn out_of_range_axial_load_fails_and_results_are_deterministic() {
+        let sec = rect_wall(30.0, 300.0, 12);
+        let crush = check_biaxial(
+            &sec,
+            &MAT,
+            &[force(-1e5, 0.0, 0.0)],
+            SignConvention::AsExported,
+            36,
+        );
+        assert!(!crush.passes && crush.max_demand_capacity.is_infinite());
+        let f = [force(-300.0, 15.0, 250.0)];
+        let a = check_biaxial(&sec, &MAT, &f, SignConvention::Inverted, 72);
+        let b = check_biaxial(&sec, &MAT, &f, SignConvention::Inverted, 72);
+        assert_eq!(
+            a.max_demand_capacity.to_bits(),
+            b.max_demand_capacity.to_bits()
+        );
+        assert!(a.articles.iter().all(|x| !x.verified));
+    }
+}
