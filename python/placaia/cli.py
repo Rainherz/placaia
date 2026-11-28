@@ -80,7 +80,10 @@ def _error_kind(e: Exception) -> str:
 
 
 def _emit(doc: dict) -> None:
-    sys.stdout.write(json.dumps(doc) + "\n")  # ASCII-only: safe on any console code page
+    from .core import json_safe
+
+    # ASCII-only: safe on any console code page. No Infinity/NaN: the app parses this with serde_json.
+    sys.stdout.write(json.dumps(json_safe(doc), allow_nan=False) + "\n")
     sys.stdout.flush()
 
 

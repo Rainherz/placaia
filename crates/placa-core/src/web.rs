@@ -16,7 +16,8 @@ use crate::section::Material;
 
 /// kg/cm² to MPa.
 pub const MPA_PER_KGCM2: f64 = 0.0980665;
-/// N per tonf.
+/// N per tonf (only the SI cross-check in the tests needs it).
+#[cfg(test)]
 const N_PER_TONF: f64 = 9806.65;
 
 /// Minimum ratios when the shear is above the threshold (both directions).

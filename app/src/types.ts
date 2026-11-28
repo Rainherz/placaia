@@ -130,8 +130,9 @@ export interface EtabsDesignRequest {
 export interface EtabsGroup {
   stories: string[]; title: string | null; found: boolean; reason: string | null;
   layout: { core_bar: string; core_spacing: number; core_length: number; web_bar: string; web_spacing: number } | null;
-  max_demand_capacity: Partial<Record<Sign, number>>;
-  biaxial_demand_capacity: Partial<Record<Sign, number>>;
+  max_demand_capacity: Partial<Record<Sign, number | null>>;
+  /** null: no capacity at some Pu (unbounded ratio), which fails. */
+  biaxial_demand_capacity: Partial<Record<Sign, number | null>>;
   flexure_ok: boolean; biaxial_ok: boolean;
   shear: { story: string; bar: string; spacing: number; ok: boolean }[]; shear_ok: boolean;
   boundary_needed_cm: number; cores_failing_hx: unknown[];

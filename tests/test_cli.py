@@ -67,6 +67,8 @@ def test_status_json_reports_etabs_closed_as_json_error(capsys, monkeypatch):
 
 def test_displacement_json_picks_the_larger_case(capsys, monkeypatch):
     monkeypatch.setattr(etabs_live, "connect", lambda: object())
+    monkeypatch.setattr(etabs_live, "story_levels", lambda model, pier: {
+        "pier": pier, "hm_m": 11.1, "stories_m": LEVELS, "two_stories_m": 5.7})
     monkeypatch.setattr(etabs_live, "wall_height_and_top_displacement", lambda model, pier, output: {
         "pier": pier, "output": output, "hm_m": 11.1, "stories_m": LEVELS, "two_stories_m": 5.7,
         "top_elastic_displacement_cm": 1.0 if output == "SX" else 0.4, "axis_angle": 90.0})

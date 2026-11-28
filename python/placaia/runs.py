@@ -265,6 +265,10 @@ def traced(
             result = fn(*args, **kwargs)
             if not isinstance(result, dict):
                 raise TypeError(f"{tool}: el resultado debe ser un diccionario, no {type(result).__name__}")
+            # Unbounded ratios (∞) become null: the record and every client must get valid JSON.
+            from .core import json_safe
+
+            result = json_safe(result)
             applied = articles(result) if callable(articles) else articles
             meta = record(tool, inputs, paths, result, norm, list(applied))
             return {**result, "run_id": meta["run_id"], "fingerprint": meta["fingerprint"]}

@@ -95,15 +95,8 @@ def read_pier_forces(model, combos: list[str], piers: list[str] | None = None) -
     return out
 
 
-def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
-    """Total pier height hm (m) and the largest elastic displacement (cm) of its top joints along
-    the pier length (local 2) for one load case or combination. Read-only.
-
-    The value is elastic, straight from the analysis: turning it into the design displacement
-    (E.030 factor on R) is the engineer's decision, as is the choice of case."""
-    if not model.GetModelIsLocked():
-        raise RuntimeError("el modelo no tiene resultados: ejecuta el análisis en ETABS")
-    mm = UNITS[model.GetPresentUnits()][1]
+def _pier_geometry(model, pier: str):
+    """Area points of the pier walls and the stories they sit on, in model length units."""
     st = model.Story.GetStories_2()
     base, names, elev = st[0], list(st[2]), list(st[3])
     pts: dict[str, float] = {}
@@ -116,7 +109,40 @@ def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
             pts[q] = model.PointObj.GetCoordCartesian(q)[2]
     if not pts:
         raise ValueError(f"el pier {pier} no tiene muros")
+    return base, names, elev, pts, floors
+
+
+def story_levels(model, pier: str) -> dict:
+    """Total pier height hm (m) and its story bottoms and tops above the wall base (m), lowest
+    first. Geometry only: needs no load case and no analysis results."""
+    mm = UNITS[model.GetPresentUnits()][1]
+    base, names, elev, pts, floors = _pier_geometry(model, pier)
     z_top, z_bot = max(pts.values()), min(pts.values())
+    order = sorted(floors, key=lambda n: elev[names.index(n)])
+    levels = {}
+    for n in order:
+        k = names.index(n)
+        bottom = elev[k - 1] if k > 0 else base  # GetStories_2 lists stories bottom-up with their top elevation
+        levels[n] = [round((bottom - z_bot) * mm / 1000, 6), round((elev[k] - z_bot) * mm / 1000, 6)]
+    return {
+        "pier": pier, "hm_m": (z_top - z_bot) * mm / 1000, "base_m": z_bot * mm / 1000,
+        "top_story": order[-1], "model_base_m": base * mm / 1000, "stories_m": levels,
+        "two_stories_m": levels[order[1]][1] if len(order) > 1 else levels[order[0]][1],
+    }
+
+
+def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
+    """Story levels (see story_levels) plus the largest elastic displacement (cm) of the pier's top
+    joints along its length (local 2) for one load case or combination. Read-only.
+
+    The value is elastic, straight from the analysis: turning it into the design displacement
+    (E.030 factor on R) is the engineer's decision, as is the choice of case."""
+    if not model.GetModelIsLocked():
+        raise RuntimeError("el modelo no tiene resultados: ejecuta el análisis en ETABS")
+    mm = UNITS[model.GetPresentUnits()][1]
+    levels = story_levels(model, pier)
+    _, _, _, pts, _ = _pier_geometry(model, pier)
+    z_top = max(pts.values())
     top = sorted(q for q, z in pts.items() if abs(z - z_top) < 1e-6 * max(1.0, abs(z_top)) + 1e-3)
 
     setup = model.Results.Setup
@@ -135,20 +161,9 @@ def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
             u = abs(r[6][k] * c + r[7][k] * s_) * mm / 10  # cm along local 2
             if u > best:
                 best, at = u, {"joint": q, "step": r[4][k]}
-    top_story = max(floors, key=lambda n: elev[names.index(n)])
-    # Story bottoms and tops above the wall base (m), lowest first.
-    order = sorted(floors, key=lambda n: elev[names.index(n)])
-    levels = {}
-    for n in order:
-        k = names.index(n)
-        bottom = elev[k - 1] if k > 0 else base  # GetStories_2 lists stories bottom-up with their top elevation
-        levels[n] = [round((bottom - z_bot) * mm / 1000, 6), round((elev[k] - z_bot) * mm / 1000, 6)]
     return {
-        "pier": pier, "output": output, "axis_angle": angle,
-        "hm_m": (z_top - z_bot) * mm / 1000, "base_m": z_bot * mm / 1000, "top_story": top_story,
-        "top_elastic_displacement_cm": best, "at": at, "model_base_m": base * mm / 1000,
-        "stories_m": levels,
-        "two_stories_m": levels[order[1]][1] if len(order) > 1 else levels[order[0]][1],
+        **levels, "output": output, "axis_angle": angle,
+        "top_elastic_displacement_cm": best, "at": at,
         "note": "desplazamiento elástico del análisis; el factor de la E.030 para δu lo fija el ingeniero",
     }
 

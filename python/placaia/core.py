@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import Literal
+import math
+from typing import Any, Literal
 
 from . import _core
 from .model import Wall
@@ -11,10 +12,31 @@ from .model import Wall
 Sign = Literal["as_exported", "inverted"]
 
 
+def _unbounded(v: float | None) -> float:
+    """The engine's JSON carries an unbounded ratio (no capacity at that Pu) as null; read it as ∞."""
+    return math.inf if v is None else v
+
+
+def json_safe(obj: Any) -> Any:
+    """Replace non-finite floats with None so the result is valid JSON (no Infinity / NaN)."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_safe(v) for v in obj]
+    return obj
+
+
 def verify(wall: Wall, forces: list[dict], sign: Sign = "as_exported") -> dict:
-    """Check every ETABS pier-force row against the strong- and weak-axis diagrams."""
-    out = _core.verify(json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), sign)
-    return json.loads(out)
+    """Check every ETABS pier-force row against the strong- and weak-axis diagrams.
+    Unbounded demand/capacity ratios come back as math.inf."""
+    out = json.loads(_core.verify(json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), sign))
+    for c in out["checks"]:
+        for axis in ("strong", "weak"):
+            c[axis]["demand_capacity"] = _unbounded(c[axis]["demand_capacity"])
+    out["max_demand_capacity"] = _unbounded(out["max_demand_capacity"])
+    return out
 
 
 def interaction(wall: Wall, axis: Literal["strong", "weak"] = "strong") -> dict:
@@ -71,8 +93,11 @@ def takeoff(**inputs) -> dict:
 
 def check_biaxial(wall: Wall, forces: list[dict], sign: Sign = "as_exported", angles: int = 72) -> dict:
     """Biaxial P-M2-M3 check by placa-core: demand/capacity along the demand direction at Pu."""
-    out = _core.check_biaxial(json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), sign, angles)
-    return json.loads(out)
+    out = json.loads(_core.check_biaxial(json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), sign, angles))
+    for c in out["checks"]:
+        c["demand_capacity"] = _unbounded(c["demand_capacity"])
+    out["max_demand_capacity"] = _unbounded(out["max_demand_capacity"])
+    return out
 
 
 def beam_simple(length_m: float, w_kn_m: float, b_cm: float, h_cm: float, fc_mpa: float,

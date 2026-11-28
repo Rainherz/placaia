@@ -35,6 +35,8 @@ def fake_etabs(monkeypatch, tmp_path):
 
     monkeypatch.setattr(srv, "etabs_export_pier_forces", export)
     monkeypatch.setattr(etabs_live, "connect", lambda: FakeModel())
+    monkeypatch.setattr(etabs_live, "story_levels", lambda model, pier: {
+        "pier": pier, "hm_m": 11.1, "stories_m": LEVELS, "two_stories_m": 5.7})
     monkeypatch.setattr(etabs_live, "wall_height_and_top_displacement", lambda model, pier, output: {
         "output": output, "hm_m": 11.1, "stories_m": LEVELS, "two_stories_m": 5.7,
         "top_elastic_displacement_cm": 1.0 if output == "SDX" else 0.4, "axis_angle": 90.0})

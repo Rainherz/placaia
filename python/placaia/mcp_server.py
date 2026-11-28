@@ -127,7 +127,7 @@ def check_wall(
                 "story": f["story"], "combo": f["combo"], "location": f["location"], "pu_t": round(c["pu"], 1),
                 "dc_strong": round(c["strong"]["demand_capacity"], 3), "dc_weak": round(c["weak"]["demand_capacity"], 3),
             })
-    return {
+    return core.json_safe({
         "passes": r["passes"],
         "combinations": len(forces),
         "max_demand_capacity": r["max_demand_capacity"],
@@ -136,7 +136,7 @@ def check_wall(
         "rho": wall.steel_area / wall.concrete_area,
         "sign": sign,
         "stories": sorted({f["story"] for f in forces}),
-    }
+    })
 
 
 def _stories(cdb_path: str, requested: list[str] | None) -> list[str] | None:
@@ -167,13 +167,13 @@ def check_wall_biaxial(
         raise ValueError(f"no hay combinaciones para los pisos {stories}")
     r = core.check_biaxial(wall, forces, sign=sign, angles=angles)
     worst = sorted(r["checks"], key=lambda c: -c["demand_capacity"])[:5]
-    return {
+    return core.json_safe({
         "passes": r["passes"], "max_demand_capacity": r["max_demand_capacity"], "combinations": len(forces),
         "governing": [{"story": c["force"]["story"], "combo": c["force"]["combo"], "location": c["force"]["location"],
                        "pu_t": round(c["pu"], 1), "mu2": round(c["mu2"], 1), "mu3": round(c["mu3"], 1),
                        "dc": round(c["demand_capacity"], 3)} for c in worst],
         "failures": sum(1 for c in r["checks"] if not c["inside"]), "sign": sign, "angles": r["angles"],
-    }
+    })
 
 
 @mcp.tool()
@@ -780,7 +780,7 @@ def group_pier_stories(
     weight per metre of a layout is taken at the lowest story. Check shear and boundary elements
     per group afterwards."""
     model = etabs_live.connect()
-    info = etabs_live.wall_height_and_top_displacement(model, pier, _combos_of(etabs_path, pier)[0])
+    info = etabs_live.story_levels(model, pier)  # geometry only: a CSV combo name is not an ETABS case
     order = list(info["stories_m"])  # bottom-up
     heights = [info["stories_m"][s][1] - info["stories_m"][s][0] for s in order]
     layouts = list({_layout_id(lay): lay for lay in _layouts(grid, cover)}.values())
@@ -1010,8 +1010,8 @@ def design_pier(
                 sh = None
                 for bar in ('3/8"', '1/2"', '5/8"', '3/4"'):
                     sh = design_shear(sec, forces, story=st, hm=hm, pier=pier, r=r, bar=bar, z_bottom_m=levels[st][0],
-                                      two_stories_m=two, base_story=base_story, base_cdb_path=base_section,
-                                      mua_at=mua_at)
+                                      two_stories_m=two, base_story=base_story if base_section else None,
+                                      base_cdb_path=base_section, mua_at=mua_at)
                     if sh["spacing"] >= 10:
                         break
                 wc = sh["web_check"]
@@ -1051,6 +1051,8 @@ def design_pier(
             "cores_needing_closer_bars": detail.get("cores_needing_closer_bars", []),
             "steel": steel, "dxf": detail["path"], "memoria": report["path"],
             "check_runs": {s: c["run_id"] for s, c in checks.items()},
+            # True when the base group found no layout: Mn/Mua came from this group's own section.
+            "shear_without_base_section": base_section is None and base_story not in grp,
         })
     ok = [g for g in result["groups"] if g.get("found")]
     result["found"] = bool(ok) and len(ok) == len(result["groups"])
@@ -1142,18 +1144,19 @@ def design_building(
         designed[pier] = {"complete": res["complete"], "found": res["found"], "run_id": res["run_id"],
                           "hm_m": res.get("hm_m"), "delta_u_cm": res.get("delta_u_cm"),
                           "seismic_case": res.get("seismic_case"),
-                          "steel_total_kg": res["steel_total_kg"], "infeasible_stories": res.get("infeasible_stories"),
-                          "groups": [{k: g.get(k) for k in ("title", "stories", "found", "reason", "layout",
+                          "steel_total_kg": res["steel_total_kg"], "infeasible_stories": res.get("infeasible_stories") or [],
+                          "groups": [{k: g[k] for k in ("title", "stories", "found", "reason", "layout",
                                                               "max_demand_capacity", "biaxial_demand_capacity",
                                                               "flexure_ok", "biaxial_ok", "shear", "shear_ok",
                                                               "cores_failing_hx", "cores_needing_closer_bars",
                                                               "boundary_needed_cm", "core_details",
                                                               "web_layouts_rejected", "steel", "section", "dxf",
-                                                              "memoria")} for g in res["groups"]]}
+                                                              "memoria") if k in g} for g in res["groups"]]}
         for g in res["groups"]:
             if g.get("found"):
                 rows.append({"pier": pier, "title": g["title"], **g["steel"],
-                             "complete": g["flexure_ok"] and g["shear_ok"] and not g["cores_failing_hx"],
+                             "complete": (g["flexure_ok"] and g["biaxial_ok"] and g["shear_ok"]
+                                          and not g["cores_failing_hx"]),
                              "memoria": Path(g["memoria"]).name})
     book = _write_takeoff_book(Path(out_dir) / "metrado_acero_placas.xlsx", project or info["model"], rows)
     return {"model": info["model"], "designed": designed, "skipped": skipped, "takeoff": str(book),

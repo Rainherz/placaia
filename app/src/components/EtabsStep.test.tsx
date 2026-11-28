@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EtabsStep, type EtabsEngine } from "./EtabsStep";
+import { EtabsStep, Ratios, type EtabsEngine } from "./EtabsStep";
 import type { EtabsDesign, EtabsGroup, EtabsPier, EtabsStatus } from "../types";
 
 afterEach(cleanup);
@@ -224,5 +224,17 @@ describe("EtabsStep", () => {
     fireEvent.click(screen.getByRole("button", { name: "Guardar ruta" }));
     await waitFor(() => expect(eng.setCli).toHaveBeenCalledWith("C:\\tools\\placaia.exe"));
     expect(await screen.findByText(/C:\\tools\\placaia\.exe \(guardada\)/)).toBeTruthy();
+  });
+});
+
+
+describe("Ratios", () => {
+  it("shows an unbounded ratio as a failing ∞, never as 0", () => {
+    const { container } = render(<Ratios values={{ as_exported: 0.8, inverted: null }} />);
+    expect(container.textContent).toContain("∞");
+    expect(container.textContent).not.toMatch(/Invertido 0\.00|0\.00$/);
+    const bad = [...container.querySelectorAll(".bad")].map((e) => e.textContent);
+    expect(bad).toHaveLength(1);
+    expect(bad[0]).toContain("∞");
   });
 });

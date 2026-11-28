@@ -158,6 +158,16 @@ fn run_cli(program: &str, args: &[String]) -> Result<Value, String> {
     }
 }
 
+/// placaia's JSON may carry explicit nulls where a list, map, flag or number is expected;
+/// `#[serde(default)]` only covers absent keys, so read null as the default too.
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 fn parse<T: for<'de> Deserialize<'de>>(doc: Value) -> Result<T, String> {
     serde_json::from_value(doc).map_err(|e| format!("La respuesta de placaia no tiene el formato esperado: {e}"))
 }
@@ -262,18 +272,29 @@ pub struct Steel {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GroupOutcome {
+    #[serde(deserialize_with = "null_default")]
     pub stories: Vec<String>,
     pub title: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub found: bool,
     pub reason: Option<String>,
     pub layout: Option<Layout>,
-    pub max_demand_capacity: BTreeMap<String, f64>,
-    pub biaxial_demand_capacity: BTreeMap<String, f64>,
+    #[serde(deserialize_with = "null_default")]
+    pub max_demand_capacity: BTreeMap<String, Option<f64>>,
+    #[serde(deserialize_with = "null_default")]
+    /// None: no capacity at some Pu (unbounded ratio), which fails the check.
+    pub biaxial_demand_capacity: BTreeMap<String, Option<f64>>,
+    #[serde(deserialize_with = "null_default")]
     pub flexure_ok: bool,
+    #[serde(deserialize_with = "null_default")]
     pub biaxial_ok: bool,
+    #[serde(deserialize_with = "null_default")]
     pub shear: Vec<ShearStory>,
+    #[serde(deserialize_with = "null_default")]
     pub shear_ok: bool,
+    #[serde(deserialize_with = "null_default")]
     pub boundary_needed_cm: f64,
+    #[serde(deserialize_with = "null_default")]
     pub cores_failing_hx: Vec<Value>,
     pub steel: Option<Steel>,
     /// PlacaIA section file of the group: what "Abrir" loads.
@@ -285,15 +306,21 @@ pub struct GroupOutcome {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PierOutcome {
+    #[serde(deserialize_with = "null_default")]
     pub pier: String,
+    #[serde(deserialize_with = "null_default")]
     pub found: bool,
+    #[serde(deserialize_with = "null_default")]
     pub complete: bool,
     pub hm_m: Option<f64>,
     pub delta_u_cm: Option<f64>,
     pub seismic_case: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub steel_total_kg: f64,
+    #[serde(deserialize_with = "null_default")]
     pub infeasible_stories: Vec<String>,
     pub advice: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub groups: Vec<GroupOutcome>,
 }
 
@@ -311,10 +338,14 @@ pub struct DesignOutcome {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct BuildingDoc {
+    #[serde(deserialize_with = "null_default")]
     designed: BTreeMap<String, PierOutcome>,
+    #[serde(deserialize_with = "null_default")]
     skipped: BTreeMap<String, String>,
     takeoff: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     steel_total_kg: f64,
+    #[serde(deserialize_with = "null_default")]
     complete: bool,
 }
 
@@ -572,8 +603,30 @@ mod tests {
         let g = &p.groups[0];
         assert_eq!(g.section.as_deref(), Some("C:/out/P1/P1_N1-N2.json"));
         assert_eq!(g.layout.as_ref().unwrap().core_bar, "3/4\"");
-        assert_eq!(g.biaxial_demand_capacity["inverted"], 0.85);
+        assert_eq!(g.biaxial_demand_capacity["inverted"], Some(0.85));
         assert_eq!((g.shear[0].spacing, g.steel.as_ref().unwrap().total_kg), (15.0, 1234.5));
+    }
+
+    #[test]
+    fn explicit_nulls_from_placaia_do_not_break_parsing() {
+        // What design_building emitted for a pier that designed fine (infeasible_stories: null),
+        // a failed group (nulls for its checks) and an unbounded biaxial ratio (null).
+        let doc = r#"{"designed":{"P1":{"found":true,"complete":false,"steel_total_kg":10.0,"infeasible_stories":null,
+            "advice":null,"groups":[
+              {"stories":["N1"],"found":false,"reason":"sin armado","max_demand_capacity":null,"flexure_ok":null,
+               "biaxial_demand_capacity":null,"biaxial_ok":null,"shear":null,"shear_ok":null,"cores_failing_hx":null,
+               "boundary_needed_cm":null},
+              {"stories":["N2"],"found":true,"max_demand_capacity":{"as_exported":0.8},
+               "biaxial_demand_capacity":{"as_exported":null},"flexure_ok":true,"biaxial_ok":false}]}},
+            "skipped":null,"takeoff":null,"steel_total_kg":10.0,"complete":false}"#;
+        let b: BuildingDoc = parse(serde_json::from_str(doc).unwrap()).unwrap();
+        let p = &b.designed["P1"];
+        assert!(p.infeasible_stories.is_empty());
+        let failed = &p.groups[0];
+        assert!(failed.max_demand_capacity.is_empty() && failed.shear.is_empty() && !failed.flexure_ok);
+        assert_eq!(p.groups[1].biaxial_demand_capacity["as_exported"], None, "unbounded ratio stays visible as None");
+        assert_eq!(p.groups[1].max_demand_capacity["as_exported"], Some(0.8));
+        assert!(b.skipped.is_empty());
     }
 
     #[test]

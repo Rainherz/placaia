@@ -28,14 +28,21 @@ const num = (v: number, digits: number) => v.toLocaleString("es-PE", { minimumFr
 const asText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const names = (text: string) => text.split(",").map((s) => s.trim()).filter(Boolean);
 
-function Ratios({ values }: { values: Partial<Record<Sign, number>> }) {
+/** D/C per sign. null means no capacity at some Pu (unbounded ratio): it fails, shown as ∞. */
+export function Ratios({ values }: { values: Partial<Record<Sign, number | null>> }) {
   const entries = (Object.keys(SIGN_LABEL) as Sign[]).filter((s) => values[s] !== undefined);
   if (entries.length === 0) return <>-</>;
   return (
     <>
-      {entries.map((s, i) => (
-        <span key={s} className={(values[s] ?? 0) > 1 ? "bad" : undefined}>{i > 0 ? " · " : ""}{SIGN_LABEL[s]} {num(values[s] ?? 0, 2)}</span>
-      ))}
+      {entries.map((s, i) => {
+        const v = values[s];
+        const fails = v === null || (v ?? 0) > 1;
+        return (
+          <span key={s} className={fails ? "bad" : undefined}>
+            {i > 0 ? " · " : ""}{SIGN_LABEL[s]} {v === null ? "∞" : num(v ?? 0, 2)}
+          </span>
+        );
+      })}
     </>
   );
 }
