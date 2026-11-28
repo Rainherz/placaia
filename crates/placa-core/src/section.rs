@@ -25,6 +25,10 @@ pub struct Bar {
 pub struct Section {
     pub rects: Vec<Rect>,
     pub bars: Vec<Bar>,
+    /// Shear web thickness (cm) when the section source states it. `None` derives it from the
+    /// rectangles (see `web_thickness`), which is what CSiCOL sections use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<f64>,
 }
 
 /// Concrete f'c and steel fy, both in kg/cm².
@@ -64,8 +68,12 @@ impl Section {
 }
 
 impl Section {
-    /// Web thickness (cm): width of the rectangle that runs furthest along the wall length.
+    /// Web thickness (cm): the stated `web` when present, otherwise the width of the rectangle
+    /// that runs furthest along the wall length.
     pub fn web_thickness(&self) -> f64 {
+        if let Some(web) = self.web {
+            return web;
+        }
         self.rects.iter().max_by(|a, b| a.h.total_cmp(&b.h)).map_or(0.0, |r| r.w)
     }
 
@@ -99,5 +107,42 @@ pub fn beta1(fc: f64) -> f64 {
         0.85
     } else {
         (0.85 - 0.05 * (fc - 280.0) / 70.0).max(0.65)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// C-shaped wall: a 30 cm web along y plus two 40 cm flanges.
+    fn c_wall(web: Option<f64>) -> Section {
+        Section {
+            rects: vec![
+                Rect { x: 0.0, y: 0.0, w: 30.0, h: 600.0 },
+                Rect { x: 30.0, y: 0.0, w: 100.0, h: 40.0 },
+                Rect { x: 30.0, y: 560.0, w: 100.0, h: 40.0 },
+            ],
+            bars: vec![],
+            web,
+        }
+    }
+
+    #[test]
+    fn web_is_derived_from_the_longest_rectangle_when_not_stated() {
+        assert_eq!(c_wall(None).web_thickness(), 30.0);
+    }
+
+    #[test]
+    fn a_stated_web_wins_over_the_derived_one() {
+        assert_eq!(c_wall(Some(25.0)).web_thickness(), 25.0);
+    }
+
+    #[test]
+    fn web_is_optional_in_json_and_omitted_when_absent() {
+        let s: Section = serde_json::from_str(r#"{"rects":[{"x":0,"y":0,"w":30,"h":600}],"bars":[]}"#).unwrap();
+        assert_eq!(s.web, None);
+        assert!(!serde_json::to_string(&s).unwrap().contains("web"));
+        let s: Section = serde_json::from_str(r#"{"rects":[],"bars":[],"web":25.0}"#).unwrap();
+        assert_eq!(s.web, Some(25.0));
     }
 }

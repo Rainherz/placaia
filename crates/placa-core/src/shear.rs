@@ -25,6 +25,40 @@ pub struct ShearInput {
     /// Area of one horizontal bar (cm²) and number of curtains.
     pub bar_area: f64,
     pub layers: u32,
+    /// Where the story sits, to limit the Mn/Mua amplification to the critical height
+    /// (E.060 21.9.5.3). `None` amplifies at every level, as before.
+    #[serde(default)]
+    pub critical: Option<CriticalHeight>,
+}
+
+/// Position of the designed story along the wall height (m, measured from the wall base).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct CriticalHeight {
+    /// Height of the story's bottom section above the wall base.
+    pub z_bottom: f64,
+    /// Height of the first two stories.
+    pub two_stories: f64,
+    /// Wall base values (governing combination at the base): with them the amplification
+    /// factor Mn/Mua and the critical height are taken at the base and applied to every story
+    /// inside the critical height. Without them each story uses its own values.
+    #[serde(default)]
+    pub base: Option<BaseDemand>,
+}
+
+/// Governing demand and capacity at the wall base (tonf, tonf·m).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct BaseDemand {
+    pub vua: f64,
+    pub mua: f64,
+    pub mn: f64,
+}
+
+/// Critical height for the shear amplification: the largest of lm, Mua/(4·Vua) and the
+/// height of the first two stories (E.060 21.9.5.3, not yet checked line by line against the
+/// official text).
+pub fn critical_height(lm: f64, mua: f64, vua: f64, two_stories: f64) -> f64 {
+    let lever = if vua > 0.0 { mua / (4.0 * vua) } else { 0.0 };
+    lm.max(lever).max(two_stories)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -40,12 +74,26 @@ pub struct ShearResult {
     /// Spacing used, rounded down to 2.5 cm (cm).
     pub spacing: f64,
     pub within_max_strength: bool,
+    /// Critical height (m) when the story position was given.
+    pub critical_height: Option<f64>,
+    /// Whether the Mn/Mua amplification was applied at this story.
+    pub amplified: bool,
 }
 
 const PHI: f64 = 0.85;
 
 pub fn design_shear(i: &ShearInput) -> ShearResult {
-    let amplification = (i.mn / i.mua.max(1e-6)).clamp(1.0, i.r);
+    let base = i.critical.and_then(|c| c.base);
+    let (ref_mua, ref_vua, ref_mn) = match base {
+        Some(b) => (b.mua, b.vua, b.mn),
+        None => (i.mua, i.vua, i.mn),
+    };
+    let critical_height = i.critical.map(|c| critical_height(i.lm, ref_mua, ref_vua, c.two_stories));
+    let amplified = match (i.critical, critical_height) {
+        (Some(c), Some(h)) => c.z_bottom < h,
+        _ => true,
+    };
+    let amplification = if amplified { (ref_mn / ref_mua.max(1e-6)).clamp(1.0, i.r) } else { 1.0 };
     let vu = i.vua * amplification;
     let acw = i.thickness * i.lm * 100.0;
     let ratio = i.hm / i.lm;
@@ -75,6 +123,8 @@ pub fn design_shear(i: &ShearInput) -> ShearResult {
         spacing_max,
         spacing,
         within_max_strength: vu / PHI <= vn_max,
+        critical_height,
+        amplified,
     }
 }
 
@@ -137,6 +187,87 @@ pub fn design_wall(
         material: *mat,
         bar_area,
         layers: p.layers,
+        critical: None,
     });
     Ok(WallShear { governing, mn, lm, thickness, result })
+}
+
+#[cfg(test)]
+mod critical_height_tests {
+    use super::*;
+
+    fn input(critical: Option<CriticalHeight>) -> ShearInput {
+        ShearInput {
+            vua: 100.0,
+            mua: 1000.0,
+            mn: 3000.0,
+            r: 4.86,
+            hm: 37.25,
+            lm: 6.25,
+            thickness: 40.0,
+            material: Material { fc: 350.0, fy: 4200.0 },
+            bar_area: 1.99,
+            layers: 2,
+            critical,
+        }
+    }
+
+    #[test]
+    fn critical_height_is_the_largest_of_lm_lever_arm_and_two_stories() {
+        assert_eq!(critical_height(6.25, 1000.0, 100.0, 5.6), 6.25); // lm
+        assert_eq!(critical_height(6.25, 4000.0, 100.0, 5.6), 10.0); // Mua/(4 Vua)
+        assert_eq!(critical_height(3.0, 400.0, 100.0, 5.6), 5.6); // two stories
+        assert_eq!(critical_height(3.0, 400.0, 0.0, 5.6), 5.6); // no shear: lever arm ignored
+    }
+
+    #[test]
+    fn amplification_applies_only_inside_the_critical_height() {
+        let base = design_shear(&input(Some(CriticalHeight { z_bottom: 0.0, two_stories: 5.6, base: None })));
+        assert!(base.amplified && (base.amplification - 3.0).abs() < 1e-12);
+        assert!((base.vu - 300.0).abs() < 1e-9);
+        assert_eq!(base.critical_height, Some(6.25));
+
+        let above = design_shear(&input(Some(CriticalHeight { z_bottom: 8.3, two_stories: 5.6, base: None })));
+        assert!(!above.amplified && above.amplification == 1.0);
+        assert!((above.vu - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn base_factor_is_applied_to_every_story_inside_the_critical_height() {
+        // Base: Mn/Mua = 2000/1000 = 2; second story has a smaller Mua (500) that would give 6 -> R.
+        let base = BaseDemand { vua: 150.0, mua: 1000.0, mn: 2000.0 };
+        let story2 = ShearInput {
+            vua: 120.0,
+            mua: 500.0,
+            critical: Some(CriticalHeight { z_bottom: 3.0, two_stories: 5.6, base: Some(base) }),
+            ..input(None)
+        };
+        let r = design_shear(&story2);
+        assert!(r.amplified && (r.amplification - 2.0).abs() < 1e-12, "{}", r.amplification);
+        assert!((r.vu - 240.0).abs() < 1e-9);
+        assert_eq!(r.critical_height, Some(6.25)); // max(lm 6.25, 1000/(4·150) = 1.67, 5.6)
+
+        let own = design_shear(&ShearInput {
+            critical: Some(CriticalHeight { z_bottom: 3.0, two_stories: 5.6, base: None }),
+            ..story2
+        });
+        assert!((own.amplification - 4.86).abs() < 1e-12); // story's own Mn/Mua capped at R
+    }
+
+    #[test]
+    fn base_lever_arm_sets_the_critical_height() {
+        let base = BaseDemand { vua: 100.0, mua: 4000.0, mn: 6000.0 };
+        let r = design_shear(&ShearInput {
+            critical: Some(CriticalHeight { z_bottom: 9.0, two_stories: 5.6, base: Some(base) }),
+            ..input(None)
+        });
+        assert_eq!(r.critical_height, Some(10.0)); // 4000/(4·100)
+        assert!(r.amplified && (r.amplification - 1.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn without_a_story_position_every_level_is_amplified_as_before() {
+        let r = design_shear(&input(None));
+        assert!(r.amplified && r.critical_height.is_none() && (r.vu - 300.0).abs() < 1e-9);
+    }
 }

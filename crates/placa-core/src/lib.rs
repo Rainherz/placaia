@@ -2,6 +2,7 @@
 //! This crate is the only place where numbers are computed; UIs and LLM tools call into it.
 //! Units in: cm, kg/cm². Units out: tonf and tonf·m.
 
+pub mod articles;
 pub mod boundary;
 pub mod check;
 pub mod confinement;
@@ -9,3 +10,4 @@ pub mod interaction;
 pub mod rebar;
 pub mod section;
 pub mod shear;
+pub mod spectrum;
