@@ -13,6 +13,7 @@ import { EtabsStep, type EtabsBridge, type EtabsEngine, type LiveEngine, type Op
 import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
 import { Model3DStep, type Model3DEngine, type OpenGroup } from "./components/Model3DStep";
+import { readLastFolder, saveLastFolder } from "./model3d/views";
 import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
 import { ArmadoDrawing } from "./components/ArmadoDrawing";
 import { ProposalCard } from "./components/ProposalCard";
@@ -49,6 +50,7 @@ const writeTurns = (k: string | null, t: Turn[]) => {
   try { if (t.length) localStorage.setItem(TURNS_STORE + k, JSON.stringify(t)); else localStorage.removeItem(TURNS_STORE + k); } catch { /* private mode */ }
 };
 const readChatOpen = () => { try { return localStorage.getItem(CHAT_STORE) === "1"; } catch { return false; } };
+const lastFolderStore = (): Storage | null => { try { return localStorage; } catch { return null; } };
 const readKey = () => { try { return localStorage.getItem(KEY_STORE) ?? ""; } catch { return ""; } };
 const writeKey = (k: string) => { try { if (k) localStorage.setItem(KEY_STORE, k); else localStorage.removeItem(KEY_STORE); } catch { /* private mode */ } };
 
@@ -77,8 +79,9 @@ const liveEngine: LiveEngine = {
 
 const model3dEngine: Model3DEngine = {
   load: (dir) => api.model3dLoad(dir),
-  exportIfc: (dir, out) => api.model3dExportIfc(dir, out),
-  pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
+  exportIfc: (dir, out, withContext) => api.model3dExportIfc(dir, out, withContext),
+  loadContext: (dir) => api.model3dLoadContext(dir),
+  pickFolder: (defaultPath) => api.pickFolder("Carpeta de salida del diseño", defaultPath),
   pickIfcPath: (name) => api.pickSavePath("Guardar IFC del edificio", name, "IFC", ["ifc"]),
 };
 
@@ -115,7 +118,9 @@ export default function App() {
   const [etabsSeen, setEtabsSeen] = useState(false); // the ETABS step keeps its form and results once visited
   const [model3dSeen, setModel3dSeen] = useState(false); // so does the 3D model (camera, selection, cut)
   const [zapatasSeen, setZapatasSeen] = useState(false); // and the external footing program, so its frame is not reloaded
-  const [designDir, setDesignDir] = useState<string | null>(null); // output folder of the last design in this session
+  // Output folder of the last design: this session's, else the one remembered, so "Modelo 3D" opens on it without browsing.
+  const [designDir, setDesignDir] = useState<string | null>(() => { const s = lastFolderStore(); return s ? readLastFolder(s) : null; });
+  const rememberDesignDir = (dir: string) => { setDesignDir(dir); const s = lastFolderStore(); if (s) saveLastFolder(s, dir); };
   const [hint, setHint] = useState<DesignHint | null>(null);
   const [example, setExample] = useState<{ shear: ShearParams; boundary: BoundaryParams } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -405,7 +410,7 @@ export default function App() {
 
       {etabsSeen && (
         <div hidden={step !== "etabs"}>
-          <EtabsStep desktop={api.desktop} engine={etabsEngine} onOpen={openFromEtabs} live={api.desktop ? liveEngine : undefined} onDesigned={setDesignDir} bridge={etabsBridge} />
+          <EtabsStep desktop={api.desktop} engine={etabsEngine} onOpen={openFromEtabs} live={api.desktop ? liveEngine : undefined} onDesigned={rememberDesignDir} bridge={etabsBridge} />
         </div>
       )}
 

@@ -12,12 +12,15 @@ agent uses, so results, runs and files are identical.
     placaia seismic --static SISMOX,SISMOY --dynamic SX,SY --regular yes|no [--json]
     placaia draw     --section P1_N1-N2.json --approval approval.json [--all-from resultado_design.json] [--json]
     placaia watch    --out carpeta --config cfg.json [--interval 10] [--jsonl]
-    placaia model3d      --from carpeta [--ifc edificio.ifc] [--json]
+    placaia model3d      --from carpeta [--ifc edificio.ifc [--con-contexto]] [--json]
+    placaia context      --out carpeta [--json]
 
 `design`, `building`, `improve`, `status`, `displacement`, `seismic` and `watch` read the model open in ETABS (Windows, analysed).
 `improve` compares the current design of a pier with engine-made alternatives (more story groups, extended grid,
 both Mua criteria, the web thickness a shear over Vn max would need); it never applies or approves anything.
-`model3d` reads the output folder of a design (no ETABS): the whole building placed in 3D, and its IFC4 for Revit.
+`model3d` reads the output folder of a design (no ETABS): the whole building placed in 3D, and its IFC4 for Revit
+(`--con-contexto` adds the columns, beams and slabs of `modelo_etabs.json`). `context` reads the geometry of the whole
+open ETABS model (read-only) into `modelo_etabs.json` of that folder, for designs made before it was saved automatically.
 R, the design displacement factor, the combinations and the seismic cases are the engineer's.
 
 With `--json` stdout carries ONE JSON document and nothing else (whatever the tools print goes to
@@ -293,7 +296,9 @@ def _model3d(args: argparse.Namespace) -> int:
     def assemble() -> dict:
         model = building_model.build(args.src, story_height=args.story_height)
         if args.ifc:
-            model["ifc"] = building_model.write_ifc(model, args.ifc)
+            model["ifc"] = building_model.write_ifc(model, args.ifc, with_context=args.with_context)
+        elif args.with_context:
+            raise ValueError("--con-contexto necesita --ifc")
         return model
 
     if args.json:
@@ -307,6 +312,27 @@ def _model3d(args: argparse.Namespace) -> int:
     if args.ifc:
         i = model["ifc"]
         print(f"IFC: {i['path']} ({i['walls']} muros, {i['bars']} barras)")
+    return 0
+
+
+def _context(args: argparse.Namespace) -> int:
+    from . import etabs_context, etabs_live
+
+    def work() -> tuple[dict, int]:
+        return etabs_context.write_for(etabs_live.connect(), args.out), 0
+
+    if args.json:
+        return _run_json(work)
+    try:
+        res = work()[0]
+    except (RuntimeError, ValueError, OSError) as e:
+        print(f"placaia: {e}", file=sys.stderr)
+        return 2
+    c = res["counts"]
+    print(f"{c['columns']} columnas · {c['beams']} vigas · {c['slabs']} losas · {c['walls']} muros · {c['stories']} pisos")
+    for w in res["warnings"]:
+        print(f"  aviso: {w}")
+    print(f"Geometría: {res['path']}")
     return 0
 
 
@@ -378,8 +404,14 @@ def main(argv: list[str] | None = None) -> int:
     m3 = sub.add_parser("model3d", help="modelo 3D de lo diseñado (carpeta de salida de design/building) y su IFC para Revit")
     m3.add_argument("--from", dest="src", required=True, type=Path, help="carpeta de salida de un diseño (resultado_*.json)")
     m3.add_argument("--ifc", type=Path, help="escribir un IFC4 del edificio completo en este archivo")
+    m3.add_argument("--con-contexto", dest="with_context", action="store_true",
+                    help="con --ifc: incluir columnas, vigas y losas de modelo_etabs.json (IfcColumn, IfcBeam, IfcSlab)")
     m3.add_argument("--story-height", type=float, default=3.0, help="altura de piso (m) si el resultado no trae las elevaciones")
     _json_arg(m3)
+
+    cx = sub.add_parser("context", help="geometría de todo el modelo de ETABS abierto (columnas, vigas, losas, muros) para el 3D")
+    cx.add_argument("--out", required=True, type=Path, help="carpeta de salida del diseño donde se guarda modelo_etabs.json")
+    _json_arg(cx)
 
     dg = sub.add_parser("diagram", help="diagramas de interacción P-M (SVG) de cada grupo diseñado")
     dg.add_argument("--from", dest="from_dir", required=True, type=Path, help="carpeta de un diseño (resultado_*.json)")
@@ -390,6 +422,8 @@ def main(argv: list[str] | None = None) -> int:
         return _watch(args)
     if args.cmd == "model3d":  # reads files only: no engine, no ETABS
         return _model3d(args)
+    if args.cmd == "context":  # reads the open model; never writes to it
+        return _context(args)
     from . import mcp_server as srv  # the same tools the agent calls
 
     if args.cmd == "check":

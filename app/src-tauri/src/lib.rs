@@ -47,6 +47,7 @@ pub fn run() {
             commands::model3d_load,
             commands::model3d_export_ifc,
             commands::etabs_improve,
+            commands::model3d_load_context,
             commands::zapatas_config_get,
             commands::zapatas_config_set,
             commands::zapatas_status,

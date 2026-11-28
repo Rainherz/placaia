@@ -659,20 +659,54 @@ pub struct IfcExport {
     pub storeys: u32,
     pub walls: u32,
     pub bars: u32,
+    /// Only with the ETABS context (`--con-contexto`): columns, beams and slabs written as IfcColumn/IfcBeam/IfcSlab.
+    pub columns: u32,
+    pub beams: u32,
+    pub slabs: u32,
 }
 
 /// One IFC4 file for the whole building (Revit opens it). Walls the engineer has not approved are marked as such inside.
-pub fn model3d_ifc(cli: &str, dir: &str, out: &str) -> Result<IfcExport, String> {
+/// With `with_context` the columns, beams and slabs read from ETABS (`modelo_etabs.json`) are included too.
+pub fn model3d_ifc(cli: &str, dir: &str, out: &str, with_context: bool) -> Result<IfcExport, String> {
     if dir.trim().is_empty() {
         return Err("Elige la carpeta de salida del diseño.".into());
     }
     if !out.trim().to_lowercase().ends_with(".ifc") {
         return Err("El archivo de salida debe terminar en .ifc.".into());
     }
-    let args = vec!["model3d".into(), format!("--from={}", dir.trim()), format!("--ifc={}", out.trim()), "--json".into()];
+    let mut args = vec!["model3d".into(), format!("--from={}", dir.trim()), format!("--ifc={}", out.trim())];
+    if with_context {
+        args.push("--con-contexto".into());
+    }
+    args.push("--json".into());
     let mut doc = run_cli(cli, &args)?;
     let ifc = doc.get_mut("ifc").map(Value::take).filter(|v| !v.is_null()).ok_or("placaia no informó del archivo IFC escrito.")?;
     parse(ifc)
+}
+
+/// `format` of the document `placaia context --json` prints.
+pub const CONTEXT_FORMAT: &str = "placaia-context/1";
+
+/// What `placaia context` saved: where, how many elements of each kind and what ETABS could not give.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContextInfo {
+    pub path: String,
+    pub counts: BTreeMap<String, u32>,
+    pub warnings: Vec<String>,
+}
+
+/// Read the geometry of the whole open ETABS model (columns, beams, slabs, walls, stories) into `modelo_etabs.json` of the
+/// design folder. Read-only on the model; needs ETABS open (seconds to a minute on large models): call off the UI thread.
+pub fn load_context(cli: &str, dir: &str) -> Result<ContextInfo, String> {
+    if dir.trim().is_empty() {
+        return Err("Elige la carpeta de salida del diseño.".into());
+    }
+    let doc = run_cli(cli, &["context".into(), format!("--out={}", dir.trim()), "--json".into()])?;
+    if doc.get("format").and_then(Value::as_str) != Some(CONTEXT_FORMAT) {
+        return Err(format!("La respuesta de placaia no es la geometría de ETABS del formato esperado ({CONTEXT_FORMAT})."));
+    }
+    parse(doc)
 }
 
 // ---- improve ---------------------------------------------------------------------------------
@@ -1278,19 +1312,59 @@ mod tests {
     #[test]
     fn model3d_ifc_asks_for_the_file_and_parses_what_was_written() {
         let cli = FakeCli::ok("m3d_ifc", r#"{"format":"placaia-model3d/1","ifc":{"path":"C:/out/e.ifc","storeys":3,"walls":5,"bars":224}}"#);
-        let r = model3d_ifc(&cli.program, "C:/out", "C:/out/e.ifc").unwrap();
+        let r = model3d_ifc(&cli.program, "C:/out", "C:/out/e.ifc", false).unwrap();
         assert_eq!((r.path.as_str(), r.storeys, r.walls, r.bars), ("C:/out/e.ifc", 3, 5, 224));
         let calls = cli.calls();
         assert!(calls.contains("--from=C:/out") && calls.contains("--ifc=C:/out/e.ifc") && calls.contains("--json"), "{calls}");
+        assert!(!calls.contains("--con-contexto"), "without the option the call is what it always was: {calls}");
+    }
+
+    #[test]
+    fn model3d_ifc_can_include_the_etabs_context() {
+        let cli = FakeCli::ok(
+            "m3d_ifc_ctx",
+            r#"{"format":"placaia-model3d/1","ifc":{"path":"C:/out/e.ifc","storeys":4,"walls":5,"bars":224,"columns":12,"beams":30,"slabs":4}}"#,
+        );
+        let r = model3d_ifc(&cli.program, "C:/out", "C:/out/e.ifc", true).unwrap();
+        assert_eq!((r.columns, r.beams, r.slabs), (12, 30, 4));
+        assert!(cli.calls().contains("--con-contexto"), "{}", cli.calls());
+    }
+
+    #[test]
+    fn load_context_asks_the_cli_to_read_the_open_model_into_the_design_folder() {
+        let cli = FakeCli::ok(
+            "ctx",
+            r#"{"format":"placaia-context/1","path":"C:/out/modelo_etabs.json","counts":{"columns":12,"beams":30,"slabs":4,"walls":6,"stories":5},"warnings":["1 columnas sin sección rectangular"]}"#,
+        );
+        let r = load_context(&cli.program, " C:/out ").unwrap();
+        assert_eq!(r.path, "C:/out/modelo_etabs.json");
+        assert_eq!((r.counts["columns"], r.counts["slabs"]), (12, 4));
+        assert_eq!(r.warnings.len(), 1);
+        let calls = cli.calls();
+        assert!(calls.contains("context") && calls.contains("--out=C:/out") && calls.contains("--json"), "{calls}");
+    }
+
+    #[test]
+    fn load_context_refuses_a_blank_folder_and_a_document_of_another_format() {
+        let cli = FakeCli::ok("ctx_bad", r#"{"format":"otro/9"}"#);
+        assert!(load_context(&cli.program, " ").unwrap_err().contains("carpeta"));
+        assert_eq!(cli.calls(), "", "the CLI must not run without a folder");
+        assert!(load_context(&cli.program, "C:/out").unwrap_err().contains("placaia-context/1"));
+    }
+
+    #[test]
+    fn load_context_says_in_spanish_that_etabs_is_closed() {
+        let closed = FakeCli::new("ctx_closed", r#"{"error":"x","kind":"etabs_not_open"}"#, "", 2);
+        assert!(load_context(&closed.program, "C:/out").unwrap_err().contains("ETABS no está abierto"));
     }
 
     #[test]
     fn model3d_ifc_checks_the_target_before_launching_and_needs_the_report_back() {
         let cli = FakeCli::ok("m3d_ifc_bad", r#"{"format":"placaia-model3d/1"}"#);
-        assert!(model3d_ifc(&cli.program, "C:/out", "C:/out/e.txt").unwrap_err().contains(".ifc"));
-        assert!(model3d_ifc(&cli.program, "", "C:/out/e.ifc").unwrap_err().contains("carpeta"));
+        assert!(model3d_ifc(&cli.program, "C:/out", "C:/out/e.txt", false).unwrap_err().contains(".ifc"));
+        assert!(model3d_ifc(&cli.program, "", "C:/out/e.ifc", false).unwrap_err().contains("carpeta"));
         assert_eq!(cli.calls(), "");
-        assert!(model3d_ifc(&cli.program, "C:/out", "C:/out/E.IFC").unwrap_err().contains("IFC"));
+        assert!(model3d_ifc(&cli.program, "C:/out", "C:/out/E.IFC", false).unwrap_err().contains("IFC"));
     }
 
     #[test]

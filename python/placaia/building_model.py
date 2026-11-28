@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import approvals, etabs_section, ifc
+from . import approvals, etabs_context, etabs_section, ifc
 
 FORMAT = "placaia-model3d/1"
 STATUSES = ("complete", "revisar", "aprobado")
@@ -42,16 +42,27 @@ def build(folder: str | Path, approvals_db: str | Path | None = None, story_heig
     if assumed:
         warnings.append(f"sin alturas de entrepiso registradas en {', '.join(assumed)}: se supone {story_height:g} m por piso")
     stories = [{"name": n, "z_bottom": z0, "z_top": z1} for n, (z0, z1) in sorted(levels.items(), key=lambda kv: (kv[1], kv[0]))]
+    context = etabs_context.load(folder)
+    if context is None:
+        file = folder / etabs_context.FILE
+        warnings.append(f"{etabs_context.FILE} no es un documento de contexto válido: vuelve a cargar la geometría de ETABS"
+                        if file.exists() else
+                        f"sin geometría del modelo de ETABS ({etabs_context.FILE}): carga la geometría para ver el edificio completo")
     every = [g for p in out_piers for g in p["groups"]]
     return {"format": FORMAT, "model": model_name, "source_dir": str(folder), "units": {"length": "m"},
-            "stories": stories, "piers": out_piers, "skipped": skipped, "warnings": warnings,
+            "stories": stories, "piers": out_piers, "skipped": skipped, "warnings": warnings, "context": context,
             "bounds": _bounds(every, stories),
             "summary": {"groups": len(every), **{s: sum(g["status"] == s for g in every) for s in STATUSES}}}
 
 
-def write_ifc(model: dict, out: str | Path) -> dict:
+def write_ifc(model: dict, out: str | Path, with_context: bool = False) -> dict:
     """One IFC4 file for the whole model: IfcBuildingStorey per story, IfcWall per pier and story, with its
-    IfcReinforcingBar. Walls the engineer has not approved say so in the file."""
+    IfcReinforcingBar. Walls the engineer has not approved say so in the file. With `with_context` the columns,
+    beams and slabs read from ETABS (the `context` of the model) are added as IfcColumn / IfcBeam / IfcSlab; without
+    it the file is the same as before."""
+    context = model.get("context")
+    if with_context and not context:
+        raise ValueError(f"no hay geometría de ETABS ({etabs_context.FILE}) para incluir en el IFC: cárgala primero")
     walls = []
     for p in model["piers"]:
         for g in p["groups"]:
@@ -72,7 +83,35 @@ def write_ifc(model: dict, out: str | Path) -> dict:
     description = ("SIN APROBAR: diseño propuesto por PlacaIA, la firma es del ingeniero. Estado de cada muro en PlacaIA_Grupo."
                    if pending else "Diseño de placas aprobado por el ingeniero.")
     storeys = [{"name": s["name"], "elevation": s["z_bottom"]} for s in model["stories"]]
-    return ifc.write_building(storeys, walls, out, description)
+    if not with_context:
+        return ifc.write_building(storeys, walls, out, description)
+    known = {s["name"] for s in storeys}
+    storeys += [{"name": s["name"], "elevation": s["z_bottom"]} for s in context["stories"] if s["name"] not in known]
+    storeys.sort(key=lambda s: (s["elevation"], s["name"]))
+    return ifc.write_building(storeys, walls, out, description, _ifc_context(context, storeys))
+
+
+def _ifc_context(context: dict, storeys: list[dict]) -> dict[str, list[dict]]:
+    """The ETABS columns, beams and slabs with the storey that holds each (ETABS puts the beams and slabs of a story
+    at its top level; a column belongs to the story that holds its middle)."""
+    tops = sorted(((s["z_top"], s["name"]) for s in context["stories"]))
+    if not tops:
+        tops = [(0.0, storeys[0]["name"])]
+
+    def holder(z: float) -> str:
+        return next((n for t, n in tops if z <= t + 1e-3), tops[-1][1])  # first story whose top reaches z
+
+    def props(e: dict) -> dict:
+        out = {"Origen": "ETABS", "Seccion": e.get("section") or ""}
+        if e.get("nominal"):
+            out["Tamano"] = "nominal: ETABS no dio la sección o el espesor"
+        return out
+
+    return {
+        "columns": [{**c, "storey": holder((c["z0"] + c["z1"]) / 2), "props": props(c)} for c in context["columns"]],
+        "beams": [{**b, "storey": holder(max(b["p1"][2], b["p2"][2])), "props": props(b)} for b in context["beams"]],
+        "slabs": [{**s, "storey": holder(s["z"]), "props": props(s)} for s in context["slabs"]],
+    }
 
 
 # ---------- reading the design output ----------

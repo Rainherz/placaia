@@ -261,3 +261,31 @@ def test_improve_etabs_closed_is_a_json_error(monkeypatch, tmp_path, capsys):
     code = cli.main(["improve", "--pier", "P4", "--out", str(tmp_path), "--r", "4", "--drift", "3",
                      "--combos", "A", "--seismic", "SX", "--json"])
     assert code == 2 and _json_out(capsys)["kind"] == "etabs_not_open"
+
+
+def test_context_json_reads_the_open_model_and_saves_modelo_etabs(monkeypatch, tmp_path, capsys):
+    from placaia import etabs_context
+
+    monkeypatch.setattr(etabs_live, "connect", lambda: object())
+    seen = {}
+
+    def write_for(model, folder):
+        seen["folder"] = folder
+        return {"format": "placaia-context/1", "path": str(Path(folder) / "modelo_etabs.json"), "warnings": ["x"],
+                "counts": {"stories": 2, "columns": 3, "beams": 4, "slabs": 1, "walls": 2}}
+
+    monkeypatch.setattr(etabs_context, "write_for", write_for)
+    code = cli.main(["context", "--out", str(tmp_path), "--json"])
+    res = _json_out(capsys)
+    assert code == 0 and res["counts"]["columns"] == 3 and Path(seen["folder"]) == tmp_path
+    assert cli.main(["context", "--out", str(tmp_path)]) == 0
+    assert "3 columnas" in capsys.readouterr().out
+
+
+def test_context_json_reports_etabs_closed_as_json_error(monkeypatch, tmp_path, capsys):
+    def closed():
+        raise etabs_live.EtabsNotOpen("ETABS no está abierto (o no expone su API)")
+
+    monkeypatch.setattr(etabs_live, "connect", closed)
+    code = cli.main(["context", "--out", str(tmp_path), "--json"])
+    assert code == 2 and _json_out(capsys)["kind"] == "etabs_not_open"

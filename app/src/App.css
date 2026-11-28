@@ -713,3 +713,9 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
 .zapatas-form input { width: 100%; font: 13px var(--font-mono); padding: 6px 8px; background: var(--sheet); color: var(--ink); border: 1px solid var(--rule); }
 .zapatas-pick { display: flex; align-items: center; gap: 12px; width: 100%; }
 .zapatas-actions { justify-content: flex-start; margin-top: 12px; }
+.m3d-views { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 10px; }
+.m3d-views > button { border: 1.5px solid var(--rule-strong); background: var(--sheet); padding: 5px 12px; font-size: 13px; cursor: pointer; }
+.m3d-views > button[aria-pressed="true"] { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
+.m3d-views > button:disabled { opacity: 0.5; cursor: not-allowed; }
+.m3d-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.m3d-shown { margin: 6px 0 0; font-size: 12.5px; }

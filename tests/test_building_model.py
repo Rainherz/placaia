@@ -13,7 +13,7 @@ import ifcopenshell.util.shape
 import ifcopenshell.validate
 import pytest
 
-from placaia import approvals, building_model, cli
+from placaia import approvals, building_model, cli, etabs_context
 from placaia import etabs_section as es
 from placaia.etabs_section import Layout, Segment
 
@@ -264,3 +264,117 @@ def test_older_designs_without_recorded_section_paths_are_found_by_name(tmp_path
     target.write_text("{}", encoding="utf-8")
     assert building_model._resolve(tmp_path, "P4", None, ["Story1", "Story2"]) == target
     assert building_model._resolve(tmp_path, "P4", None, ["Story3"]) is None
+
+
+# ---------- context geometry of the whole ETABS model ----------
+
+CONTEXT = {
+    "format": "placaia-context/1", "model": "edificio.EDB", "units": {"length": "m"}, "beam_alignment": "top",
+    "stories": [{"name": "N1", "z_bottom": 0.0, "z_top": 3.0}, {"name": "N2", "z_bottom": 3.0, "z_top": 6.0},
+                {"name": "N3", "z_bottom": 6.0, "z_top": 9.0}, {"name": "AZ", "z_bottom": 9.0, "z_top": 12.0}],
+    "columns": [{"name": "C1", "section": "C30x50", "x": 0.0, "y": 0.0, "z0": 0.0, "z1": 3.0, "b": 0.3, "h": 0.5,
+                 "angle_deg": 0.0, "nominal": False},
+                {"name": "C2", "section": "CIRC", "x": 4.0, "y": 0.0, "z0": 3.0, "z1": 6.0, "b": 0.3, "h": 0.3,
+                 "angle_deg": 30.0, "nominal": True}],
+    "beams": [{"name": "B1", "section": "V25x50", "p1": [0.0, 0.0, 3.0], "p2": [4.0, 0.0, 3.0], "b": 0.25, "h": 0.5,
+               "nominal": False}],
+    "slabs": [{"name": "F1", "story": "N1", "polygon": [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]], "z": 3.0,
+               "thickness": 0.2, "nominal": False}],
+    "walls": [{"name": "W9", "pier": None, "story": "N1", "a": [4.0, 0.0], "b": [4.0, 3.0], "z0": 0.0, "z1": 3.0,
+               "thickness": 0.2, "nominal": False}],
+    "bounds": {"min": [-0.15, -0.25, 0.0], "max": [4.15, 4.0, 6.0]}, "warnings": [],
+}
+
+
+@pytest.fixture
+def with_context(design):
+    etabs_context.save(CONTEXT, design)
+    return design
+
+
+def test_without_the_saved_geometry_the_model_has_no_context_and_says_how_to_get_it(design):
+    m = building_model.build(design)
+    assert m["context"] is None
+    assert any("modelo_etabs.json" in w and "geometría" in w for w in m["warnings"])
+
+
+def test_the_saved_geometry_is_merged_as_context_without_touching_the_designed_walls(design):
+    plain = building_model.build(design)
+    etabs_context.save(CONTEXT, design)
+    m = building_model.build(design)
+    assert m["context"]["format"] == "placaia-context/1"
+    assert [c["name"] for c in m["context"]["columns"]] == ["C1", "C2"] and len(m["context"]["slabs"]) == 1
+    assert not any("modelo_etabs.json" in w for w in m["warnings"])
+    assert m["piers"] == plain["piers"] and m["stories"] == plain["stories"] and m["bounds"] == plain["bounds"]
+
+
+def test_an_unreadable_geometry_file_is_a_warning_not_a_failure(design):
+    (design / "modelo_etabs.json").write_text("{roto", encoding="utf-8")
+    m = building_model.build(design)
+    assert m["context"] is None and any("válido" in w for w in m["warnings"])
+
+
+def _entity_counts(f) -> dict[str, int]:
+    names = {e.is_a() for e in f}
+    return {n: len(f.by_type(n)) for n in sorted(names)}
+
+
+def test_ifc_without_the_flag_is_the_same_even_when_the_geometry_exists(design, tmp_path):
+    base = tmp_path / "a.ifc"
+    info_base = building_model.write_ifc(building_model.build(design), base)  # no geometry saved yet
+    etabs_context.save(CONTEXT, design)
+    off = tmp_path / "b.ifc"
+    info_off = building_model.write_ifc(building_model.build(design), off, with_context=False)
+    assert set(info_off) == {"path", "storeys", "walls", "bars"} and set(info_base) == set(info_off)
+    assert {k: v for k, v in info_off.items() if k != "path"} == {k: v for k, v in info_base.items() if k != "path"}
+    fa, fb = ifcopenshell.open(str(base)), ifcopenshell.open(str(off))
+    assert _entity_counts(fa) == _entity_counts(fb)
+    assert not fb.by_type("IfcColumn") and not fb.by_type("IfcBeam") and not fb.by_type("IfcSlab")
+    assert {s.Name for s in fb.by_type("IfcBuildingStorey")} == {"N1", "N2", "N3"}
+
+
+def test_ifc_with_context_adds_columns_beams_and_slabs_in_their_storeys_and_stays_valid(with_context, tmp_path):
+    out = tmp_path / "c.ifc"
+    info = building_model.write_ifc(building_model.build(with_context), out, with_context=True)
+    assert info["columns"] == 2 and info["beams"] == 1 and info["slabs"] == 1 and info["walls"] == 5
+    f = ifcopenshell.open(str(out))
+    log = ifcopenshell.validate.json_logger()
+    ifcopenshell.validate.validate(f, log, express_rules=True)
+    assert [s.get("message") for s in log.statements] == []
+    assert {s.Name: s.Elevation for s in f.by_type("IfcBuildingStorey")} == {"N1": 0.0, "N2": 3.0, "N3": 6.0, "AZ": 9.0}
+
+    def storey(e):
+        return ifcopenshell.util.element.get_container(e).Name
+
+    assert {c.Name: storey(c) for c in f.by_type("IfcColumn")} == {"C1": "N1", "C2": "N2"}
+    assert storey(f.by_type("IfcBeam")[0]) == "N1" and storey(f.by_type("IfcSlab")[0]) == "N1"  # at the top level of N1
+    assert ifcopenshell.util.element.get_psets(f.by_type("IfcColumn")[1])["PlacaIA_Contexto"]["Origen"] == "ETABS"
+    settings = ifcopenshell.geom.settings()
+
+    def verts(e):
+        return ifcopenshell.util.shape.get_vertices(ifcopenshell.geom.create_shape(settings, e).geometry)
+
+    v = verts(next(c for c in f.by_type("IfcColumn") if c.Name == "C1"))
+    assert (v[:, 0].min(), v[:, 0].max()) == (pytest.approx(-0.15), pytest.approx(0.15))
+    assert (v[:, 1].min(), v[:, 1].max()) == (pytest.approx(-0.25), pytest.approx(0.25))
+    assert (v[:, 2].min(), v[:, 2].max()) == (pytest.approx(0.0), pytest.approx(3.0))
+    v = verts(f.by_type("IfcBeam")[0])  # hangs below its line at z = 3
+    assert (v[:, 0].min(), v[:, 0].max()) == (pytest.approx(0.0), pytest.approx(4.0))
+    assert (v[:, 1].min(), v[:, 1].max()) == (pytest.approx(-0.125), pytest.approx(0.125))
+    assert (v[:, 2].min(), v[:, 2].max()) == (pytest.approx(2.5), pytest.approx(3.0))
+    v = verts(f.by_type("IfcSlab")[0])
+    assert (v[:, 2].min(), v[:, 2].max()) == (pytest.approx(2.8), pytest.approx(3.0))
+
+
+def test_ifc_with_context_needs_the_geometry(design, tmp_path):
+    with pytest.raises(ValueError, match="modelo_etabs.json"):
+        building_model.write_ifc(building_model.build(design), tmp_path / "x.ifc", with_context=True)
+
+
+def test_cli_model3d_ifc_con_contexto(with_context, tmp_path, capsys):
+    out = tmp_path / "e.ifc"
+    code = cli.main(["model3d", "--from", str(with_context), "--ifc", str(out), "--con-contexto", "--json"])
+    doc = json.loads(capsys.readouterr().out)
+    assert code == 0 and doc["ifc"]["columns"] == 2 and doc["context"]["format"] == "placaia-context/1"
+    code = cli.main(["model3d", "--from", str(with_context), "--con-contexto", "--json"])
+    assert code == 2 and "--ifc" in json.loads(capsys.readouterr().out)["error"]

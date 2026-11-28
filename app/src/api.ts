@@ -2,7 +2,7 @@
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { stampEvent, type LaunchInfo, type LiveEvent, type LiveRequest } from "./live";
-import type { BuildingModel, IfcExport } from "./model3d/types";
+import type { BuildingModel, ContextInfo, IfcExport } from "./model3d/types";
 import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear, Proposal, RedesignOptions, Revision, Zone } from "./types";
 
 export const desktop = isTauri();
@@ -241,9 +241,9 @@ export async function zapatasOpenBrowser(url: string): Promise<void> {
 }
 
 /** Ask for the output folder. Returns the path, or null if the engineer cancelled. */
-export async function pickFolder(title: string): Promise<string | null> {
+export async function pickFolder(title: string, defaultPath?: string | null): Promise<string | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");
-  const path = await open({ title, directory: true, multiple: false });
+  const path = await open({ title, directory: true, multiple: false, ...(defaultPath ? { defaultPath } : {}) });
   return typeof path === "string" ? path : null;
 }
 
@@ -311,10 +311,16 @@ export async function model3dLoad(dir: string): Promise<BuildingModel> {
   return invoke<BuildingModel>("model3d_load", { dir });
 }
 
-/** Write one IFC4 file for the whole building (Revit opens it). */
-export async function model3dExportIfc(dir: string, out: string): Promise<IfcExport> {
+/** Write one IFC4 file for the whole building (Revit opens it). With `withContext` the ETABS columns, beams and slabs are included. */
+export async function model3dExportIfc(dir: string, out: string, withContext = false): Promise<IfcExport> {
   needDesktop();
-  return invoke<IfcExport>("model3d_export_ifc", { dir, out });
+  return invoke<IfcExport>("model3d_export_ifc", { dir, out, withContext });
+}
+
+/** Read the geometry of the whole open ETABS model into the design folder (`modelo_etabs.json`). Read-only on the model. */
+export async function model3dLoadContext(dir: string): Promise<ContextInfo> {
+  needDesktop();
+  return invoke<ContextInfo>("model3d_load_context", { dir });
 }
 
 /** Ask where to save a file. Returns the path, or null if the engineer cancelled. */

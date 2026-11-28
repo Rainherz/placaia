@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fitCamera, orbit, pan, zoom, type Camera } from "../model3d/camera";
 import { paint, type Ctx2D } from "../model3d/draw";
-import { buildScene, frame, pickGroup, REBAR_RGB, type Rgb } from "../model3d/scene";
-import type { BuildingModel } from "../model3d/types";
+import { frame, pickGroup, REBAR_RGB, type Rgb, type Scene } from "../model3d/scene";
+import type { Vec3 } from "../model3d/types";
 
 const HEIGHT = 520;
 const FALLBACK_WIDTH = 800; // before the first layout pass (and in jsdom)
@@ -13,12 +13,14 @@ const parseRgb = (css: string): Rgb | null => {
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 };
 
-/** Interactive 3D view (remount it with a new `key` to frame a new model) of the designed walls: translucent concrete, visible rebar, own orbit camera on Canvas 2D.
- * Drag to orbit, Shift+drag or right button to pan, wheel to zoom, click a wall to select it. */
-export function Model3DView({ model, cutZ, selected, onSelect }: {
-  model: BuildingModel;
-  /** Elevation of the section cut in metres, or null for the whole building. */
-  cutZ: number | null;
+/** Interactive 3D view (remount it with a new `key` to frame a new model or view): designed walls in translucent concrete with
+ * visible rebar, plus the rest of the ETABS model in grey when the scene has it; own orbit camera on Canvas 2D.
+ * Drag to orbit, Shift+drag or right button to pan, wheel to zoom, click a designed wall to select it. */
+export function Model3DView({ scene, bounds, selected, onSelect }: {
+  /** What to draw (see `buildScene`): layers and section cut are already applied. */
+  scene: Scene;
+  /** What the camera frames at first and when reset. */
+  bounds: { min: Vec3; max: Vec3 };
   selected: string | null;
   onSelect: (id: string | null) => void;
 }) {
@@ -26,7 +28,7 @@ export function Model3DView({ model, cutZ, selected, onSelect }: {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [width, setWidth] = useState(FALLBACK_WIDTH);
   const view = useMemo(() => ({ width, height: HEIGHT }), [width]);
-  const [camera, setCamera] = useState<Camera>(() => fitCamera(model.bounds, { width: FALLBACK_WIDTH, height: HEIGHT }));
+  const [camera, setCamera] = useState<Camera>(() => fitCamera(bounds, { width: FALLBACK_WIDTH, height: HEIGHT }));
   const drag = useRef<{ x: number; y: number; moved: number; pan: boolean } | null>(null);
 
   useEffect(() => {
@@ -40,7 +42,6 @@ export function Model3DView({ model, cutZ, selected, onSelect }: {
     return () => ro.disconnect();
   }, []);
 
-  const scene = useMemo(() => buildScene(model, cutZ), [model, cutZ]);
   const items = useMemo(() => frame(scene, camera, view, selected), [scene, camera, view, selected]);
 
   useEffect(() => {
@@ -76,7 +77,7 @@ export function Model3DView({ model, cutZ, selected, onSelect }: {
         style={{ width: "100%", height: HEIGHT }}
         tabIndex={0}
         role="img"
-        aria-label="Vista 3D de las placas diseñadas. Arrastra para girar, Mayús y arrastrar para desplazar, la rueda para acercar. Usa la lista de placas para elegir una con el teclado."
+        aria-label="Vista 3D del edificio y de las placas diseñadas. Arrastra para girar, Mayús y arrastrar para desplazar, la rueda para acercar. Usa la lista de placas para elegir una con el teclado."
         onContextMenu={(e) => e.preventDefault()}
         onPointerDown={(e) => {
           drag.current = { x: e.clientX, y: e.clientY, moved: 0, pan: e.button === 2 || e.shiftKey };
@@ -107,7 +108,7 @@ export function Model3DView({ model, cutZ, selected, onSelect }: {
           if (keys[e.key]) { e.preventDefault(); keys[e.key](); }
         }}
       />
-      <button type="button" className="link m3d-reset" onClick={() => setCamera(fitCamera(model.bounds, view))}>Restablecer vista</button>
+      <button type="button" className="link m3d-reset" onClick={() => setCamera(fitCamera(bounds, view))}>Restablecer vista</button>
     </div>
   );
 }

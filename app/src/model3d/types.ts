@@ -34,6 +34,25 @@ export interface ModelGroup {
   z_bottom: number | null; z_top: number | null;
 }
 
+/** Rectangular column: b along global X at angle 0, h along Y; z0 to z1. */
+export interface ContextColumn { name: string; section: string; x: number; y: number; z0: number; z1: number; b: number; h: number; angle_deg: number; nominal: boolean }
+/** Beam between two joints, b wide and h deep, hanging below its line (top aligned). */
+export interface ContextBeam { name: string; section: string; p1: Vec3; p2: Vec3; b: number; h: number; nominal: boolean }
+/** Horizontal slab: plan outline, top elevation z and thickness. */
+export interface ContextSlab { name: string; story: string; polygon: [number, number][]; z: number; thickness: number; nominal: boolean }
+/** Vertical wall panel seen as a segment a-b in plan; `pier` is its ETABS pier label (null when it has none). */
+export interface ContextWall { name: string; pier: string | null; story: string; a: [number, number]; b: [number, number]; z0: number; z1: number; thickness: number; nominal: boolean }
+
+/** Geometry of the whole ETABS model (`modelo_etabs.json`, placaia-context/1, metres). Context only: nothing here is a design result. */
+export interface ContextModel {
+  format: "placaia-context/1";
+  model: string;
+  stories: Story[];
+  columns: ContextColumn[]; beams: ContextBeam[]; slabs: ContextSlab[]; walls: ContextWall[];
+  bounds: { min: Vec3; max: Vec3 };
+  warnings: string[];
+}
+
 export interface ModelPier {
   pier: string; status: GroupStatus;
   hm_m: number | null; delta_u_cm: number | null; seismic_case: string | null; base_m: number;
@@ -45,8 +64,13 @@ export interface BuildingModel {
   model: string; source_dir: string;
   stories: Story[]; piers: ModelPier[];
   skipped: Record<string, string>; warnings: string[];
+  /** The rest of the ETABS model; null (or absent) until the geometry is loaded from ETABS. */
+  context?: ContextModel | null;
   bounds: { min: Vec3; max: Vec3 };
   summary: { groups: number } & Record<GroupStatus, number>;
 }
 
-export interface IfcExport { path: string; storeys: number; walls: number; bars: number }
+export interface IfcExport { path: string; storeys: number; walls: number; bars: number; columns?: number; beams?: number; slabs?: number }
+
+/** What loading the geometry from ETABS saved. */
+export interface ContextInfo { path: string; counts: Record<string, number>; warnings: string[] }

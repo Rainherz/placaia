@@ -74,7 +74,11 @@ describe("backend access", () => {
     await api.model3dLoad("C:/out");
     expect(invoke).toHaveBeenLastCalledWith("model3d_load", { dir: "C:/out" });
     await api.model3dExportIfc("C:/out", "C:/out/edificio.ifc");
-    expect(invoke).toHaveBeenLastCalledWith("model3d_export_ifc", { dir: "C:/out", out: "C:/out/edificio.ifc" });
+    expect(invoke).toHaveBeenLastCalledWith("model3d_export_ifc", { dir: "C:/out", out: "C:/out/edificio.ifc", withContext: false });
+    await api.model3dExportIfc("C:/out", "C:/out/edificio.ifc", true);
+    expect(invoke).toHaveBeenLastCalledWith("model3d_export_ifc", { dir: "C:/out", out: "C:/out/edificio.ifc", withContext: true });
+    await api.model3dLoadContext("C:/out");
+    expect(invoke).toHaveBeenLastCalledWith("model3d_load_context", { dir: "C:/out" });
   });
 
   it("refuses the 3D model in a plain browser without calling the backend", async () => {
