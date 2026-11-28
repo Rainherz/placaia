@@ -834,11 +834,6 @@ def _web_ok(webs: list[dict], material: dict, layout: etabs_section.Layout, vu: 
                for w in etabs_section.web_vertical_steel(webs, layout))
 
 
-def _layout_web_ok(wall: Wall, layout: etabs_section.Layout, vu: float) -> bool:
-    """`_web_ok` for a wall that is already built."""
-    return _web_ok(wall.webs, wall.material, layout, vu)
-
-
 def _layout_id(lay: etabs_section.Layout) -> str:
     layers = "" if lay.core_layers == 2 else f"x{lay.core_layers}c"
     return f"{lay.core_bar}@{lay.core_spacing:g}x{lay.core_length:g}{layers}|{lay.web_bar}@{lay.web_spacing:g}"

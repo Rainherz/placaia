@@ -204,3 +204,16 @@ def test_a_shared_scope_reads_the_forces_table_once_for_all_piers(monkeypatch, t
     assert calls == [["PA"], None]  # one read of the whole table inside the scope
     assert Path(tmp_path / "a.csv").read_bytes() == Path(tmp_path / "alone.csv").read_bytes()  # same rows, same order
     assert a["rows"] == alone["rows"] == 2 and b["rows"] == 1 and b["piers"] == ["PB"]
+
+
+def test_the_biaxial_screen_agrees_with_the_full_check():
+    walls = list(_walls().values())[:10]
+    for scale, m2 in ((1.0, 1.0), (1.4, 30.0)):
+        forces = [{**f, "m2": f["m2"] * m2} for f in _forces(scale)]
+        sections = [json.dumps(w.section()) for w in walls]
+        screened = core.biaxial_first_failures(sections, walls[0].material, forces, SIGNS)
+        for w, first, alone in zip(walls, screened, [core.biaxial_first_failure(w, forces, SIGNS) for w in walls]):
+            full = core.check_biaxial_signs(w, forces, SIGNS)
+            failing = [i for i in range(len(forces)) if any(not full[sg]["checks"][i]["inside"] for sg in SIGNS)]
+            assert first == alone == (failing[0] if failing else None)
+            assert (first is None) == all(full[sg]["passes"] for sg in SIGNS)
