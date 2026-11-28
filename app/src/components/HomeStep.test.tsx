@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Analysis, AutocadOutcome, EtabsDesign, EtabsStatus, Wall } from "../types";
+import { soles } from "../budget";
+import type { Analysis, AutocadOutcome, EtabsDesign, EtabsStatus, SavedDesign, Wall } from "../types";
 import { buildingFixture } from "./buildingFixture";
 import { avisosOf, HomeStep, layoutLine, maxDc, pierOk, type HomeEngine } from "./HomeStep";
 
@@ -40,9 +41,11 @@ function engineWith(over: Partial<HomeEngine> = {}): HomeEngine {
     pickFolder: vi.fn(async () => "C:\\otra"),
     autocadDrawDraft: vi.fn(async () => outcome),
     exportIfc: vi.fn(async (_d, out) => ({ path: out, storeys: 5, walls: 7, bars: 900, columns: 10, beams: 20, slabs: 5 })),
-    pickIfcPath: vi.fn(async () => "C:\\out\\edificio.ifc"),
-    diagrams: vi.fn(async () => "C:\\out\\diagramas_interaccion.html"),
-    openPage: vi.fn(async () => {}),
+    diagrams: vi.fn(async () => "C:\\obra\\diseno\\diagramas_interaccion.html"),
+    savedDesign: vi.fn(async () => null),
+    openFile: vi.fn(async () => {}),
+    precios: vi.fn(async () => ({ acero: 4.1, concreto: 295, bombeo: 38, bombeo_on: false })),
+    savePrecios: vi.fn(async () => {}),
     loadWall: vi.fn(async () => ({ wall, analysis })),
     ...over,
   };
@@ -294,13 +297,13 @@ describe("action buttons", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("AutoCAD no responde");
   });
 
-  it("exports the IFC with the ETABS context, asking where to save it", async () => {
+  it("writes the IFC with the ETABS context into the design folder and shows it, without asking where", async () => {
     const engine = engineWith();
     await designed(engine);
     fireEvent.click(screen.getByRole("button", { name: "Exportar Revit (IFC)" }));
-    expect(await screen.findByText(/IFC guardado en C:\\out\\edificio\.ifc/)).toBeTruthy();
-    expect(engine.pickIfcPath).toHaveBeenCalled();
-    expect(engine.exportIfc).toHaveBeenCalledWith("C:\\obra\\diseno", "C:\\out\\edificio.ifc", true);
+    expect(await screen.findByText(/IFC guardado en C:\\obra\\diseno\\edificio_completo\.ifc/)).toBeTruthy();
+    expect(engine.exportIfc).toHaveBeenCalledWith("C:\\obra\\diseno", "C:\\obra\\diseno\\edificio_completo.ifc", true);
+    await waitFor(() => expect(engine.openFile).toHaveBeenCalledWith("C:\\obra\\diseno", "C:\\obra\\diseno\\edificio_completo.ifc", true));
   });
 
   it("falls back to the walls alone when there is no ETABS geometry next to the design", async () => {
@@ -311,22 +314,14 @@ describe("action buttons", () => {
     await designed(engineWith({ exportIfc }));
     fireEvent.click(screen.getByRole("button", { name: "Exportar Revit (IFC)" }));
     expect(await screen.findByText(/7 muros, 900 barras\./)).toBeTruthy();
-    expect(exportIfc).toHaveBeenLastCalledWith("C:\\obra\\diseno", "C:\\out\\edificio.ifc");
+    expect(exportIfc).toHaveBeenLastCalledWith("C:\\obra\\diseno", "C:\\obra\\diseno\\edificio_completo.ifc");
   });
 
-  it("does nothing when the engineer cancels the IFC dialog", async () => {
-    const engine = engineWith({ pickIfcPath: vi.fn(async () => null) });
-    await designed(engine);
-    fireEvent.click(screen.getByRole("button", { name: "Exportar Revit (IFC)" }));
-    await waitFor(() => expect(engine.pickIfcPath).toHaveBeenCalled());
-    expect(engine.exportIfc).not.toHaveBeenCalled();
-  });
-
-  it("writes the diagrams of the design folder and opens the page", async () => {
+  it("writes the diagrams of the design folder once and opens the page", async () => {
     const engine = engineWith();
     await designed(engine);
     fireEvent.click(screen.getByRole("button", { name: "Diagramas" }));
-    await waitFor(() => expect(engine.openPage).toHaveBeenCalledWith("C:\\out\\diagramas_interaccion.html"));
+    await waitFor(() => expect(engine.openFile).toHaveBeenCalledWith("C:\\obra\\diseno", "C:\\obra\\diseno\\diagramas_interaccion.html"));
     expect(engine.diagrams).toHaveBeenCalledWith("C:\\obra\\diseno");
   });
 
@@ -334,5 +329,155 @@ describe("action buttons", () => {
     const props = mount(engineWith());
     fireEvent.click(screen.getByRole("button", { name: /Avanzado/ }));
     expect(props.onAdvanced).toHaveBeenCalled();
+  });
+});
+
+// ---- the last design, shown at once ----
+
+const DIR = "D:\\obra\\diseno_ingeniero";
+const saved: SavedDesign = {
+  design: { ...buildingFixture, out_dir: DIR }, modified_ms: Date.UTC(2026, 4, 20, 15, 30),
+  diagrams: `${DIR}\\diagramas_interaccion.html`, ifc: `${DIR}\\edificio_completo.ifc`, dxf: `${DIR}\\detalles_placas_BORRADOR.dxf`,
+};
+
+describe("last design preloaded", () => {
+  it("shows the cards, totals and a discreet label at once, without running a design", async () => {
+    const engine = engineWith({ savedDesign: vi.fn(async () => saved) });
+    const props = mount(engine);
+    expect(await screen.findByLabelText("Placas diseñadas")).toBeTruthy();
+    expect(screen.getByText(/Último diseño ·/)).toBeTruthy();
+    expect(screen.getByText(/placas cumplen/)).toBeTruthy();
+    expect(props.onDesigned).toHaveBeenCalledWith(DIR); // so the 3D model reads the same folder
+    expect(engine.design).not.toHaveBeenCalled();
+    // the primary button stays, now as a redesign
+    await waitFor(() => expect(screen.getByRole("button", { name: "Diseñar de nuevo" }).hasAttribute("disabled")).toBe(false));
+  });
+
+  it("keeps the preloaded cards when ETABS is read afterwards", async () => {
+    mount(engineWith({ savedDesign: vi.fn(async () => saved) }));
+    await screen.findByLabelText("Placas diseñadas");
+    await screen.findByText(/analizado/);
+    expect(screen.getByLabelText("Placas diseñadas")).toBeTruthy();
+  });
+
+  it("starts empty when nothing can be read", async () => {
+    mount(engineWith({ savedDesign: vi.fn(async () => { throw new Error("roto"); }) }));
+    await screen.findByText(/analizado/);
+    expect(screen.queryByLabelText("Placas diseñadas")).toBeNull();
+    expect(screen.getByRole("button", { name: "Diseñar edificio" })).toBeTruthy();
+  });
+
+  it("opens the diagrams that already exist without generating them again", async () => {
+    const engine = engineWith({ savedDesign: vi.fn(async () => saved) });
+    mount(engine);
+    await screen.findByLabelText("Placas diseñadas");
+    fireEvent.click(screen.getByRole("button", { name: "Diagramas" }));
+    await waitFor(() => expect(engine.openFile).toHaveBeenCalledWith(DIR, saved.diagrams));
+    expect(engine.diagrams).not.toHaveBeenCalled();
+  });
+
+  it("shows the IFC that already exists and only writes it again from the small regenerate button", async () => {
+    const engine = engineWith({ savedDesign: vi.fn(async () => saved) });
+    mount(engine);
+    await screen.findByLabelText("Placas diseñadas");
+    fireEvent.click(screen.getByRole("button", { name: "Exportar Revit (IFC)" }));
+    await waitFor(() => expect(engine.openFile).toHaveBeenCalledWith(DIR, saved.ifc, true));
+    expect(engine.exportIfc).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Regenerar IFC" }));
+    await waitFor(() => expect(engine.exportIfc).toHaveBeenCalledWith(DIR, `${DIR}\\edificio_completo.ifc`, true));
+  });
+
+  it("opens the 3D model on the saved folder", async () => {
+    const props = mount(engineWith({ savedDesign: vi.fn(async () => saved) }));
+    await screen.findByLabelText("Placas diseñadas");
+    fireEvent.click(screen.getByRole("button", { name: "Ver edificio 3D" }));
+    expect(props.onShow3D).toHaveBeenCalledWith(DIR);
+  });
+
+  it("offers Abrir DXF with the existing file when AutoCAD cannot draw", async () => {
+    const engine = engineWith({ savedDesign: vi.fn(async () => saved), autocadDrawDraft: vi.fn(async () => { throw new Error("AutoCAD no abierto."); }) });
+    mount(engine);
+    await screen.findByLabelText("Placas diseñadas");
+    fireEvent.click(screen.getByRole("button", { name: "Dibujar en AutoCAD" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Abrir DXF" }));
+    await waitFor(() => expect(engine.openFile).toHaveBeenCalledWith(DIR, saved.dxf));
+  });
+
+  it("offers Abrir DXF when AutoCAD is closed and a DXF was written instead", async () => {
+    const dxfOutcome: AutocadOutcome = { ...outcome, mode: "dxf", autocad_open: false, dxf: `${DIR}\\nuevo.dxf`, message: "AutoCAD cerrado: DXF escrito." };
+    const engine = engineWith({ savedDesign: vi.fn(async () => saved), autocadDrawDraft: vi.fn(async () => dxfOutcome) });
+    mount(engine);
+    await screen.findByLabelText("Placas diseñadas");
+    fireEvent.click(screen.getByRole("button", { name: "Dibujar en AutoCAD" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Abrir DXF" }));
+    await waitFor(() => expect(engine.openFile).toHaveBeenCalledWith(DIR, `${DIR}\\nuevo.dxf`));
+  });
+
+  it("forgets the files of the earlier design after designing again (they are stale)", async () => {
+    const engine = engineWith({ savedDesign: vi.fn(async () => saved) });
+    mount(engine);
+    await screen.findByLabelText("Placas diseñadas");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Diseñar de nuevo" }).hasAttribute("disabled")).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Diseñar de nuevo" }));
+    await waitFor(() => expect(engine.design).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByText(/Último diseño ·/)).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Diagramas" }));
+    await waitFor(() => expect(engine.diagrams).toHaveBeenCalled()); // generated again, not the old page
+    expect(screen.queryByRole("button", { name: "Regenerar IFC" })).toBeNull();
+  });
+});
+
+describe("budget card", () => {
+  const withQuantities = (): SavedDesign => {
+    const design = structuredClone(saved.design);
+    for (const p of design.piers) for (const g of p.groups) if (g.found && g.steel) g.steel = { total_kg: 1000, concrete_m3: 2 };
+    return { ...saved, design };
+  };
+  const found = buildingFixture.piers.flatMap((p) => p.groups).filter((g) => g.found && g.steel).length;
+
+  it("prices the design with the reference prices, thousands separators and the sources in tooltips", async () => {
+    mount(engineWith({ savedDesign: vi.fn(async () => withQuantities()) }));
+    const card = await screen.findByLabelText("Presupuesto");
+    const kg = found * 1000;
+    const m3 = found * 2;
+    expect(within(card).getByLabelText("Subtotal acero").textContent).toBe(soles(kg * 4.1));
+    expect(within(card).getByLabelText("Subtotal concreto").textContent).toBe(soles(m3 * 295));
+    expect(within(card).getByLabelText("Total del presupuesto").textContent).toBe(soles(kg * 4.1 + m3 * 295));
+    expect(within(card).getByText(/Precios referenciales 2026 \(material, con IGV\); edítalos/)).toBeTruthy();
+    expect(within(card).getByLabelText("Precio del acero (S/ por kg)").closest("label")?.getAttribute("title")).toMatch(/Aceros Arequipa/);
+    expect(within(card).getByLabelText("Precio del concreto (S/ por m³)").closest("label")?.getAttribute("title")).toMatch(/concreteras\.pe/);
+  });
+
+  it("recalculates and remembers an edited price, and adds pumping only when it is on", async () => {
+    const engine = engineWith({ savedDesign: vi.fn(async () => withQuantities()) });
+    mount(engine);
+    const card = await screen.findByLabelText("Presupuesto");
+    fireEvent.change(within(card).getByLabelText("Precio del acero (S/ por kg)"), { target: { value: "5" } });
+    expect(within(card).getByLabelText("Subtotal acero").textContent).toBe(soles(found * 1000 * 5));
+    await waitFor(() => expect(engine.savePrecios).toHaveBeenLastCalledWith({ acero: 5, concreto: 295, bombeo: 38, bombeo_on: false }));
+    expect((within(card).getByLabelText("Precio del bombeo (S/ por m³)") as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(within(card).getByLabelText("Incluir bombeo"));
+    expect(within(card).getByLabelText("Subtotal bombeo").textContent).toBe(soles(found * 2 * 38));
+    await waitFor(() => expect(engine.savePrecios).toHaveBeenLastCalledWith({ acero: 5, concreto: 295, bombeo: 38, bombeo_on: true }));
+  });
+
+  it("starts from the prices remembered in settings", async () => {
+    mount(engineWith({ savedDesign: vi.fn(async () => withQuantities()), precios: vi.fn(async () => ({ acero: 4.5, concreto: 300, bombeo: 40, bombeo_on: false })) }));
+    const card = await screen.findByLabelText("Presupuesto");
+    await waitFor(() => expect((within(card).getByLabelText("Precio del acero (S/ por kg)") as HTMLInputElement).value).toBe("4.5"));
+  });
+});
+
+describe("Acerca de", () => {
+  it("opens a compact modal with the version and the rule of approval, and closes it", async () => {
+    mount(engineWith());
+    fireEvent.click(screen.getByRole("button", { name: "Acerca de" }));
+    const dialog = await screen.findByRole("dialog", { name: "Acerca de PlacaIA" });
+    expect(within(dialog).getAllByText(/E\.060 \/ E\.030/).length).toBeGreaterThan(0);
+    expect(within(dialog).getByText(/^v\d+\.\d+\.\d+/)).toBeTruthy();
+    expect(within(dialog).getByText("La IA propone, el ingeniero aprueba.")).toBeTruthy();
+    for (const t of ["Rust", "Python", "Tauri", "React", "MCP"]) expect(within(dialog).getByText(t)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cerrar" }));
+    expect(screen.queryByRole("dialog", { name: "Acerca de PlacaIA" })).toBeNull();
   });
 });

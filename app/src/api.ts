@@ -2,8 +2,9 @@
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { stampEvent, type LaunchInfo, type LiveEvent, type LiveRequest } from "./live";
+import { DEFAULT_PRECIOS } from "./budget";
 import type { BuildingModel, ContextInfo, IfcExport } from "./model3d/types";
-import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear, Proposal, RedesignOptions, Revision, Zone } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear, Proposal, RedesignOptions, Revision, Zone, SavedDesign, Precios } from "./types";
 
 export const desktop = isTauri();
 
@@ -327,6 +328,29 @@ export async function etabsDiagrams(dir: string): Promise<string> {
 export async function openReportPage(path: string): Promise<void> {
   needDesktop();
   return invoke<void>("open_report_page", { path });
+}
+
+/** Open a file of the design folder (.html, .dxf, .ifc) with the system's default program, or show it in the file manager. */
+export async function openDesignFile(dir: string, path: string, reveal = false): Promise<void> {
+  needDesktop();
+  return invoke<void>("open_design_file", { dir, path, reveal });
+}
+
+/** The last building design read back from its folder (the remembered one, else `fallback`); null when there is none. No ETABS needed. */
+export async function savedDesignLoad(fallback: string | null): Promise<SavedDesign | null> {
+  needDesktop();
+  return invoke<SavedDesign | null>("saved_design_load", { fallback });
+}
+
+/** Unit prices of the budget card (the reference values until edited). */
+export async function preciosGet(): Promise<Precios> {
+  if (!desktop) return DEFAULT_PRECIOS;
+  return invoke<Precios>("precios_get");
+}
+
+export async function preciosSet(precios: Precios): Promise<void> {
+  if (!desktop) return;
+  return invoke<void>("precios_set", { precios });
 }
 
 /** Read the geometry of the whole open ETABS model into the design folder (`modelo_etabs.json`). Read-only on the model. */

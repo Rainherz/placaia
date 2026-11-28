@@ -58,9 +58,10 @@ describe("ZapatasStep", () => {
   it("starts the program with the saved folder and then shows the iframe", async () => {
     const status = vi.fn(async () => false);
     const start = vi.fn(async () => undefined);
-    const e = engine({ status, start, config: vi.fn(async () => ({ url: URL_DEFAULT, dir: "D:\\zapatas" })) });
+    const e = engine({ status, start });
     render(<ZapatasStep desktop engine={e} />);
     await screen.findByText("La app de zapatas no está corriendo");
+    fireEvent.change(screen.getByLabelText("Carpeta del proyecto de zapatas"), { target: { value: "D:\\zapatas" } });
 
     fireEvent.click(screen.getByRole("button", { name: "Iniciar zapatas" }));
     await waitFor(() => expect(frame()).not.toBeNull());
@@ -102,5 +103,40 @@ describe("ZapatasStep", () => {
     expect(screen.getByText(/app de escritorio/)).toBeTruthy();
     expect(e.status).not.toHaveBeenCalled();
     expect(frame()).toBeNull();
+  });
+
+  it("starts the program by itself at startup when nothing answers and the project folder is saved", async () => {
+    const status = vi.fn(async () => false);
+    const start = vi.fn(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+    const phases: string[] = [];
+    const e = engine({ status, start, config: vi.fn(async () => ({ url: URL_DEFAULT, dir: "D:\\zapatas" })) });
+    render(<ZapatasStep desktop engine={e} onPhase={(p) => phases.push(p)} />);
+    await waitFor(() => expect(frame()).not.toBeNull());
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(phases).toContain("starting");
+    expect(phases[phases.length - 1]).toBe("up");
+  });
+
+  it("does not start anything when it is already running", async () => {
+    const start = vi.fn(async () => undefined);
+    const e = engine({ start, config: vi.fn(async () => ({ url: URL_DEFAULT, dir: "D:\\zapatas" })) });
+    render(<ZapatasStep desktop engine={e} />);
+    await waitFor(() => expect(frame()).not.toBeNull());
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("does not start anything without a saved folder, and shows the panel", async () => {
+    const start = vi.fn(async () => undefined);
+    render(<ZapatasStep desktop engine={engine({ status: vi.fn(async () => false), start })} />);
+    await screen.findByText("La app de zapatas no está corriendo");
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the panel with the reason when the automatic start fails", async () => {
+    const start = vi.fn(async () => { throw new Error("No se encontró Python"); });
+    const e = engine({ status: vi.fn(async () => false), start, config: vi.fn(async () => ({ url: URL_DEFAULT, dir: "D:\\zapatas" })) });
+    render(<ZapatasStep desktop engine={e} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("No se encontró Python");
+    expect(screen.getByRole("button", { name: "Iniciar zapatas" })).toBeTruthy();
   });
 });

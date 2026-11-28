@@ -41,12 +41,12 @@ export function Stepper({ current, reachable, onGo }: {
 
 /** Programs that run on their own and are only shown inside PlacaIA. They are not part of the numbered flow
  * and never touch it: they stay reachable at any time. */
-export function ToolTabs({ current, onGo }: { current: ViewId; onGo: (v: ViewId) => void }) {
+export function ToolTabs({ current, onGo, zapatas }: { current: ViewId; onGo: (v: ViewId) => void; zapatas?: "up" | "wait" }) {
   return (
     <nav className="stepper stepper-tools" aria-label="Programas externos">
       <button className="step" aria-current={current === "zapatas" ? "step" : undefined} onClick={() => onGo("zapatas")}>
         <span className="step-text">
-          <span className="step-label">Zapatas</span>
+          <span className="step-label">Zapatas{zapatas && <span className="state-dot" data-state={zapatas} aria-hidden="true" />}</span>
           <span className="step-hint">Programa externo</span>
         </span>
       </button>

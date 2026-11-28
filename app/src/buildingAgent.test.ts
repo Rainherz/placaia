@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildBuildingTools, buildingSystemPrompt } from "./assistant";
 import {
-  budgetOf, DEFAULT_PRICES, makeBuildingHost, NO_MODEL_HINT, QUICK_ACTIONS, quickIdOf, runQuickAction,
+  budgetView, makeBuildingHost, NO_MODEL_HINT, QUICK_ACTIONS, quickIdOf, runQuickAction,
   type Built, type DesignOutcome, type HomeAgentBridge, type HomeValues,
 } from "./buildingAgent";
+import { DEFAULT_PRECIOS, quantitiesOf } from "./budget";
 import { buildingFixture } from "./components/buildingFixture";
 import type { AutocadOutcome, EtabsDesign, EtabsDesignRequest, EtabsImprovement, EtabsStatus } from "./types";
 
@@ -24,24 +25,26 @@ const improvement = {
 } as unknown as EtabsImprovement;
 
 /** A host wired to mocks of the same engine calls the Inicio's buttons use. */
-function setup(over: { current?: Built | null; outcome?: DesignOutcome } = {}) {
+function setup(over: { current?: Built | null; outcome?: DesignOutcome; files?: { diagrams?: string; ifc?: string } } = {}) {
   const hasCurrent = "current" in over ? over.current ?? null : built;
+  const files: { diagrams: string | null; ifc: string | null; dxf: string | null } = { diagrams: over.files?.diagrams ?? null, ifc: over.files?.ifc ?? null, dxf: null };
   const bridge: HomeAgentBridge = {
     read: vi.fn(async () => status),
     status: () => status,
     values: () => values,
     current: () => hasCurrent,
     run: vi.fn(async () => over.outcome ?? { ok: true as const, ...built }),
+    files: () => files,
+    setFiles: vi.fn((patch: Partial<typeof files>) => { Object.assign(files, patch); }),
   };
   const engine = {
     autocadDrawDraft: vi.fn(async (_sections: string[]) => draft),
     exportIfc: vi.fn(async () => ({ path: "C:/x/edificio.ifc", storeys: 5, walls: 3, bars: 120 })),
-    pickIfcPath: vi.fn(async () => "C:/x/edificio.ifc" as string | null),
     diagrams: vi.fn(async () => "C:/out/diagramas.html"),
-    openPage: vi.fn(async () => {}),
+    openFile: vi.fn(async (_dir: string, _path: string, _reveal?: boolean) => {}),
     improve: vi.fn(async () => improvement),
   };
-  const deps = { show3D: vi.fn(), showZapatas: vi.fn(), prices: vi.fn(async () => DEFAULT_PRICES) };
+  const deps = { show3D: vi.fn(), showZapatas: vi.fn(), prices: vi.fn(async () => DEFAULT_PRECIOS) };
   const host = makeBuildingHost({ bridge: () => bridge, engine, ...deps });
   const onTool = vi.fn();
   const tools = buildBuildingTools({ host, onTool });
@@ -55,7 +58,7 @@ function setup(over: { current?: Built | null; outcome?: DesignOutcome } = {}) {
 
 const noBars = (json: string) => { expect(json).not.toMatch(/"bars"|"vertices"|"polygon"|"rects"|C:[\\/]/); };
 
-describe("budgetOf", () => {
+describe("budgetView (budget.ts)", () => {
   const withConcrete = (m3: (number | undefined)[]): EtabsDesign => {
     const groups = buildingFixture.piers.flatMap((p) => p.groups).filter((g) => g.found);
     const d = structuredClone(buildingFixture);
@@ -67,30 +70,30 @@ describe("budgetOf", () => {
   it("multiplies the design's kg and m3 by the unit prices", () => {
     const d = withConcrete([10]);
     const n = d.piers.flatMap((p) => p.groups).filter((g) => g.found).length;
-    const b = budgetOf(d, { acero: 4.1, concreto: 295 });
-    expect(b.steel_kg).toBeCloseTo(d.steel_total_kg, 1);
+    const b = budgetView(d, DEFAULT_PRECIOS);
+    expect(b.steel_kg).toBeGreaterThan(0);
     expect(b.concrete_m3).toBe(10 * n);
-    expect(b.steel_cost).toBeCloseTo(d.steel_total_kg * 4.1, 2);
+    expect(b.steel_cost).toBeCloseTo(quantitiesOf(d).steelKg * 4.1, 2);
     expect(b.concrete_cost).toBe(10 * n * 295);
-    expect(b.total).toBeCloseTo(d.steel_total_kg * 4.1 + 10 * n * 295, 2);
+    expect(b.total).toBeCloseTo(quantitiesOf(d).steelKg * 4.1 + 10 * n * 295, 2);
     expect(b.partial).toBe(false);
     expect(b.currency).toBe("S/");
   });
 
   it("uses the prices it is given", () => {
     const d = withConcrete([2]);
-    const a = budgetOf(d, { acero: 4.1, concreto: 295 });
-    const b = budgetOf(d, { acero: 5, concreto: 300 });
+    const a = budgetView(d, DEFAULT_PRECIOS);
+    const b = budgetView(d, { ...DEFAULT_PRECIOS, acero: 5, concreto: 300 });
     expect(b.total).toBeGreaterThan(a.total);
-    expect(b.prices).toEqual({ acero: 5, concreto: 300 });
+    expect(b.prices).toMatchObject({ acero: 5, concreto: 300 });
   });
 
   it("leaves concrete out and says so when the engine reported none", () => {
-    const b = budgetOf(buildingFixture, DEFAULT_PRICES);
+    const b = budgetView(buildingFixture, DEFAULT_PRECIOS);
     expect(b.concrete_m3).toBeNull();
     expect(b.concrete_cost).toBeNull();
     expect(b.partial).toBe(true);
-    expect(b.total).toBeCloseTo(buildingFixture.steel_total_kg * 4.1, 2);
+    expect(b.total).toBeCloseTo(quantitiesOf(buildingFixture).steelKg * 4.1, 2);
     expect(b.note).toMatch(/no reportó/);
   });
 
@@ -98,7 +101,7 @@ describe("budgetOf", () => {
     const d = withConcrete([3]);
     const first = d.piers.flatMap((p) => p.groups).find((g) => g.found)!;
     first.steel = { total_kg: first.steel?.total_kg ?? 0 };
-    const b = budgetOf(d, DEFAULT_PRICES);
+    const b = budgetView(d, DEFAULT_PRECIOS);
     expect(b.partial).toBe(true);
     expect(b.concrete_m3).not.toBeNull();
   });
@@ -165,8 +168,8 @@ describe("building tools", () => {
     const j = JSON.parse(await s.call("building_budget"));
     expect(s.deps.prices).toHaveBeenCalled();
     expect(j.steel_kg).toBeCloseTo(buildingFixture.steel_total_kg, 0);
-    expect(j.prices).toEqual({ acero: 4.1, concreto: 295 });
-    expect(j.total).toBeCloseTo(buildingFixture.steel_total_kg * 4.1, 1);
+    expect(j.prices).toMatchObject({ acero: 4.1, concreto: 295 });
+    expect(j.total).toBeCloseTo(quantitiesOf(buildingFixture).steelKg * 4.1, 1);
   });
 
   it("draw_autocad draws every found group as a draft, never the approved path", async () => {
@@ -181,25 +184,39 @@ describe("building tools", () => {
     expect(s.onTool.mock.calls[0][0].summary).toMatch(/BORRADOR - SIN APROBAR/);
   });
 
-  it("open_view opens the 3D, the diagrams, the footings and the IFC like the Inicio's buttons", async () => {
+  it("open_view opens the 3D, the diagrams and the footings like the Inicio's buttons", async () => {
     const s = setup();
     await s.call("open_view", { target: "edificio_3d" });
     expect(s.deps.show3D).toHaveBeenCalledWith("C:/out");
     await s.call("open_view", { target: "diagramas" });
     expect(s.engine.diagrams).toHaveBeenCalledWith("C:/out");
-    expect(s.engine.openPage).toHaveBeenCalledWith("C:/out/diagramas.html");
+    expect(s.engine.openFile).toHaveBeenCalledWith("C:/out", "C:/out/diagramas.html");
     await s.call("open_view", { target: "zapatas" });
     expect(s.deps.showZapatas).toHaveBeenCalled();
-    await s.call("open_view", { target: "revit_ifc" });
-    expect(s.engine.exportIfc).toHaveBeenCalledWith("C:/out", "C:/x/edificio.ifc", true);
   });
 
-  it("open_view rejects unknown targets and the IFC export stops when the engineer cancels the dialog", async () => {
-    const s = setup();
-    expect(await s.call("open_view", { target: "luna" })).toMatch(/ERROR: Vista no válida/);
-    s.engine.pickIfcPath.mockResolvedValueOnce(null);
+  it("revit_ifc opens the IFC already in the design folder, with no dialog", async () => {
+    const s = setup({ files: { ifc: "C:/out/edificio_completo.ifc", diagrams: "C:/out/d.html" } });
     await s.call("open_view", { target: "revit_ifc" });
     expect(s.engine.exportIfc).not.toHaveBeenCalled();
+    expect(s.engine.openFile).toHaveBeenCalledWith("C:/out", "C:/out/edificio_completo.ifc", true);
+    await s.call("open_view", { target: "diagramas" });
+    expect(s.engine.diagrams).not.toHaveBeenCalled();
+  });
+
+  it("revit_ifc writes edificio_completo.ifc into the folder only when it is missing", async () => {
+    const s = setup();
+    await s.call("open_view", { target: "revit_ifc" });
+    expect(s.engine.exportIfc).toHaveBeenCalledWith("C:/out", "C:/out/edificio_completo.ifc", true);
+    expect(s.bridge.setFiles).toHaveBeenCalledWith({ ifc: "C:/x/edificio.ifc" });
+    expect(s.engine.openFile).toHaveBeenCalledWith("C:/out", "C:/x/edificio.ifc", true);
+    await s.call("open_view", { target: "revit_ifc" }); // now it exists
+    expect(s.engine.exportIfc).toHaveBeenCalledTimes(1);
+  });
+
+  it("open_view rejects unknown targets and needs a design", async () => {
+    const s = setup();
+    expect(await s.call("open_view", { target: "luna" })).toMatch(/ERROR: Vista no válida/);
     expect(await setup({ current: null }).call("open_view", { target: "edificio_3d" })).toMatch(/ERROR/);
   });
 

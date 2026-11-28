@@ -454,6 +454,8 @@ pub struct ShearStory {
 pub struct Steel {
     #[serde(deserialize_with = "null_default")]
     pub total_kg: f64,
+    /// Concrete of the group in m³ (None: the engine did not report it).
+    pub concrete_m3: Option<f64>,
 }
 
 /// One story group of a pier: the layout the engine found (or why it found none) and its checks.
@@ -618,12 +620,15 @@ pub fn design(cli: &str, req: &DesignRequest) -> Result<DesignOutcome, String> {
         let (steel, complete, criterio) = (pier.steel_total_kg, pier.complete, pier.criterio.clone());
         return Ok(DesignOutcome { out_dir, piers: vec![pier], skipped: BTreeMap::new(), takeoff: None, steel_total_kg: steel, complete, criterio });
     }
-    let b: BuildingDoc = parse(doc)?;
+    Ok(building_outcome(out_dir, parse(doc)?))
+}
+
+fn building_outcome(out_dir: String, b: BuildingDoc) -> DesignOutcome {
     let piers = b.designed.into_iter().map(|(name, mut p)| {
         p.pier = name;
         p
     });
-    Ok(DesignOutcome {
+    DesignOutcome {
         out_dir,
         piers: piers.collect(),
         skipped: b.skipped,
@@ -631,7 +636,159 @@ pub fn design(cli: &str, req: &DesignRequest) -> Result<DesignOutcome, String> {
         steel_total_kg: b.steel_total_kg,
         complete: b.complete,
         criterio: b.criterio,
+    }
+}
+
+// ---- unit prices of the budget card ----------------------------------------------------------------
+
+const PRECIOS_KEY: &str = "precios";
+
+/// Unit prices (S/) the engineer edits on the home screen. Reference values; only the app multiplies them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Precios {
+    /// Steel, S/ per kg.
+    pub acero: f64,
+    /// Concrete f'c 280, S/ per m³.
+    pub concreto: f64,
+    /// Pumping, S/ per m³ (only counted when `bombeo_on`).
+    pub bombeo: f64,
+    pub bombeo_on: bool,
+}
+
+impl Default for Precios {
+    fn default() -> Self {
+        Precios { acero: 4.10, concreto: 295.0, bombeo: 38.0, bombeo_on: false }
+    }
+}
+
+pub fn read_precios(data_dir: &Path) -> Precios {
+    let doc = std::fs::read_to_string(data_dir.join(SETTINGS_FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    doc.and_then(|d| d.get(PRECIOS_KEY).cloned())
+        .and_then(|v| serde_json::from_value::<Precios>(v).ok())
+        .filter(|p| [p.acero, p.concreto, p.bombeo].iter().all(|v| v.is_finite() && *v >= 0.0))
+        .unwrap_or_default()
+}
+
+pub fn write_precios(data_dir: &Path, p: &Precios) -> Result<(), String> {
+    if ![p.acero, p.concreto, p.bombeo].iter().all(|v| v.is_finite() && *v >= 0.0) {
+        return Err("Los precios deben ser números mayores o iguales a 0.".into());
+    }
+    let value = serde_json::to_value(p).map_err(|e| e.to_string())?;
+    update_settings(data_dir, |doc| {
+        doc.insert(PRECIOS_KEY.into(), value);
     })
+}
+
+// ---- the last design, read back from its folder (no ETABS, no engine run) -----------------------
+
+const LAST_DESIGN_KEY: &str = "last_design_dir";
+/// The building result the engine writes into the output folder of a design.
+pub const BUILDING_RESULT: &str = "resultado_building.json";
+const DIAGRAMS_PAGE: &str = "diagramas_interaccion.html";
+const BUILDING_IFC: &str = "edificio_completo.ifc";
+
+/// Output folder of the last building design (blank: none remembered).
+pub fn read_last_design_dir(data_dir: &Path) -> Option<String> {
+    read_string_setting(data_dir, LAST_DESIGN_KEY).map(|d| d.trim().to_string()).filter(|d| !d.is_empty())
+}
+
+pub fn write_last_design_dir(data_dir: &Path, dir: &str) -> Result<(), String> {
+    let dir = dir.trim();
+    if dir.is_empty() {
+        return Err("Elige la carpeta de salida del diseño.".into());
+    }
+    update_settings(data_dir, |doc| {
+        doc.insert(LAST_DESIGN_KEY.into(), Value::String(dir.into()));
+    })
+}
+
+/// A design read back from its folder, with what was already generated next to it.
+#[derive(Debug, Clone, Serialize)]
+pub struct SavedDesign {
+    pub design: DesignOutcome,
+    /// When `resultado_building.json` was written (ms since the Unix epoch).
+    pub modified_ms: Option<u64>,
+    /// Paths of files already in the folder (None: not generated yet).
+    pub diagrams: Option<String>,
+    pub ifc: Option<String>,
+    pub dxf: Option<String>,
+}
+
+fn existing(dir: &Path, name: &str) -> Option<String> {
+    let p = dir.join(name);
+    p.is_file().then(|| p.to_string_lossy().into_owned())
+}
+
+/// The first DXF of the folder named like the engine's drawings (`detalles_placas*.dxf`).
+fn find_dxf(dir: &Path) -> Option<String> {
+    let mut found: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| {
+            let l = n.to_lowercase();
+            l.starts_with("detalles_placas") && l.ends_with(".dxf")
+        })
+        .collect();
+    found.sort();
+    found.first().and_then(|n| existing(dir, n))
+}
+
+/// Read `resultado_building.json` of a design folder. `Ok(None)`: the folder has no result (yet).
+pub fn read_saved_design(dir: &str) -> Result<Option<SavedDesign>, String> {
+    let folder = Path::new(dir.trim());
+    let file = folder.join(BUILDING_RESULT);
+    if dir.trim().is_empty() || !file.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("No se pudo leer {}: {e}", file.display()))?;
+    let doc: Value = serde_json::from_str(&text).map_err(|e| format!("{BUILDING_RESULT} no es un JSON válido: {e}"))?;
+    let modified_ms = std::fs::metadata(&file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
+    Ok(Some(SavedDesign {
+        design: building_outcome(dir.trim().to_string(), parse(doc)?),
+        modified_ms,
+        diagrams: existing(folder, DIAGRAMS_PAGE),
+        ifc: existing(folder, BUILDING_IFC),
+        dxf: find_dxf(folder),
+    }))
+}
+
+/// The saved design of the remembered folder, else of `fallback` (the folder the webview remembered).
+pub fn load_saved_design(data_dir: &Path, fallback: Option<&str>) -> Result<Option<SavedDesign>, String> {
+    let dirs = read_last_design_dir(data_dir).into_iter().chain(fallback.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()));
+    for dir in dirs {
+        if let Some(saved) = read_saved_design(&dir)? {
+            return Ok(Some(saved));
+        }
+    }
+    Ok(None)
+}
+
+/// A file of the design folder the app may hand to the operating system: `.html`, `.dxf` or `.ifc`, existing,
+/// and really inside `dir` (links and `..` are resolved before comparing).
+pub fn checked_design_file(dir: &str, path: &str) -> Result<std::path::PathBuf, String> {
+    let (dir, path) = (dir.trim(), path.trim());
+    let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !matches!(ext.as_str(), "html" | "htm" | "dxf" | "ifc") {
+        return Err("Solo se abren archivos .html, .dxf o .ifc generados por el diseño.".into());
+    }
+    if dir.is_empty() {
+        return Err("Elige la carpeta de salida del diseño.".into());
+    }
+    let root = std::fs::canonicalize(dir).map_err(|_| format!("No existe la carpeta {dir}."))?;
+    let file = std::fs::canonicalize(path).map_err(|_| format!("No existe el archivo {path}."))?;
+    if !file.is_file() {
+        return Err(format!("No existe el archivo {path}."));
+    }
+    if !file.starts_with(&root) {
+        return Err("El archivo no está en la carpeta del diseño: no se abre.".into());
+    }
+    Ok(file)
 }
 
 
@@ -1435,5 +1592,113 @@ mod cli_path_tests {
     fn a_saved_model_path_falls_back_to_the_cli_on_path() {
         let info = super::resolve_cli(None, Some(r"D:\datos\EDIF.EDB"));
         assert_eq!(info.program, "placaia");
+    }
+}
+
+#[cfg(test)]
+mod saved_design_tests {
+    use super::*;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("placaia_saved_{}_{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const RESULT: &str = r#"{"model":"m.EDB","designed":{"PX-A":{"found":true,"complete":true,"steel_total_kg":1500.5,"groups":[]},
+        "PY-C":{"found":true,"complete":false,"steel_total_kg":900.0,"groups":[]}},
+        "skipped":{"C1":"columna"},"steel_total_kg":2400.5,"complete":false}"#;
+
+    #[test]
+    fn a_design_folder_is_read_back_with_its_cards_and_the_files_already_there() {
+        let dir = temp("read");
+        std::fs::write(dir.join(BUILDING_RESULT), RESULT).unwrap();
+        std::fs::write(dir.join("diagramas_interaccion.html"), "<html/>").unwrap();
+        std::fs::write(dir.join("detalles_placas_BORRADOR.dxf"), "0").unwrap();
+        let saved = read_saved_design(dir.to_str().unwrap()).unwrap().expect("a saved design");
+        let names: Vec<&str> = saved.design.piers.iter().map(|p| p.pier.as_str()).collect();
+        assert_eq!(names, ["PX-A", "PY-C"]);
+        assert_eq!(saved.design.steel_total_kg, 2400.5);
+        assert_eq!(saved.design.skipped.get("C1").map(String::as_str), Some("columna"));
+        assert_eq!(saved.design.out_dir, dir.to_str().unwrap());
+        assert!(saved.modified_ms.is_some());
+        assert!(saved.diagrams.as_deref().is_some_and(|p| p.ends_with("diagramas_interaccion.html")));
+        assert!(saved.dxf.as_deref().is_some_and(|p| p.ends_with("detalles_placas_BORRADOR.dxf")));
+        assert!(saved.ifc.is_none(), "no IFC was generated");
+    }
+
+    #[test]
+    fn a_folder_without_a_result_or_with_a_broken_one_is_told_apart() {
+        let dir = temp("none");
+        assert!(read_saved_design(dir.to_str().unwrap()).unwrap().is_none());
+        assert!(read_saved_design("  ").unwrap().is_none());
+        std::fs::write(dir.join(BUILDING_RESULT), "{no es json").unwrap();
+        assert!(read_saved_design(dir.to_str().unwrap()).unwrap_err().contains("no es un JSON válido"));
+    }
+
+    #[test]
+    fn the_remembered_folder_wins_and_the_fallback_is_used_when_it_has_no_result() {
+        let data = temp("data");
+        let remembered = temp("remembered");
+        let fallback = temp("fallback");
+        std::fs::write(fallback.join(BUILDING_RESULT), RESULT).unwrap();
+        assert_eq!(read_last_design_dir(&data), None);
+        write_last_design_dir(&data, remembered.to_str().unwrap()).unwrap();
+        assert_eq!(read_last_design_dir(&data).as_deref(), remembered.to_str());
+        // the remembered folder has no result: the fallback answers
+        let saved = load_saved_design(&data, fallback.to_str()).unwrap().unwrap();
+        assert_eq!(saved.design.out_dir, fallback.to_str().unwrap());
+        std::fs::write(remembered.join(BUILDING_RESULT), RESULT.replace("1500.5", "1")).unwrap();
+        let saved = load_saved_design(&data, fallback.to_str()).unwrap().unwrap();
+        assert_eq!(saved.design.out_dir, remembered.to_str().unwrap());
+        assert!(load_saved_design(&temp("empty-data"), None).unwrap().is_none());
+        assert!(write_last_design_dir(&data, " ").is_err());
+    }
+
+    #[test]
+    fn prices_default_to_the_reference_values_then_round_trip_and_refuse_bad_numbers() {
+        let dir = temp("precios");
+        assert_eq!(read_precios(&dir), Precios { acero: 4.10, concreto: 295.0, bombeo: 38.0, bombeo_on: false });
+        std::fs::write(dir.join(SETTINGS_FILE), r#"{"placaia_cli":"x"}"#).unwrap();
+        let edited = Precios { acero: 4.5, concreto: 310.0, bombeo: 40.0, bombeo_on: true };
+        write_precios(&dir, &edited).unwrap();
+        assert_eq!(read_precios(&dir), edited);
+        assert!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap().contains("placaia_cli"), "other settings are kept");
+        assert!(write_precios(&dir, &Precios { acero: -1.0, ..edited.clone() }).is_err());
+        assert!(write_precios(&dir, &Precios { concreto: f64::NAN, ..edited.clone() }).is_err());
+        assert_eq!(read_precios(&dir), edited, "a refused price saves nothing");
+    }
+
+    #[test]
+    fn the_concrete_of_each_group_survives_the_read_back() {
+        let dir = temp("concrete");
+        let doc = RESULT.replace(r#""groups":[]}"#, r#""groups":[{"stories":["N1"],"found":true,"steel":{"total_kg":10.0,"concrete_m3":1.68,"kg_per_m3":6.0}}]}"#);
+        std::fs::write(dir.join(BUILDING_RESULT), doc).unwrap();
+        let saved = read_saved_design(dir.to_str().unwrap()).unwrap().unwrap();
+        let steel = saved.design.piers[0].groups[0].steel.as_ref().unwrap();
+        assert_eq!((steel.total_kg, steel.concrete_m3), (10.0, Some(1.68)));
+    }
+
+    #[test]
+    fn only_html_dxf_and_ifc_files_inside_the_design_folder_are_opened() {
+        let dir = temp("open");
+        let outside = temp("outside");
+        for name in ["a.html", "b.dxf", "c.IFC", "d.exe", "e.json"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        std::fs::write(outside.join("fuera.html"), "x").unwrap();
+        let d = dir.to_str().unwrap();
+        for ok in ["a.html", "b.dxf", "c.IFC"] {
+            assert!(checked_design_file(d, dir.join(ok).to_str().unwrap()).is_ok(), "{ok}");
+        }
+        for bad in ["d.exe", "e.json"] {
+            assert!(checked_design_file(d, dir.join(bad).to_str().unwrap()).unwrap_err().contains("Solo se abren"), "{bad}");
+        }
+        assert!(checked_design_file(d, outside.join("fuera.html").to_str().unwrap()).unwrap_err().contains("no está en la carpeta"));
+        let sneaky = dir.join("..").join(outside.file_name().unwrap()).join("fuera.html");
+        assert!(checked_design_file(d, sneaky.to_str().unwrap()).unwrap_err().contains("no está en la carpeta"));
+        assert!(checked_design_file(d, dir.join("falta.html").to_str().unwrap()).unwrap_err().contains("No existe"));
+        assert!(checked_design_file("", dir.join("a.html").to_str().unwrap()).is_err());
     }
 }

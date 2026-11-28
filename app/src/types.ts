@@ -214,7 +214,7 @@ export interface EtabsGroup {
   boundary_needed_cm: number; cores_failing_hx: unknown[];
   /** Warnings of the design criterion for this group. */
   advertencias?: CriterioAdvertencia[];
-  steel: { total_kg: number } | null;
+  steel: { total_kg: number; concrete_m3?: number | null } | null;
   /** PlacaIA section file of the group: what "Abrir" loads. */
   section: string | null; dxf: string | null; memoria: string | null;
 }
@@ -233,6 +233,14 @@ export interface EtabsDesign {
   /** Criterion block of the whole design: profile, criteria applied, warnings of every wall. */
   criterio?: CriterioBlock | null;
 }
+
+/** The last design read back from its folder, with the files already generated next to it (null: not yet). */
+export interface SavedDesign {
+  design: EtabsDesign; modified_ms: number | null; diagrams: string | null; ifc: string | null; dxf: string | null;
+}
+
+/** Unit prices of the budget card, in S/. */
+export interface Precios { acero: number; concreto: number; bombeo: number; bombeo_on: boolean }
 
 /** Why a way of designing the pier is offered. `requires_engineer_decision`: Mua criterion and section changes are
  * the engineer's call; PlacaIA lists them and never picks. */

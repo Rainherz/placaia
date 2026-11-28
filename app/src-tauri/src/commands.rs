@@ -152,8 +152,41 @@ pub async fn etabs_displacement(app: tauri::AppHandle, pier: String, cases: Vec<
 
 #[tauri::command]
 pub async fn etabs_design(app: tauri::AppHandle, request: etabs::DesignRequest) -> Result<etabs::DesignOutcome, String> {
-    let cli = etabs::current_cli(&data_dir(&app)?);
-    off_ui(move || etabs::design(&cli.program, &request)).await
+    let dir = data_dir(&app)?;
+    let cli = etabs::current_cli(&dir);
+    let whole_building = request.pier.as_deref().map(str::trim).is_none_or(str::is_empty);
+    let out = off_ui(move || etabs::design(&cli.program, &request)).await?;
+    if whole_building {
+        let _ = etabs::write_last_design_dir(&dir, &out.out_dir); // best effort: the next start opens on it
+    }
+    Ok(out)
+}
+
+/// The last building design, read back from its folder: the remembered one, else `fallback`. `None` when there is
+/// none. No ETABS and no engine run: it only parses `resultado_building.json`.
+#[tauri::command]
+pub async fn saved_design_load(app: tauri::AppHandle, fallback: Option<String>) -> Result<Option<etabs::SavedDesign>, String> {
+    let dir = data_dir(&app)?;
+    off_ui(move || etabs::load_saved_design(&dir, fallback.as_deref())).await
+}
+
+/// Unit prices of the budget card (the reference values until the engineer edits them).
+#[tauri::command]
+pub fn precios_get(app: tauri::AppHandle) -> Result<etabs::Precios, String> {
+    Ok(etabs::read_precios(&data_dir(&app)?))
+}
+
+#[tauri::command]
+pub fn precios_set(app: tauri::AppHandle, precios: etabs::Precios) -> Result<(), String> {
+    etabs::write_precios(&data_dir(&app)?, &precios)
+}
+
+/// Open a file of the design folder (`.html`, `.dxf`, `.ifc`) with the system's default program, or show it selected
+/// in the file manager (`reveal`). Anything else, or outside the folder, is refused.
+#[tauri::command]
+pub fn open_design_file(dir: String, path: String, reveal: Option<bool>) -> Result<(), String> {
+    let file = etabs::checked_design_file(&dir, &path)?;
+    zapatas::spawn_open(&file, reveal.unwrap_or(false))
 }
 
 fn with_project_mut<T>(state: &State<'_, AppState>, f: impl FnOnce(&mut Project) -> Result<T, String>) -> Result<T, String> {

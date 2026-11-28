@@ -269,23 +269,37 @@ pub fn open_file(path: &str) -> Result<(), String> {
     if !p.is_file() {
         return Err(format!("No existe el archivo {path}."));
     }
+    spawn_open(p, false)
+}
+
+/// Hand a validated local file to the operating system: its default program, or (`reveal`) the file
+/// shown selected in the file manager. The caller has already checked the path.
+pub(crate) fn spawn_open(path: &Path, reveal: bool) -> Result<(), String> {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
         let mut c = Command::new("explorer");
-        c.arg(path).creation_flags(0x0800_0000);
+        if reveal {
+            c.arg(format!("/select,{}", path.display()));
+        } else {
+            c.arg(path);
+        }
+        c.creation_flags(0x0800_0000);
         c
     };
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = Command::new("open");
+        if reveal {
+            c.arg("-R");
+        }
         c.arg(path);
         c
     };
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let mut cmd = {
         let mut c = Command::new("xdg-open");
-        c.arg(path);
+        c.arg(if reveal { path.parent().unwrap_or(path) } else { path });
         c
     };
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
