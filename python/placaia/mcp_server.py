@@ -496,12 +496,15 @@ def optimize_layout(
     pier: str, story: str, etabs_path: str, out_path: str, stories: list[str] | None = None,
     grid: dict | None = None, cover: float = 6.0, fy: float = 4200.0,
     signs: list[Sign] | None = None, strategy: Literal["cost_ordered", "exhaustive"] = "cost_ordered",
+    biaxial: bool = True,
 ) -> dict:
     """Cheapest reinforcement layout (by steel weight) of `pier` that passes the P-M check for
     every combination of `stories` (default: `story`) with every sign in `signs` (default both,
-    while the engineer has not confirmed the moment sign). Geometry comes from the open ETABS
-    model; `grid` overrides the candidate bars, lengths and spacings. Saves the winner as a
-    section file. It does not size shear steel nor boundary-element length: check those next."""
+    while the engineer has not confirmed the moment sign). With biaxial (default) the winner must
+    also pass the biaxial M2-M3 check: candidates passing the axis checks are tried in cost order.
+    Geometry comes from the open ETABS model; `grid` overrides the candidate bars, lengths and
+    spacings. Saves the winner as a section file. It does not size shear steel nor
+    boundary-element length: check those next."""
     group = list(stories) if stories else [story]
     segs, angle, fc = etabs_section.read_segments(etabs_live.connect(), pier, story)
     forces = [f for f in _forces(etabs_path, pier) if f["story"] in group]
@@ -510,18 +513,29 @@ def optimize_layout(
     layouts = {_layout_id(lay): lay for lay in _layouts(grid, cover)}
     walls = {k: etabs_section.build_wall(segs, angle, fc, fy, lay) for k, lay in layouts.items()}
     cands = [{"id": k, "cost": round(w.steel_area * STEEL_KG_PER_CM2_M, 6), "section": w} for k, w in walls.items()]
-    res = opt.optimize(cands, forces, next(iter(walls.values())).material,
-                       signs=tuple(signs or ("as_exported", "inverted")), strategy=strategy)
-    best = res.get("best")
+    sign_list = tuple(signs or ("as_exported", "inverted"))
+    res = opt.optimize(cands, forces, next(iter(walls.values())).material, signs=sign_list,
+                       strategy="exhaustive" if biaxial else strategy)
+    best, biaxial_dc, tried = res.get("best"), None, 0
+    if best and biaxial:
+        best = None
+        for row in sorted((r for r in res["table"] if r["passes"]), key=lambda r: (r["cost"], r["id"])):
+            tried += 1
+            dc = {sg: core.check_biaxial(walls[row["id"]], forces, sign=sg)["max_demand_capacity"] for sg in sign_list}
+            if max(dc.values()) <= 1.0:
+                best, biaxial_dc = row, dc
+                break
     if not best:
-        return {"found": False, "evaluated": res["evaluated"], "total": res["total"], "stories": group}
+        return {"found": False, "evaluated": res["evaluated"], "total": res["total"], "stories": group,
+                "biaxial_tried": tried}
     lay = layouts[best["id"]]
     built = etabs_build_section(out_path, pier, story, lay.core_bar, lay.core_length, lay.core_spacing,
                                 lay.web_bar, lay.web_spacing, cover, fy, stories=group)
     return {"found": True, "layout": etabs_section.layout_dict(lay), "steel_kg_per_m": best["cost"],
             "max_demand_capacity": best["max_demand_capacity"], "per_sign": best["per_sign"],
             "evaluated": res["evaluated"], "total": res["total"], "section": built["path"],
-            "section_sha256": built["sha256"], "stories": group}
+            "section_sha256": built["sha256"], "stories": group,
+            "biaxial_demand_capacity": biaxial_dc, "biaxial_tried": tried}
 
 
 @mcp.tool()
@@ -832,7 +846,8 @@ def design_building(
         designed[pier] = {"complete": res["complete"], "found": res["found"], "run_id": res["run_id"],
                           "steel_total_kg": res["steel_total_kg"], "infeasible_stories": res.get("infeasible_stories"),
                           "groups": [{k: g.get(k) for k in ("title", "stories", "layout", "max_demand_capacity",
-                                                              "shear_ok", "cores_failing_hx", "steel")} for g in res["groups"]]}
+                                                              "biaxial_demand_capacity", "biaxial_ok", "shear_ok",
+                                                              "cores_failing_hx", "steel")} for g in res["groups"]]}
         for g in res["groups"]:
             if g.get("found"):
                 rows.append({"pier": pier, "title": g["title"], **g["steel"],

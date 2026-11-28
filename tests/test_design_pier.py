@@ -51,7 +51,7 @@ def test_design_pier_end_to_end(fake_etabs):
     assert covered == STORIES  # consecutive groups cover every story once
     for g in res["groups"]:
         assert g["flexure_ok"] and g["boundary_needed_cm"] <= g["layout"]["core_length"]
-        assert "biaxial_ok" in g and all(v > 0 for v in g["biaxial_demand_capacity"].values())
+        assert g["biaxial_ok"] and all(0 < v <= 1 for v in g["biaxial_demand_capacity"].values())
         assert all(x["spacing"] >= 10 for x in g["shear"])
         assert g["steel"]["total_kg"] == pytest.approx(g["steel"]["net_kg"] * 1.05)
         assert Path(g["dxf"]).exists()
