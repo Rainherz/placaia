@@ -3,19 +3,20 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { stampEvent, type LaunchInfo, type LiveEvent, type LiveRequest } from "./live";
 import type { BuildingModel, IfcExport } from "./model3d/types";
-import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear , Revision } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear, Proposal, Zone } from "./types";
 
 export const desktop = isTauri();
 
 type PerSign = {
   analysis: Analysis; shear: WallShear; boundary: EndCheck[];
-  redesign: { revision: Revision; analysis_after: Analysis };
+  /** Engine proposals keyed by the zone kept as it is ("none": free). */
+  proposals: Record<"none" | Zone, Proposal>;
 };
 type Demo = { project: Project; example: { shear: ShearParams; boundary: BoundaryParams }; biaxial: BiaxialReport; signs: Record<Sign, PerSign> };
 
 let demo: Promise<Demo> | null = null;
 let usingDemo = false;
-let demoApplied: Sign | null = null; // demo: sign whose engine revision is applied
+let demoApplied: { sign: Sign; id: number } | null = null; // demo: engine revision applied
 const loadDemo = () =>
   (demo ??= fetch(`${import.meta.env.BASE_URL}demo/p1a.json`).then((r) => {
     if (!r.ok) throw new Error("No se encontraron los archivos de ejemplo.");
@@ -53,7 +54,8 @@ export async function exampleInputs(): Promise<Demo["example"] | null> {
 export async function analyze(sign: Sign): Promise<Analysis> {
   if (demoMode()) {
     const d = (await loadDemo()).signs[sign];
-    return demoApplied === sign ? d.redesign.analysis_after : d.analysis;
+    const applied = demoApplied?.sign === sign ? demoProposal(d, demoApplied.id) : undefined;
+    return applied ? applied.analysis_after : d.analysis;
   }
   return invoke<Analysis>("analyze", { sign });
 }
@@ -199,19 +201,27 @@ export async function pickFolder(title: string): Promise<string | null> {
   return typeof path === "string" ? path : null;
 }
 
-/** Engine proposal: correct where loads stick out, lighten where there is margin (stored as a revision). */
-export async function proposeRedesign(sign: Sign): Promise<Revision> {
-  if (demoMode()) return { ...(await loadDemo()).signs[sign].redesign.revision, applied: demoApplied === sign };
-  return invoke<Revision>("propose_redesign", { sign });
+const demoProposal = (d: PerSign, id: number) => Object.values(d.proposals).find((p) => p.revision.id === id);
+
+/** Engine proposal: correct where loads stick out, lighten where there is margin, never touching
+ * the `locked` zones. Stored as a revision with the analysis of its layout. */
+export async function proposeRedesign(sign: Sign, locked: Zone[] = []): Promise<Proposal> {
+  if (demoMode()) {
+    if (locked.length > 1) throw new Error("En la demostración se puede fijar una zona a la vez; en la app de escritorio, varias.");
+    const p = (await loadDemo()).signs[sign].proposals[locked[0] ?? "none"];
+    return { ...p, revision: { ...p.revision, applied: demoApplied?.sign === sign && demoApplied.id === p.revision.id } };
+  }
+  return invoke<Proposal>("propose_redesign", { sign, locked });
 }
 
 /** Use the revision's layout; returns the project with it. */
 export async function applyRevision(id: number, sign: Sign): Promise<Project> {
   if (demoMode()) {
     const d = await loadDemo();
-    demoApplied = sign;
-    const rev = d.signs[sign].redesign.revision;
-    return { ...d.project, wall: { ...d.project.wall, section: rev.section_after }, revision: id };
+    const p = demoProposal(d.signs[sign], id);
+    if (!p) throw new Error(`No existe la revisión ${id}.`);
+    demoApplied = { sign, id };
+    return { ...d.project, wall: { ...d.project.wall, section: p.revision.section_after }, revision: id };
   }
   return invoke<Project>("apply_revision", { id });
 }

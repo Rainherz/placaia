@@ -246,7 +246,11 @@ export interface LayoutSnapshot { steel_area: number; max_demand_capacity: numbe
 export interface Revision {
   id: number; created_at: string; engine_version: string; pier: string; sign: Sign; cdb_sha256: string;
   before: LayoutSnapshot; after: LayoutSnapshot & { zones: Zone[] };
-  steps: RedesignStep[];
+  /** Zones the engineer asked to keep, and what the engine did. */
+  steps: { locked: Zone[]; steps: RedesignStep[] };
   section_before: Wall["section"]; section_after: Wall["section"];
   applied: boolean;
 }
+
+/** An engine proposal and the analysis of its layout, to preview before deciding. */
+export interface Proposal { revision: Revision; analysis_after: Analysis }

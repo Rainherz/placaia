@@ -207,9 +207,24 @@ pub fn analyze_alternative(
 
 /// Ask the engine to correct (where loads stick out) and lighten (where there is margin) the
 /// current layout. The proposal is stored as a revision; nothing changes until it is applied.
-pub fn propose_redesign(conn: &rusqlite::Connection, project: &Project, sign: SignConvention) -> Result<audit::Revision, String> {
+/// An engine proposal and the full analysis of its layout, to preview it before deciding.
+#[derive(Debug, Clone, Serialize)]
+pub struct Proposal {
+    pub revision: audit::Revision,
+    pub analysis_after: Analysis,
+}
+
+pub fn propose_redesign(
+    conn: &rusqlite::Connection,
+    project: &Project,
+    sign: SignConvention,
+    opts: &placa_core::redesign::RedesignOptions,
+) -> Result<Proposal, String> {
     let w = &project.wall;
-    let r = placa_core::redesign::redesign(&w.section, &w.material, &project.forces, sign);
+    let r = placa_core::redesign::redesign_with(&w.section, &w.material, &project.forces, sign, opts);
+    let mut proposed = project.clone();
+    proposed.wall.section = r.section.clone();
+    let analysis_after = analyze(&proposed, sign);
     fn json<T: Serialize>(v: &T) -> serde_json::Value {
         serde_json::to_value(v).unwrap_or_default()
     }
@@ -225,12 +240,13 @@ pub fn propose_redesign(conn: &rusqlite::Connection, project: &Project, sign: Si
                 a["zones"] = json(&r.zones); // which zone each bar belongs to, for the labelled drawing
                 a
             },
-            steps: json(&r.steps),
+            steps: serde_json::json!({ "locked": opts.locked, "steps": r.steps }),
             section_before: json(&w.section),
             section_after: json(&r.section),
         },
     )
     .map_err(|e| format!("No se pudo registrar la revisión: {e}"))
+    .map(|revision| Proposal { revision, analysis_after })
 }
 
 fn swap_layout(conn: &rusqlite::Connection, project: &mut Project, id: i64, apply: bool) -> Result<(), String> {
@@ -635,9 +651,9 @@ mod tests {
         let conn = crate::audit::open_in_memory().unwrap();
         let mut p = p1a();
         let original = p.wall.section.clone();
-        let rev = propose_redesign(&conn, &p, SignConvention::AsExported).unwrap();
+        let rev = propose_redesign(&conn, &p, SignConvention::AsExported, &Default::default()).unwrap().revision;
         assert_eq!((rev.before["failures"].as_u64(), rev.after["failures"].as_u64()), (Some(2), Some(0)));
-        assert!(!rev.applied && rev.steps.as_array().is_some_and(|s| !s.is_empty()));
+        assert!(!rev.applied && rev.steps["steps"].as_array().is_some_and(|s| !s.is_empty()));
         assert_eq!(p.wall.section, original, "proposing changes nothing");
 
         apply_revision(&conn, &mut p, rev.id).unwrap();
@@ -657,7 +673,7 @@ mod tests {
     fn a_revision_only_applies_to_the_layout_it_was_made_for() {
         let conn = crate::audit::open_in_memory().unwrap();
         let mut p = p1a();
-        let rev = propose_redesign(&conn, &p, SignConvention::AsExported).unwrap();
+        let rev = propose_redesign(&conn, &p, SignConvention::AsExported, &Default::default()).unwrap().revision;
         p.wall.section.bars[0].area += 1.0; // the layout changed meanwhile
         assert!(apply_revision(&conn, &mut p, rev.id).unwrap_err().contains("cambió"));
     }

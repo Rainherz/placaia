@@ -6,7 +6,7 @@
 //! out. Then each zone is tried one size down, kept only if every combination still passes and the
 //! minimum ratios hold. Each step is recorded with its reason and its effect.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::check::{verify, PierForce, SignConvention, Verification};
 use crate::confinement::rho_min_end;
@@ -19,7 +19,7 @@ const RHO_WEB_MIN: f64 = 0.0025;
 const END_MIN_SIZE: &str = "5/8\"";
 const MAX_STEPS: usize = 40;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Zone {
     LowEnd,
@@ -181,7 +181,26 @@ fn zone_name(z: Zone) -> &'static str {
     }
 }
 
+/// What the engineer asks of a proposal: zones to keep exactly as they are.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RedesignOptions {
+    #[serde(default)]
+    pub locked: Vec<Zone>,
+}
+
 pub fn redesign(sec: &Section, mat: &Material, forces: &[PierForce], sign: SignConvention) -> Redesign {
+    redesign_with(sec, mat, forces, sign, &RedesignOptions::default())
+}
+
+/// Same as [`redesign`], never touching the zones the engineer locked.
+pub fn redesign_with(
+    sec: &Section,
+    mat: &Material,
+    forces: &[PierForce],
+    sign: SignConvention,
+    opts: &RedesignOptions,
+) -> Redesign {
+    let free = |z: &Zone| !opts.locked.contains(z);
     let zones = zones(sec);
     let first = verify(sec, mat, forces, sign);
     let before = snapshot(sec, &first);
@@ -207,7 +226,9 @@ pub fn redesign(sec: &Section, mat: &Material, forces: &[PierForce], sign: SignC
                 })
                 .max_by(|a, b| a.0.total_cmp(&b.0))
         };
-        let best = try_zones(&[Zone::LowEnd, Zone::HighEnd]).or_else(|| try_zones(&[Zone::Web]));
+        let ends: Vec<Zone> = [Zone::LowEnd, Zone::HighEnd].into_iter().filter(free).collect();
+        let web: Vec<Zone> = [Zone::Web].into_iter().filter(free).collect();
+        let best = try_zones(&ends).or_else(|| try_zones(&web));
         let Some((_, zone, s, changes, v, gain)) = best else { break };
         steps.push(Step {
             action: Action::Upsize,
@@ -231,6 +252,7 @@ pub fn redesign(sec: &Section, mat: &Material, forces: &[PierForce], sign: SignC
             let base_area = current.props().steel_area;
             let best = ZONES
                 .iter()
+                .filter(|z| free(z))
                 .filter_map(|&z| {
                     let (s, changes) = resize_zone(&current, &zones, z, -1)?;
                     if !minimums_ok(&s, mat, &zones) {

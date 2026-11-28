@@ -616,3 +616,38 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
 .badge { display: inline-block; margin-left: 8px; padding: 1px 7px; border: 1px solid currentColor; font: 500 11px var(--font-display); letter-spacing: 0.04em; text-transform: uppercase; white-space: nowrap; }
 .badge-suggested { color: var(--pass); }
 .badge-decision { color: var(--steel); }
+
+/* ================= engine proposal in the assistant panel ================= */
+.proposal { border: 1px solid var(--rule); border-left: 3px solid var(--capacity); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.proposal[data-state="accepted"] { border-left-color: var(--pass); }
+.proposal h3 { margin: 0; font: 700 15px var(--font-display); text-transform: uppercase; letter-spacing: 0.05em; }
+.proposal p { margin: 0; font-size: 13px; }
+.proposal-metrics { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 0; font-size: 13px; }
+.proposal-metrics dt { color: var(--ink-2); }
+.proposal-metrics dd { margin: 0; }
+.proposal-steps { margin: 0; padding-left: 18px; font-size: 12.5px; display: flex; flex-direction: column; gap: 3px; }
+.proposal-steps li[data-action="upsize"] b { color: var(--steel); }
+.proposal-steps li[data-action="downsize"] b { color: var(--pass); }
+.proposal-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.proposal-actions .primary { padding: 7px 16px; font-size: 14px; }
+.secondary { border: 1px solid var(--rule-strong); background: transparent; color: var(--ink); padding: 6px 12px; cursor: pointer; font: 600 13px var(--font-body); }
+.secondary[aria-expanded="true"] { background: var(--ink); color: var(--sheet); }
+.secondary:disabled { opacity: 0.5; cursor: default; }
+.proposal-suggest { display: flex; flex-direction: column; gap: 6px; border-top: 1px dashed var(--rule); padding-top: 8px; }
+.small { font-size: 12px; }
+.drawer-body > .proposal { margin-bottom: 4px; }
+
+/* preview of a pending proposal in the main view */
+.preview-banner {
+  grid-column: 1 / -1;
+  display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+  padding: 7px 14px; font-size: 13px;
+  background: color-mix(in srgb, #f5c542 18%, var(--sheet));
+  border-bottom: 1.5px dashed #c99a1a;
+}
+.preview-banner b { text-transform: uppercase; letter-spacing: 0.06em; font-family: var(--font-display); }
+.preview-banner.is-current { background: var(--sheet); }
+.board:has(.preview-banner) { grid-template-rows: auto auto auto auto minmax(0, 1fr); grid-template-areas: "banner banner" "verdict verdict" "section chart" "checks chart" "work chart"; }
+.preview-banner { grid-area: banner; }
+.detail-sheet { background: #0d1117; border: 1px solid var(--rule); padding: 6px; }
+.detail-sheet .armado { max-height: 240px; }

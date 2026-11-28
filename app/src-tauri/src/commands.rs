@@ -155,9 +155,15 @@ fn with_project_mut<T>(state: &State<'_, AppState>, f: impl FnOnce(&mut Project)
 }
 
 #[tauri::command]
-pub fn propose_redesign(state: State<'_, AppState>, db: State<'_, Db>, sign: SignConvention) -> Result<crate::audit::Revision, String> {
+pub fn propose_redesign(
+    state: State<'_, AppState>,
+    db: State<'_, Db>,
+    sign: SignConvention,
+    locked: Vec<placa_core::redesign::Zone>,
+) -> Result<service::Proposal, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    with_project(&state, |p| service::propose_redesign(&conn, p, sign))
+    let opts = placa_core::redesign::RedesignOptions { locked };
+    with_project(&state, |p| service::propose_redesign(&conn, p, sign, &opts))
 }
 
 #[tauri::command]

@@ -12,7 +12,8 @@ import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
 import { Model3DStep, type Model3DEngine, type OpenGroup } from "./components/Model3DStep";
 import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
-import { RedesignPanel } from "./components/RedesignPanel";
+import { ArmadoDrawing } from "./components/ArmadoDrawing";
+import { ProposalCard } from "./components/ProposalCard";
 import { SectionView } from "./components/SectionView";
 import { StoryElevation } from "./components/StoryElevation";
 import { Wall3D } from "./components/Wall3D";
@@ -20,17 +21,16 @@ import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
 import { TitleBlock } from "./components/TitleBlock";
-import { dcOf, type Revision, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
+import { dcOf, type Proposal, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
-type Check = "flexure" | "biaxial" | "shear" | "boundary" | "redesign";
+type Check = "flexure" | "biaxial" | "shear" | "boundary";
 const CHECKS: { id: Check; label: string }[] = [
   { id: "flexure", label: "Flexocompresión" },
   { id: "biaxial", label: "Biaxial" },
   { id: "shear", label: "Corte" },
   { id: "boundary", label: "Elementos de borde" },
-  { id: "redesign", label: "Optimizar armado" },
 ];
 
 const KEY_STORE = "placaia.anthropic-key";
@@ -79,8 +79,10 @@ export default function App() {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [axis, setAxis] = useState<Axis>("strong");
   const [picked, setPicked] = useState<number | null>(null); // combination shown in section and chart
-  const [view3d, setView3d] = useState(false);
-  const [proposal, setProposal] = useState<Revision | null>(null);
+  const [sectionView, setSectionView] = useState<"plan" | "3d" | "detail">("plan");
+  const [proposal, setProposal] = useState<Proposal | null>(null);
+  const [locks, setLocks] = useState<Zone[]>([]); // zones the engineer asked the engine to keep
+  const [showProposed, setShowProposed] = useState(true); // preview the pending proposal in the main view
   const [redesignBusy, setRedesignBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<Check>("flexure");
@@ -223,7 +225,7 @@ export default function App() {
         client: createClient(apiKey),
         history: chat,
         question,
-        ctx: { project, sign, modelData, onTool, etabs: etabsBridge, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary, biaxial: api.checkBiaxial } },
+        ctx: { project, sign, modelData, onTool, etabs: etabsBridge, proposeLayout: requestProposal, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary, biaxial: api.checkBiaxial } },
       });
       setChat(r.history);
       return r.text;
@@ -233,21 +235,33 @@ export default function App() {
   };
 
   // The conversation and any approval belong to one sign convention; changing it starts over.
-  useEffect(() => { setChat([]); setApproved(null); setProposal(null); }, [sign]);
+  useEffect(() => { setChat([]); setApproved(null); setProposal(null); setLocks([]); }, [sign]);
 
   // Engine layout revisions: propose, apply (the project takes the new bars) or go back.
   const redesignStep = async (work: () => Promise<void>) => {
     setRedesignBusy(true);
     try { await work(); } catch (e) { fail(e); } finally { setRedesignBusy(false); }
   };
-  const propose = () => redesignStep(async () => setProposal(await api.proposeRedesign(sign!)));
+  /** Ask the engine for a layout; the main view previews it until the engineer decides. */
+  const requestProposal = async (locked: Zone[]) => {
+    const p = await api.proposeRedesign(sign!, locked);
+    setProposal(p);
+    setShowProposed(true);
+    setPicked(null);
+    setChatOpen(true);
+    return p;
+  };
+  const propose = () => redesignStep(async () => { await requestProposal(locks); });
+  const toggleLock = (z: Zone) => setLocks((l) => (l.includes(z) ? l.filter((x) => x !== z) : [...l, z]));
   const swapLayout = (apply: boolean) => (id: number) => redesignStep(async () => {
     const p = apply ? await api.applyRevision(id, sign!) : await api.revertRevision(id);
     setProject(p);
     setPicked(null);
     setAnalysis(await api.analyze(sign!));
-    setProposal((r) => (r ? { ...r, applied: apply } : r));
+    setProposal((r) => (r ? { ...r, revision: { ...r.revision, applied: apply } } : r));
   });
+  // Rejecting keeps the revision in the log (never applied) and goes back to the current layout.
+  const rejectProposal = () => { setProposal(null); setPicked(null); };
 
   useEffect(() => {
     if (step === "approval") api.listApprovals().then(setHistory, fail);
@@ -271,11 +285,15 @@ export default function App() {
   }, [step, sign]);
 
   // Shown combination: the one picked, else the governing one (largest D/C) so the view is never empty.
-  const governing = analysis
-    ? analysis.checks.reduce((best, c, i, all) => (dcOf(c) > dcOf(all[best]) ? i : best), 0)
+  // While a proposal is pending the main view can show it instead of the current layout.
+  const previewing = !!(proposal && !proposal.revision.applied && showProposed);
+  const shownAnalysis = previewing ? proposal!.analysis_after : analysis;
+  const shownWall = project && previewing ? { ...project.wall, section: proposal!.revision.section_after } : project?.wall;
+  const governing = shownAnalysis
+    ? shownAnalysis.checks.reduce((best, c, i, all) => (dcOf(c) > dcOf(all[best]) ? i : best), 0)
     : null;
-  const shownIndex = analysis && picked !== null && picked < analysis.checks.length ? picked : governing;
-  const current = analysis && shownIndex !== null ? analysis.checks[shownIndex] : null;
+  const shownIndex = shownAnalysis && picked !== null && picked < shownAnalysis.checks.length ? picked : governing;
+  const current = shownAnalysis && shownIndex !== null ? shownAnalysis.checks[shownIndex] : null;
 
   return (
     <div className={`sheet${step === "results" ? " sheet-fit" : ""}`}>
@@ -338,16 +356,29 @@ export default function App() {
       {step === "results" && project && sign && (
         <div className="workspace" data-chat={chatOpen ? "open" : "closed"}>
           <main className="board">
-            {analysis && (
-              <TitleBlock name={project.name} summary={analysis.summary} sign={sign} fc={project.wall.material.fc} approved={approved} origin={project.section_source} />
+            {previewing && (
+              <div className="preview-banner" role="status">
+                <b>Vista previa</b> · propuesta del motor rev. {proposal!.revision.id}: así quedaría el armado. Decide en el panel del asistente.
+                <button className="link" onClick={() => setShowProposed(false)}>Ver armado actual</button>
+              </div>
+            )}
+            {proposal && !proposal.revision.applied && !showProposed && (
+              <div className="preview-banner is-current" role="status">
+                Armado actual · hay una propuesta pendiente.
+                <button className="link" onClick={() => setShowProposed(true)}>Ver propuesta</button>
+              </div>
+            )}
+            {shownAnalysis && (
+              <TitleBlock name={project.name} summary={shownAnalysis.summary} sign={sign} fc={project.wall.material.fc} approved={approved} origin={project.section_source} />
             )}
 
             <section className="panel panel-section">
               <div className="panel-head">
-                <h2>Sección <small>{view3d ? "3D · un piso" : "planta · cm"}</small></h2>
+                <h2>Sección <small>{sectionView === "3d" ? "3D · un piso" : sectionView === "detail" ? "detalle de armado" : "planta · cm"}</small></h2>
                 <div className="segmented small" role="group" aria-label="Vista de la sección">
-                  <button aria-pressed={!view3d} onClick={() => setView3d(false)}>Planta</button>
-                  <button aria-pressed={view3d} onClick={() => setView3d(true)}>3D</button>
+                  <button aria-pressed={sectionView === "plan"} onClick={() => setSectionView("plan")}>Planta</button>
+                  <button aria-pressed={sectionView === "3d"} onClick={() => setSectionView("3d")}>3D</button>
+                  {proposal && <button aria-pressed={sectionView === "detail"} onClick={() => setSectionView("detail")}>Detalle</button>}
                 </div>
                 <span className="sign-chip">
                   Signo de M: <b>{SIGN_LABEL[sign]}</b>
@@ -360,9 +391,20 @@ export default function App() {
                 </span>
               </div>
               <div className="section-row">
-              {analysis && <StoryElevation rows={analysis.checks} selected={shownIndex} onSelect={setPicked} />}
-              {view3d ? <Wall3D wall={project.wall} state={current?.state ?? null} /> : <SectionView
-                wall={project.wall}
+              {shownAnalysis && <StoryElevation rows={shownAnalysis.checks} selected={shownIndex} onSelect={setPicked} />}
+              {sectionView === "detail" && proposal ? (
+                <div className="detail-sheet">
+                  <ArmadoDrawing
+                    wall={shownWall!}
+                    section={shownWall!.section}
+                    zones={proposal.revision.after.zones}
+                    title={`Placa ${project.name}`}
+                    subtitle={`(${stories[0] ?? ""} @ ${stories[stories.length - 1] ?? ""} Nivel)`}
+                    highlight={previewing ? [...new Set(proposal.revision.steps.steps.map((x) => x.zone))] : []}
+                  />
+                </div>
+              ) : sectionView === "3d" ? <Wall3D wall={shownWall!} state={current?.state ?? null} /> : <SectionView
+                wall={shownWall!}
                 state={current?.state ?? null}
                 label={current ? `${current.story} · ${current.combo} · ${current.location === "Bottom" ? "base" : "tope"} · Pu ${Math.round(current.pu)} t` : undefined}
               />}
@@ -377,7 +419,7 @@ export default function App() {
                   <button aria-pressed={axis === "weak"} onClick={() => setAxis("weak")}>90° · M2</button>
                 </div>
               </div>
-              {analysis && <InteractionChart diagram={analysis[axis]} rows={analysis.checks} axis={axis} selected={shownIndex} onSelect={setPicked} />}
+              {shownAnalysis && <InteractionChart diagram={shownAnalysis[axis]} rows={shownAnalysis.checks} axis={axis} selected={shownIndex} onSelect={setPicked} />}
               <p className="chart-key">
                 <span className="k k-design" />Diseño φPn–φMn
                 <span className="k k-nominal" />Nominal
@@ -395,7 +437,7 @@ export default function App() {
               {check === "flexure" && (
                 <>
                   <h2>Combinaciones <small>{project.forces.length} de ETABS</small></h2>
-                  {analysis && <CombosTable rows={analysis.checks} selected={shownIndex} onSelect={setPicked} />}
+                  {shownAnalysis && <CombosTable rows={shownAnalysis.checks} selected={shownIndex} onSelect={setPicked} />}
                 </>
               )}
               {check === "biaxial" && (
@@ -410,21 +452,6 @@ export default function App() {
                   <ShearPanel key={`${sign}-${demo}`} stories={stories} initial={example?.shear ?? hintShear} locked={demo} note={example ? undefined : hint ? HINT_NOTE : undefined} onRun={runShear} />
                 </>
               )}
-              {check === "redesign" && (
-                <>
-                  <h2>Optimizar armado <small>versión antes y después</small></h2>
-                  <RedesignPanel
-                    wall={project.wall}
-                    title={`Placa ${project.name}`}
-                    subtitle={`(${stories[0] ?? ""} @ ${stories[stories.length - 1] ?? ""} Nivel)`}
-                    proposal={proposal}
-                    busy={redesignBusy}
-                    onPropose={propose}
-                    onApply={swapLayout(true)}
-                    onRevert={swapLayout(false)}
-                  />
-                </>
-              )}
               {check === "boundary" && (
                 <>
                   <h2>Elementos de borde <small>E.060 21.9.7</small></h2>
@@ -435,6 +462,17 @@ export default function App() {
           </main>
 
           <AssistantDrawer open={chatOpen} onToggle={toggleChat}>
+            <ProposalCard
+              proposal={proposal?.revision ?? null}
+              locked={locks}
+              busy={redesignBusy}
+              failing={!!analysis && !analysis.summary.passes}
+              onPropose={propose}
+              onAccept={swapLayout(true)}
+              onReject={rejectProposal}
+              onRevert={swapLayout(false)}
+              onToggleLock={toggleLock}
+            />
             <AssistantPanel
               hasKey={apiKey !== ""}
               onSaveKey={(k) => { writeKey(k); setApiKey(k); }}

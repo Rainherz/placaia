@@ -75,3 +75,23 @@ fn every_step_is_recorded_with_its_effect() {
     }
     assert_eq!(r.section.bars.len(), sec.bars.len(), "positions are kept, only diameters change");
 }
+
+#[test]
+fn locked_zones_are_never_touched() {
+    use placa_core::redesign::{redesign_with, RedesignOptions};
+    let (sec, mat, forces) = p1a();
+    let z = zones(&sec);
+    // the engineer keeps the right end as it is: the engine must solve it elsewhere
+    let r = redesign_with(&sec, &mat, &forces, SignConvention::AsExported, &RedesignOptions { locked: vec![Zone::HighEnd] });
+    assert!(r.passes);
+    assert!(r.steps.iter().all(|s| s.zone != Zone::HighEnd), "{:?}", r.steps);
+    for ((b0, b1), zone) in sec.bars.iter().zip(&r.section.bars).zip(&z) {
+        if *zone == Zone::HighEnd {
+            assert_eq!(b0.designation, b1.designation);
+        }
+    }
+    // with every zone locked nothing can change
+    let all = RedesignOptions { locked: vec![Zone::LowEnd, Zone::Web, Zone::HighEnd] };
+    let none = redesign_with(&sec, &mat, &forces, SignConvention::AsExported, &all);
+    assert!(none.steps.is_empty() && !none.passes);
+}

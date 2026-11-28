@@ -81,11 +81,13 @@ export function AssistantPanel({ hasKey, onSaveKey, onForgetKey, onAsk }: {
         ))}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="chips">
+      {entries.length === 0 && (
+        <div className="chips">
         {SUGGESTIONS.map((s) => (
           <button key={s} disabled={busy} onClick={() => send(s)}>{s}</button>
         ))}
       </div>
+      )}
       <form className="chat-input" onSubmit={(e) => { e.preventDefault(); send(question); }}>
         <label className="sr-only" htmlFor="q">Pregunta</label>
         <input id="q" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Pregunta sobre esta placa…" disabled={busy} />
