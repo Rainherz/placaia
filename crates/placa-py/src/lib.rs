@@ -2,22 +2,26 @@
 //! decoupled from Rust types; the `placaia` Python package wraps these functions.
 
 use placa_core::{
+    articles as core_articles,
     boundary::{check_boundaries as core_check_boundaries, BoundaryInput},
     confinement::{design_confinement as core_design_confinement, ConfinementInput},
     check::{verify as core_verify, PierForce, SignConvention},
     interaction::{interaction as core_interaction, Axis},
     section::{Material, Section},
     shear::{design_shear as core_design_shear, ShearInput},
+    spectrum::{periods as core_periods, spectrum as core_spectrum, SpectrumInput},
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use serde::Serialize;
 
-fn parse<T: for<'de> serde::Deserialize<'de>>(what: &str, json: &str) -> PyResult<T> {
+mod opt;
+
+pub(crate) fn parse<T: for<'de> serde::Deserialize<'de>>(what: &str, json: &str) -> PyResult<T> {
     serde_json::from_str(json).map_err(|e| PyValueError::new_err(format!("invalid {what}: {e}")))
 }
 
-fn dump<T: Serialize>(value: &T) -> PyResult<String> {
+pub(crate) fn dump<T: Serialize>(value: &T) -> PyResult<String> {
     serde_json::to_string(value).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
@@ -92,6 +96,29 @@ fn design_confinement(input: &str) -> PyResult<String> {
     dump(&core_design_confinement(&i))
 }
 
+/// E.030 design spectrum on a 0..t_max grid at step dt (Tp and TL included). `input` is
+/// {"z", "u", "s", "tp", "tl", "r", "g"}; the result lists the articles applied.
+#[pyfunction]
+fn spectrum(input: &str, t_max: f64, dt: f64) -> PyResult<String> {
+    let i: SpectrumInput = parse("spectrum input", input)?;
+    if !(dt > 0.0 && t_max > 0.0) {
+        return Err(PyValueError::new_err("t_max y dt deben ser positivos"));
+    }
+    let s = core_spectrum(&i, &core_periods(t_max, dt, i.tp, i.tl)).map_err(PyValueError::new_err)?;
+    dump(&s)
+}
+
+/// Articles the engine applies (each with its verification state); `module` is a core module
+/// name such as "shear", or "" / "all" for the whole registry.
+#[pyfunction]
+fn articles(module: &str) -> PyResult<String> {
+    let list = match module {
+        "" | "all" => core_articles::registry(),
+        name => core_articles::for_module(name),
+    };
+    dump(&list)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(interaction, m)?)?;
@@ -100,5 +127,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(capacity, m)?)?;
     m.add_function(wrap_pyfunction!(check_boundaries, m)?)?;
     m.add_function(wrap_pyfunction!(design_confinement, m)?)?;
+    m.add_function(wrap_pyfunction!(spectrum, m)?)?;
+    m.add_function(wrap_pyfunction!(articles, m)?)?;
+    opt::register(m)?;
     Ok(())
 }

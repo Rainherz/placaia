@@ -41,3 +41,16 @@ def check_boundaries(wall: Wall, forces: list[dict], delta_u: float, hm: float, 
 
 def design_confinement(**inputs) -> dict:
     return json.loads(_core.design_confinement(json.dumps(inputs)))
+
+
+def spectrum(z: float, u: float, s: float, tp: float, tl: float, r: float, g: float = 9.80665,
+             t_max: float = 10.0, dt: float = 0.02, short_period: bool = False) -> dict:
+    """E.030 design spectrum Sa(T) computed by placa-core (g = 9.80665 gives m/s²).
+    short_period adds C = 1 + 7.5·T/Tp below 0.2·Tp, as in the office spectrum files."""
+    data = {"z": z, "u": u, "s": s, "tp": tp, "tl": tl, "r": r, "g": g, "short_period": short_period}
+    return json.loads(_core.spectrum(json.dumps(data), t_max, dt))
+
+
+def articles(module: str = "all") -> list[dict]:
+    """Code articles applied by the engine (all, or one module such as "shear"), each with its verification state."""
+    return json.loads(_core.articles(module))
