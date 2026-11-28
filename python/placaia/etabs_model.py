@@ -142,6 +142,25 @@ def add_seismic(model, spectrum: list[tuple[float, float]], case_x: str = "SDX",
         _ok(model.LoadCases.ResponseSpectrum.SetEccentricity(name, eccentricity), f"excentricidad de {name}")
 
 
+def _decimal_point() -> str:
+    """Decimal separator of the user's Windows locale, which ETABS uses to read editable tables."""
+    import locale
+
+    saved = locale.setlocale(locale.LC_NUMERIC)
+    try:
+        locale.setlocale(locale.LC_NUMERIC, "")
+        return locale.localeconv()["decimal_point"] or "."
+    except locale.Error:
+        return "."
+    finally:
+        locale.setlocale(locale.LC_NUMERIC, saved)
+
+
+def _local(value: float, digits: int) -> str:
+    """A number as ETABS expects it in an editable table on this machine."""
+    return f"{value:.{digits}f}".replace(".", _decimal_point())
+
+
 def _set_user_function(model, name: str, t: list[float], sa: list[float]) -> None:
     """User-defined spectrum through the editable tables, numbers in the Windows locale. The table
     holds every user-defined function: the other functions' rows are kept as they are (applying
@@ -158,7 +177,7 @@ def _set_user_function(model, name: str, t: list[float], sa: list[float]) -> Non
         current = row[fields.index("Name")] or current
         if current != name:
             rows += row
-    loc = lambda v: f"{v:.10f}".replace(".", ",")  # noqa: E731
+    loc = lambda v: _local(v, 10)  # noqa: E731
     for i, (ti, si) in enumerate(zip(t, sa)):
         row = {"Name": name, "Period": loc(ti), "Value": loc(si), "DampRatio": loc(0.05) if i == 0 else "", "GUID": ""}
         rows += [row.get(f, "") for f in fields]
@@ -175,7 +194,7 @@ def add_mass_source(model, live_fraction: float, dead=("Dead", "CM"), live=("CV"
     key = "Mass Source Definition"
     g = dt.GetTableForEditingArray(key, "All")
     fields = list(g[1])
-    loc = lambda v: f"{v:.6f}".replace(".", ",")  # noqa: E731
+    loc = lambda v: _local(v, 6)  # noqa: E731
     pats = [(p, 1.0) for p in dead if p != "Dead"] + [(p, live_fraction) for p in live]
     rows = []
     for i, (pat, mult) in enumerate(pats):
