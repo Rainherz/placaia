@@ -87,6 +87,7 @@ const engine = (over: Partial<EtabsEngine> = {}): EtabsEngine => ({
   saveLastUsed: vi.fn(async () => {}),
   approveGroups: vi.fn(async (_sign, request, sections: string[]) => sections.map((sec, i) => record(i + 1, request.engineer, request.cip, sec))),
   autocadDraw: vi.fn(async (items) => drawn({ drawn: items.length, message: `Dibujado en AutoCAD: ${items.length} ${items.length === 1 ? "detalle" : "detalles"}.` })),
+  autocadDrawDraft: vi.fn(async (sections) => drawn({ draft: true, drawn: sections.length, message: `Borrador dibujado en AutoCAD: ${sections.length} ${sections.length === 1 ? "detalle" : "detalles"} (sin aprobar).` })),
   ...over,
 });
 
@@ -352,6 +353,51 @@ describe("EtabsStep", () => {
     const form = await openSigning(eng);
     fireEvent.click(signAll(form));
     expect(await screen.findByText(msg)).toBeTruthy();
+  });
+
+  // ---- the draft: one button, no name, no CIP, no approval ----
+
+  const openDesign = async (eng: EtabsEngine, design = twoGroups) => {
+    render(<EtabsStep desktop engine={{ ...eng, design: vi.fn(async () => design) }} onOpen={vi.fn()} />);
+    await readModel();
+    await fill();
+    fireEvent.click(designButton());
+    await screen.findByRole("table");
+  };
+
+  it("draws the pier's groups as a draft straight away, without approving anything", async () => {
+    const eng = engine();
+    await openDesign(eng);
+    expect(screen.getByText(/Borrador sin aprobar: no válido para construcción/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dibujar borrador en AutoCAD de P1" }));
+    expect(await screen.findByText("Borrador dibujado en AutoCAD: 2 detalles (sin aprobar).")).toBeTruthy();
+    expect(eng.autocadDrawDraft).toHaveBeenCalledTimes(1);
+    expect(eng.autocadDrawDraft).toHaveBeenCalledWith([String.raw`C:\out\P1\P1_N1-N2.json`, String.raw`C:\out\P1\P1_N3-N4.json`]);
+    expect(eng.approveGroups).not.toHaveBeenCalled();
+    expect(eng.autocadDraw).not.toHaveBeenCalled();
+  });
+
+  it("shows progress while the draft is drawn and offers a retry when it fails", async () => {
+    let finish: (o: AutocadOutcome) => void = () => {};
+    const eng = engine({
+      autocadDrawDraft: vi.fn()
+        .mockRejectedValueOnce("AutoCAD no responde")
+        .mockImplementationOnce(() => new Promise<AutocadOutcome>((r) => { finish = r; })),
+    });
+    await openDesign(eng);
+    fireEvent.click(screen.getByRole("button", { name: "Dibujar borrador en AutoCAD de P1" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/AutoCAD no responde/);
+    fireEvent.click(screen.getByRole("button", { name: "Reintentar el borrador de P1" }));
+    expect((await screen.findByText(/Dibujando el borrador de P1 en AutoCAD/)).getAttribute("role")).toBe("status");
+    finish(drawn({ draft: true, drawn: 2, message: "Borrador dibujado en AutoCAD: 2 detalles (sin aprobar)." }));
+    expect(await screen.findByText("Borrador dibujado en AutoCAD: 2 detalles (sin aprobar).")).toBeTruthy();
+    expect(eng.approveGroups).not.toHaveBeenCalled();
+  });
+
+  it("has no draft button for a pier without any section file", async () => {
+    const none = outcome({ piers: [pier({ found: false, complete: false, groups: [group({ found: false, layout: null, section: null, reason: "sin armado", steel: null })] })] });
+    await openDesign(engine(), none);
+    expect(screen.queryByRole("button", { name: /Dibujar borrador/ })).toBeNull();
   });
 
   it("will not sign without name, CIP, a sign choice and the sign confirmation", async () => {

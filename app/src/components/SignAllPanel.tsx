@@ -10,6 +10,8 @@ const groupName = (g: EtabsGroup) =>
 export interface SignAllEngine {
   approveGroups: (sign: Sign, request: ApprovalRequest, sections: string[]) => Promise<ApprovalRecord[]>;
   autocadDraw: (items: AutocadItem[]) => Promise<AutocadOutcome>;
+  /** Draw section files as an unsigned DRAFT: no approval, no CIP. */
+  autocadDrawDraft: (sections: string[]) => Promise<AutocadOutcome>;
 }
 
 type Phase =

@@ -25,7 +25,10 @@ pub struct DrawItem {
 pub struct DrawnDetail {
     pub name: String,
     pub title: String,
+    /// `None` for a draft: nobody signed it.
     pub approval_id: Option<i64>,
+    pub engineer: Option<String>,
+    pub cip: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -40,6 +43,10 @@ pub struct DrawOutcome {
     pub warning: Option<String>,
     pub details: Vec<DrawnDetail>,
     pub skipped: Vec<Value>,
+    /// `true` for a draft (`--borrador`): stamped as unapproved, with no engineer, CIP or approval id.
+    pub draft: bool,
+    pub engineer: Option<String>,
+    pub cip: Option<String>,
     /// What the engineer reads, in Spanish.
     #[serde(skip_deserializing)]
     pub message: String,
@@ -50,6 +57,18 @@ fn noun(n: usize) -> &'static str {
 }
 
 fn message_for(o: &DrawOutcome) -> String {
+    if o.draft {
+        return if o.mode == "dxf" {
+            format!(
+                "AutoCAD no está abierto: se generó el borrador DXF en {} ({} {}, sin aprobar).",
+                o.dxf.as_deref().unwrap_or("la carpeta de PlacaIA"),
+                o.drawn,
+                noun(o.drawn)
+            )
+        } else {
+            format!("Borrador dibujado en AutoCAD: {} {} (sin aprobar).", o.drawn, noun(o.drawn))
+        };
+    }
     if o.mode == "dxf" {
         format!(
             "AutoCAD no está abierto: se generó DXF en {} ({} {}).",
@@ -136,6 +155,37 @@ pub fn draw(cli: &str, work_dir: &Path, items: &[(ApprovalRecord, String)]) -> R
     let doc = run_cli(cli, &args)?;
     let mut outcome: DrawOutcome =
         serde_json::from_value(doc).map_err(|e| format!("La respuesta de placaia no tiene el formato esperado: {e}"))?;
+    outcome.message = message_for(&outcome);
+    Ok(outcome)
+}
+
+/// Draw sections as an unsigned DRAFT (`placaia draw --borrador`): no engineer, no CIP and no approval
+/// file. The command line stamps every detail "BORRADOR - SIN APROBAR - NO VALIDO PARA CONSTRUCCION".
+/// Slow when AutoCAD has to start answering: call off the UI thread.
+pub fn draw_draft(cli: &str, work_dir: &Path, sections: &[String]) -> Result<DrawOutcome, String> {
+    if sections.is_empty() {
+        return Err("No hay secciones para dibujar el borrador.".into());
+    }
+    for section in sections {
+        if !Path::new(section).is_file() {
+            return Err(format!("No se encontró el archivo de sección {section}: no se dibuja el borrador."));
+        }
+    }
+    let dir = work_dir.join("autocad");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("No se pudo preparar la carpeta {}: {e}", dir.display()))?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+
+    let mut args = vec!["draw".to_string(), "--borrador".to_string()];
+    for section in sections {
+        args.push(format!("--section={section}"));
+    }
+    args.push(format!("--dxf-out={}", dir.join(format!("borrador_{stamp}.dxf")).display()));
+    args.push("--json".into());
+
+    let doc = run_cli(cli, &args)?;
+    let mut outcome: DrawOutcome =
+        serde_json::from_value(doc).map_err(|e| format!("La respuesta de placaia no tiene el formato esperado: {e}"))?;
+    outcome.draft = true;
     outcome.message = message_for(&outcome);
     Ok(outcome)
 }
@@ -279,6 +329,57 @@ mod tests {
         let cli = FakeCli::new("draw_refused", r#"{"error":"la sección x cambió","kind":"approval_refused"}"#, "", 2);
         let e = draw(&cli.program, &work_dir("refused"), &items(&[&a])).unwrap_err();
         assert!(e.contains("aprobación no válida") && e.contains("cambió"), "{e}");
+    }
+
+    const DRAFT: &str = r#"{"mode":"autocad","draft":true,"autocad_open":true,"drawing":"C:/planos/e.dwg","dxf":null,"drawn":2,
+        "details":[{"name":"P1","title":"BORRADOR - SIN APROBAR - NO VALIDO PARA CONSTRUCCION | PLACA P1","approval_id":null,"engineer":null,"cip":null},
+                   {"name":"P2","title":"BORRADOR - SIN APROBAR - NO VALIDO PARA CONSTRUCCION | PLACA P2","approval_id":null,"engineer":null,"cip":null}],
+        "skipped":[],"warning":null,"engineer":null,"cip":null}"#;
+
+    fn section_file(name: &str) -> String {
+        let path = std::env::temp_dir().join(format!("placaia_draft_{}_{name}.json", std::process::id()));
+        std::fs::write(&path, r#"{"format":"placaia-section/1"}"#).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_draft_is_drawn_without_any_approval_and_says_so() {
+        let (a, b) = (section_file("a"), section_file("b"));
+        let cli = FakeCli::ok("draft_ok", DRAFT);
+        let work = work_dir("draft_ok");
+        let out = draw_draft(&cli.program, &work, &[a.clone(), b.clone()]).unwrap();
+        assert_eq!((out.mode.as_str(), out.drawn, out.draft), ("autocad", 2, true));
+        assert_eq!(out.message, "Borrador dibujado en AutoCAD: 2 detalles (sin aprobar).");
+        assert_eq!((out.details[0].approval_id, out.details[0].engineer.as_deref(), out.details[0].cip.as_deref()), (None, None, None));
+        assert!(out.details[0].title.starts_with("BORRADOR - SIN APROBAR"));
+        let calls = cli.calls();
+        for want in ["draw", "--borrador", &format!("--section={a}"), &format!("--section={b}"), "--dxf-out=", "borrador_", ".dxf", "--json"] {
+            assert!(calls.contains(want), "falta {want} en {calls}");
+        }
+        assert!(!calls.contains("--approval"), "a draft never carries an approval: {calls}");
+        let _ = std::fs::remove_dir_all(work);
+    }
+
+    #[test]
+    fn a_draft_with_autocad_closed_reports_the_dxf() {
+        let a = section_file("dxf");
+        let cli = FakeCli::ok(
+            "draft_dxf",
+            r#"{"mode":"dxf","draft":true,"autocad_open":false,"drawing":null,"dxf":"C:/o/borrador_1.dxf","drawn":1,"details":[],"engineer":null,"cip":null}"#,
+        );
+        let work = work_dir("draft_dxf");
+        let out = draw_draft(&cli.program, &work, &[a]).unwrap();
+        assert_eq!(out.message, "AutoCAD no está abierto: se generó el borrador DXF en C:/o/borrador_1.dxf (1 detalle, sin aprobar).");
+        let _ = std::fs::remove_dir_all(work);
+    }
+
+    #[test]
+    fn a_draft_needs_existing_sections() {
+        let cli = FakeCli::ok("draft_never", DRAFT);
+        assert!(draw_draft(&cli.program, &work_dir("draft_never"), &[]).unwrap_err().contains("No hay secciones"));
+        let e = draw_draft(&cli.program, &work_dir("draft_never"), &["C:/no/existe_borrador.json".into()]).unwrap_err();
+        assert!(e.contains("existe_borrador.json"), "{e}");
+        assert_eq!(cli.calls(), "", "the CLI must not run without a valid section");
     }
 
     #[test]

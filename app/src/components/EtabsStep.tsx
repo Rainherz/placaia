@@ -2,6 +2,7 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { initialLive, reduceLive } from "../live";
 import type { LaunchInfo, LiveEvent, LivePier, LivePierGroup, LiveRequest } from "../live";
 import { LivePanel } from "./LivePanel";
+import { DraftDraw } from "./DraftDraw";
 import { SignAllPanel, signableGroups, type SignAllEngine } from "./SignAllPanel";
 import type {
   CliInfo, EtabsAlternative, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsGroup, EtabsImproveRequest, EtabsImprovement,
@@ -148,6 +149,9 @@ function Results({ design, signs, engine, onOpen, onImprove, improving, improvem
             {p.advice && <span className="muted"> · {p.advice}</span>}
             {signableGroups(p).length > 0 && (
               <>{" · "}<button className="link" aria-label={`Aprobar y dibujar todas las de ${p.pier}`} onClick={() => setSigning(p.pier)}>Aprobar y dibujar todas</button></>
+            )}
+            {signableGroups(p).length > 0 && (
+              <>{" · "}<DraftDraw key={p.pier} label={p.pier} draw={() => engine.autocadDrawDraft([...new Set(signableGroups(p).map((g) => g.section as string))])} /></>
             )}
             {inUse[p.pier] && <span className="etabs-in-use"> · Alternativa en uso en {p.pier}: {inUse[p.pier].label}</span>}
             {" "}<button type="button" className="link" aria-label={`Mejorar ${p.pier}`} disabled={improving !== null} onClick={() => onImprove(p.pier)}>Mejorar</button>

@@ -53,6 +53,7 @@ const etabsEngine: EtabsEngine = {
   pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
   approveGroups: (sign, request, sections) => api.approveGroups(sign, request, sections),
   autocadDraw: (items) => api.autocadDraw(items),
+  autocadDrawDraft: (sections) => api.autocadDrawDraft(sections),
 };
 
 const liveEngine: LiveEngine = {
@@ -263,6 +264,9 @@ export default function App() {
   // The signed approval and the exact section file it covers go to AutoCAD; the backend checks both again.
   const drawApproved = (record: ApprovalRecord) => api.autocadDraw([{ approval_id: record.id, section: files.cdb! }]);
 
+  // An unsigned draft of the loaded section: nothing is recorded, the drawing carries the draft stamp.
+  const drawDraft = () => api.autocadDrawDraft([files.cdb!]);
+
   useEffect(() => {
     if ((step !== "results" && step !== "approval") || !sign) return;
     let live = true;
@@ -332,6 +336,7 @@ export default function App() {
           locked={demo}
           onApprove={approve}
           onDraw={api.desktop && !demo && files.cdb ? drawApproved : undefined}
+          onDrawDraft={api.desktop && !demo && files.cdb ? drawDraft : undefined}
         />
       )}
 

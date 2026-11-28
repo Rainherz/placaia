@@ -94,6 +94,22 @@ describe("ApprovalStep", () => {
     expect(onDraw).toHaveBeenCalledWith(record);
   });
 
+  it("offers a draft of the loaded section that needs no name, CIP or approval", async () => {
+    const onApprove = vi.fn(async () => record);
+    const onDrawDraft = vi.fn(async () => drawn({ draft: true, message: "Borrador dibujado en AutoCAD: 1 detalle (sin aprobar)." }));
+    render(<ApprovalStep {...base} summary={summary(true)} onApprove={onApprove} onDraw={vi.fn()} onDrawDraft={onDrawDraft} />);
+    expect(screen.getByText(/Borrador sin aprobar: no válido para construcción/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dibujar como borrador (sin aprobar)" }));
+    expect(await screen.findByText("Borrador dibujado en AutoCAD: 1 detalle (sin aprobar).")).toBeTruthy();
+    expect(onDrawDraft).toHaveBeenCalledTimes(1);
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it("has no draft link without a section file to draw", () => {
+    render(<ApprovalStep {...base} summary={summary(true)} onApprove={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: /borrador/ })).toBeNull();
+  });
+
   it("shows progress while AutoCAD draws", async () => {
     let finish: (o: AutocadOutcome) => void = () => {};
     const onDraw = vi.fn(() => new Promise<AutocadOutcome>((r) => { finish = r; }));

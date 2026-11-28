@@ -110,6 +110,12 @@ export async function autocadDraw(items: AutocadItem[]): Promise<AutocadOutcome>
   return invoke<AutocadOutcome>("autocad_draw", { items });
 }
 
+/** Draw section files as an unsigned DRAFT ("BORRADOR - SIN APROBAR"): no name, CIP or approval. */
+export async function autocadDrawDraft(sections: string[]): Promise<AutocadOutcome> {
+  needDesktop(AUTOCAD_DESKTOP);
+  return invoke<AutocadOutcome>("autocad_draw_draft", { sections });
+}
+
 export async function listApprovals(): Promise<ApprovalRecord[]> {
   if (demoMode()) return [];
   return invoke<ApprovalRecord[]>("list_approvals");

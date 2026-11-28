@@ -54,6 +54,7 @@ const engine = (over: Partial<EtabsEngine> = {}): EtabsEngine => ({
   saveLastUsed: vi.fn(async () => {}),
   approveGroups: vi.fn(),
   autocadDraw: vi.fn(),
+  autocadDrawDraft: vi.fn(),
   ...over,
 });
 

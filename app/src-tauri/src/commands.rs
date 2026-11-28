@@ -256,6 +256,14 @@ pub async fn autocad_draw(
     off_ui(move || autocad::draw(&cli.program, &dir, &signed)).await
 }
 
+/// Draw sections as an unsigned DRAFT (stamped "BORRADOR - SIN APROBAR"): no name, CIP or approval needed.
+#[tauri::command]
+pub async fn autocad_draw_draft(app: tauri::AppHandle, sections: Vec<String>) -> Result<autocad::DrawOutcome, String> {
+    let dir = data_dir(&app)?;
+    let cli = etabs::current_cli(&dir);
+    off_ui(move || autocad::draw_draft(&cli.program, &dir, &sections)).await
+}
+
 /// The designed building placed in 3D, read from a design output folder (no ETABS needed).
 #[tauri::command]
 pub async fn model3d_load(app: tauri::AppHandle, dir: String) -> Result<serde_json::Value, String> {

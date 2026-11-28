@@ -24,6 +24,7 @@ pub fn run() {
             commands::approve,
             commands::approve_groups,
             commands::autocad_draw,
+            commands::autocad_draw_draft,
             commands::list_approvals,
             commands::propose_redesign,
             commands::apply_revision,

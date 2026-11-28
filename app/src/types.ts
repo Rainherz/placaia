@@ -116,7 +116,9 @@ export interface AutocadOutcome {
   /** `autocad`: drawn in the open drawing. `dxf`: AutoCAD was closed and a DXF was written instead. */
   mode: "autocad" | "dxf";
   drawn: number; autocad_open: boolean; drawing: string | null; dxf: string | null; warning: string | null;
-  details: { name: string; title: string; approval_id: number | null }[];
+  /** `true` for an unsigned draft: stamped "BORRADOR - SIN APROBAR", no engineer, CIP or approval id. */
+  draft?: boolean;
+  details: { name: string; title: string; approval_id: number | null; engineer?: string | null; cip?: string | null }[];
   /** What the engineer reads, written by the backend. */
   message: string;
 }

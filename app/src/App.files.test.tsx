@@ -45,6 +45,10 @@ const autocadDraw = vi.fn(async (items: AutocadItem[]) => ({
   mode: "autocad" as const, drawn: items.length, autocad_open: true, drawing: "e.dwg", dxf: null, warning: null, details: [],
   message: "Dibujado en AutoCAD: 1 detalle.",
 }));
+const autocadDrawDraft = vi.fn(async (sections: string[]) => ({
+  mode: "autocad" as const, draft: true, drawn: sections.length, autocad_open: true, drawing: "e.dwg", dxf: null, warning: null, details: [],
+  message: "Borrador dibujado en AutoCAD: 1 detalle (sin aprobar).",
+}));
 vi.mock("./api", () => ({
   desktop: true,
   isDemo: () => false,
@@ -59,12 +63,13 @@ vi.mock("./api", () => ({
   alternative: vi.fn(),
   approve: (sign: string, r: ApprovalRequest) => approve(sign, r),
   autocadDraw: (items: AutocadItem[]) => autocadDraw(items),
+  autocadDrawDraft: (sections: string[]) => autocadDrawDraft(sections),
   listApprovals: vi.fn(async () => []),
 }));
 
 const { default: App } = await import("./App");
 
-beforeEach(() => { pickFile.mockReset(); openProject.mockClear(); approve.mockClear(); autocadDraw.mockClear(); stored = false; });
+beforeEach(() => { pickFile.mockReset(); openProject.mockClear(); approve.mockClear(); autocadDraw.mockClear(); autocadDrawDraft.mockClear(); stored = false; });
 afterEach(cleanup);
 
 describe("opening files in the desktop app", () => {
@@ -148,5 +153,22 @@ describe("drawing the approved design in AutoCAD", () => {
     expect(await screen.findByText("Dibujado en AutoCAD: 1 detalle.")).toBeTruthy();
     expect(approve).toHaveBeenCalledTimes(1);
     expect(autocadDraw).toHaveBeenCalledWith([{ approval_id: 9, section: String.raw`C:\obra\P1.json` }]);
+  });
+
+  it("draws the opened section as an unsigned draft without recording any approval", async () => {
+    stored = true;
+    pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1.json`);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continuar" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Ver resultados" }));
+    await screen.findByText("CUMPLE");
+    fireEvent.click(screen.getByRole("button", { name: /Aprobación/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Dibujar como borrador (sin aprobar)" }));
+    expect(await screen.findByText("Borrador dibujado en AutoCAD: 1 detalle (sin aprobar).")).toBeTruthy();
+    expect(autocadDrawDraft).toHaveBeenCalledWith([String.raw`C:\obra\P1.json`]);
+    expect(approve).not.toHaveBeenCalled();
+    expect(autocadDraw).not.toHaveBeenCalled();
   });
 });
