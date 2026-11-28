@@ -13,6 +13,7 @@ import { InteractionChart } from "./components/InteractionChart";
 import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
 import { SectionView } from "./components/SectionView";
 import { StoryElevation } from "./components/StoryElevation";
+import { Wall3D } from "./components/Wall3D";
 import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
@@ -57,6 +58,7 @@ export default function App() {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [axis, setAxis] = useState<Axis>("strong");
   const [picked, setPicked] = useState<number | null>(null); // combination shown in section and chart
+  const [view3d, setView3d] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<Check>("flexure");
   const [etabsSeen, setEtabsSeen] = useState(false); // the ETABS step keeps its form and results once visited
@@ -277,7 +279,11 @@ export default function App() {
 
             <section className="panel panel-section">
               <div className="panel-head">
-                <h2>Sección <small>planta · cm</small></h2>
+                <h2>Sección <small>{view3d ? "3D · un piso" : "planta · cm"}</small></h2>
+                <div className="segmented small" role="group" aria-label="Vista de la sección">
+                  <button aria-pressed={!view3d} onClick={() => setView3d(false)}>Planta</button>
+                  <button aria-pressed={view3d} onClick={() => setView3d(true)}>3D</button>
+                </div>
                 <span className="sign-chip">
                   Signo de M: <b>{SIGN_LABEL[sign]}</b>
                   <button className="link" onClick={() => setStep("sign")}>Cambiar signo</button>
@@ -290,11 +296,11 @@ export default function App() {
               </div>
               <div className="section-row">
               {analysis && <StoryElevation rows={analysis.checks} selected={shownIndex} onSelect={setPicked} />}
-              <SectionView
+              {view3d ? <Wall3D wall={project.wall} state={current?.state ?? null} /> : <SectionView
                 wall={project.wall}
                 state={current?.state ?? null}
                 label={current ? `${current.story} · ${current.combo} · ${current.location === "Bottom" ? "base" : "tope"} · Pu ${Math.round(current.pu)} t` : undefined}
-              />
+              />}
               </div>
             </section>
 
