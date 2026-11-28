@@ -103,3 +103,18 @@ def test_impossible_demands_retry_the_extended_grid_and_name_the_stories(fake_et
     assert res["found"] is False and res["complete"] is False and res["steel_total_kg"] == 0.0
     assert res["extended_grid"] is True
     assert res["infeasible_stories"] == ["N2"] and "grilla" in res["advice"]
+
+
+def test_walls_starting_above_the_first_story_are_not_skipped(monkeypatch):
+    def segments(model, pier, story):
+        if story == "N1":
+            raise ValueError(f"el pier {pier} no tiene muros en el piso N1")
+        return [Segment((0, 0), (0, 300), 25)], 90.0, 20.6
+
+    monkeypatch.setattr(es, "read_segments", segments)
+    assert srv._classify_pier(None, "PU", ["N1", "N2", "N3"]) is None  # starts at N2: designable
+    def none(model, pier, story):
+        raise ValueError(f"el pier {pier} no tiene muros en el piso {story}")
+
+    monkeypatch.setattr(es, "read_segments", none)
+    assert "no tiene muros" in srv._classify_pier(None, "C9", ["N1", "N2"])

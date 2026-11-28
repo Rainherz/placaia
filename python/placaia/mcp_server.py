@@ -858,14 +858,23 @@ def design_pier(
     return result
 
 
-def _classify_pier(model, pier: str, story: str) -> str | None:
-    """None when the pier is an orthogonal wall the engine can design, else the reason it is skipped."""
-    try:
-        segs, angle, _ = etabs_section.read_segments(model, pier, story)
-        etabs_section.merge(etabs_section.to_local(segs, angle))
-    except ValueError as e:
-        return str(e)
-    return None
+def _classify_pier(model, pier: str, stories: list[str]) -> str | None:
+    """None when the pier is an orthogonal wall the engine can design, else the reason it is skipped.
+    Walls may start above the first story (podiums, transfer levels): the pier's own lowest story
+    with wall panels is checked."""
+    reason = None
+    for story in stories:
+        try:
+            segs, angle, _ = etabs_section.read_segments(model, pier, story)
+        except ValueError as e:
+            reason = reason or str(e)
+            continue
+        try:
+            etabs_section.merge(etabs_section.to_local(segs, angle))
+        except ValueError as e:
+            return str(e)
+        return None
+    return reason or f"el pier {pier} no tiene muros"
 
 
 def _write_takeoff_book(path: Path, project: str, rows: list[dict]) -> Path:
@@ -912,11 +921,11 @@ def design_building(
     own traced runs, DXF and SIN APROBAR report; nothing is approved here."""
     model = etabs_live.connect()
     info = etabs_live.status(model)
-    first_story = info["stories"][-1] if info["stories"] else None  # GetNameList lists stories top-down
+    bottom_up = list(reversed(info["stories"]))  # GetNameList lists stories top-down
     names = piers or info["piers"]
     designed, skipped, rows = {}, {}, []
     for pier in names:
-        reason = _classify_pier(model, pier, first_story) if first_story else "modelo sin pisos"
+        reason = _classify_pier(model, pier, bottom_up) if bottom_up else "modelo sin pisos"
         if reason:
             skipped[pier] = reason
             continue
