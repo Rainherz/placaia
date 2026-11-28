@@ -237,7 +237,7 @@ export interface DesignHint { hm: number; delta_u: number; r: number | null }
 
 export type Zone = "low_end" | "web" | "high_end";
 export interface RedesignStep {
-  action: "upsize" | "downsize"; zone: Zone;
+  action: "upsize" | "downsize" | "reshape"; zone: Zone;
   changes: { from: string; to: string; count: number }[];
   reason: string; steel_area: number; max_demand_capacity: number; failures: number;
 }
@@ -247,10 +247,13 @@ export interface Revision {
   id: number; created_at: string; engine_version: string; pier: string; sign: Sign; cdb_sha256: string;
   before: LayoutSnapshot; after: LayoutSnapshot & { zones: Zone[] };
   /** Zones the engineer asked to keep, and what the engine did. */
-  steps: { locked: Zone[]; steps: RedesignStep[] };
+  steps: { locked: Zone[]; core_length_low?: number | null; core_length_high?: number | null; steps: RedesignStep[] };
   section_before: Wall["section"]; section_after: Wall["section"];
   applied: boolean;
 }
 
 /** An engine proposal and the analysis of its layout, to preview before deciding. */
 export interface Proposal { revision: Revision; analysis_after: Analysis }
+
+/** What the engineer asks of a proposal: zones kept as they are and core lengths (cm). */
+export interface RedesignOptions { locked: Zone[]; core_length_low?: number | null; core_length_high?: number | null }

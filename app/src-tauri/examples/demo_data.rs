@@ -18,11 +18,18 @@ fn main() {
         // one proposal per lock the demo offers: none, or keep one zone as it is
         let conn = placaia_app_lib::audit::open_in_memory().unwrap();
         use placa_core::redesign::{RedesignOptions, Zone};
-        let variants: serde_json::Map<String, serde_json::Value> = [("none", vec![]), ("low_end", vec![Zone::LowEnd]),
-            ("web", vec![Zone::Web]), ("high_end", vec![Zone::HighEnd])]
-            .into_iter()
-            .map(|(k, locked)| (k.to_string(), serde_json::to_value(propose_redesign(&conn, &p, s, &RedesignOptions { locked }).unwrap()).unwrap()))
-            .collect();
+        let free = RedesignOptions::default;
+        let cores = |l: f64| RedesignOptions { core_length_low: Some(l), core_length_high: Some(l), ..Default::default() };
+        let variants: serde_json::Map<String, serde_json::Value> = [
+            ("none", free()),
+            ("low_end", RedesignOptions { locked: vec![Zone::LowEnd], ..free() }),
+            ("web", RedesignOptions { locked: vec![Zone::Web], ..free() }),
+            ("high_end", RedesignOptions { locked: vec![Zone::HighEnd], ..free() }),
+            ("cores_150", cores(150.0)),
+        ]
+        .into_iter()
+        .map(|(k, o)| (k.to_string(), serde_json::to_value(propose_redesign(&conn, &p, s, &o).unwrap()).unwrap()))
+        .collect();
         serde_json::json!({
             "analysis": analyze(&p, s),
             "shear": shear(&p, s, &sp).unwrap(),

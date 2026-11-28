@@ -21,7 +21,7 @@ import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
 import { TitleBlock } from "./components/TitleBlock";
-import { dcOf, type Proposal, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
+import { dcOf, type Proposal, type RedesignOptions, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
@@ -82,6 +82,7 @@ export default function App() {
   const [sectionView, setSectionView] = useState<"plan" | "3d" | "detail">("plan");
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [locks, setLocks] = useState<Zone[]>([]); // zones the engineer asked the engine to keep
+  const [coreLength, setCoreLength] = useState<number | null>(null); // equal core length asked (cm)
   const [showProposed, setShowProposed] = useState(true); // preview the pending proposal in the main view
   const [redesignBusy, setRedesignBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -235,7 +236,7 @@ export default function App() {
   };
 
   // The conversation and any approval belong to one sign convention; changing it starts over.
-  useEffect(() => { setChat([]); setApproved(null); setProposal(null); setLocks([]); }, [sign]);
+  useEffect(() => { setChat([]); setApproved(null); setProposal(null); setLocks([]); setCoreLength(null); }, [sign]);
 
   // Engine layout revisions: propose, apply (the project takes the new bars) or go back.
   const redesignStep = async (work: () => Promise<void>) => {
@@ -243,15 +244,17 @@ export default function App() {
     try { await work(); } catch (e) { fail(e); } finally { setRedesignBusy(false); }
   };
   /** Ask the engine for a layout; the main view previews it until the engineer decides. */
-  const requestProposal = async (locked: Zone[]) => {
-    const p = await api.proposeRedesign(sign!, locked);
+  const requestProposal = async (options: RedesignOptions) => {
+    const p = await api.proposeRedesign(sign!, options);
     setProposal(p);
     setShowProposed(true);
     setPicked(null);
     setChatOpen(true);
     return p;
   };
-  const propose = () => redesignStep(async () => { await requestProposal(locks); });
+  const propose = () => redesignStep(async () => {
+    await requestProposal({ locked: locks, core_length_low: coreLength, core_length_high: coreLength });
+  });
   const toggleLock = (z: Zone) => setLocks((l) => (l.includes(z) ? l.filter((x) => x !== z) : [...l, z]));
   const swapLayout = (apply: boolean) => (id: number) => redesignStep(async () => {
     const p = apply ? await api.applyRevision(id, sign!) : await api.revertRevision(id);
@@ -465,6 +468,8 @@ export default function App() {
             <ProposalCard
               proposal={proposal?.revision ?? null}
               locked={locks}
+              coreLength={coreLength}
+              onCoreLength={setCoreLength}
               busy={redesignBusy}
               failing={!!analysis && !analysis.summary.passes}
               onPropose={propose}

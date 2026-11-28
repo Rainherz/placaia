@@ -240,7 +240,12 @@ pub fn propose_redesign(
                 a["zones"] = json(&r.zones); // which zone each bar belongs to, for the labelled drawing
                 a
             },
-            steps: serde_json::json!({ "locked": opts.locked, "steps": r.steps }),
+            steps: serde_json::json!({
+                "locked": opts.locked,
+                "core_length_low": opts.core_length_low,
+                "core_length_high": opts.core_length_high,
+                "steps": r.steps,
+            }),
             section_before: json(&w.section),
             section_after: json(&r.section),
         },

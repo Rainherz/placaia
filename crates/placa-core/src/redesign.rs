@@ -32,6 +32,8 @@ pub enum Zone {
 pub enum Action {
     Upsize,
     Downsize,
+    /// A core length changed: bars moved between an end zone and the web.
+    Reshape,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -173,6 +175,57 @@ fn resize_zone(sec: &Section, zones: &[Zone], zone: Zone, delta: isize) -> Optio
 
 const ZONES: [Zone; 3] = [Zone::LowEnd, Zone::HighEnd, Zone::Web];
 
+/// Most common bar size among the bars of `zone`.
+fn zone_size(sec: &Section, zones: &[Zone], zone: Zone) -> Option<String> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for (b, z) in sec.bars.iter().zip(zones) {
+        if *z == zone {
+            match counts.iter_mut().find(|(d, _)| *d == b.designation) {
+                Some(c) => c.1 += 1,
+                None => counts.push((b.designation.clone(), 1)),
+            }
+        }
+    }
+    counts.into_iter().max_by_key(|c| c.1).map(|c| c.0)
+}
+
+/// Set the core at `end` to `length` cm from its edge (`dist` measures a bar's distance to that
+/// edge). Returns the new section and zones, the bar changes and the old core length.
+fn reshape(
+    sec: &Section,
+    zones: &[Zone],
+    end: Zone,
+    length: f64,
+    dist: &dyn Fn(f64) -> f64,
+) -> Option<(Section, Vec<Zone>, Vec<BarChange>, f64)> {
+    let core = zone_size(sec, zones, end)?;
+    let web = zone_size(sec, zones, Zone::Web)?;
+    let old = sec.bars.iter().zip(zones).filter(|(_, z)| **z == end).map(|(b, _)| dist(b.y)).fold(0.0, f64::max);
+    let core_area = crate::rebar::area(SIZES[size_index(&core)?].0)?;
+    let web_area = crate::rebar::area(SIZES[size_index(&web)?].0)?;
+    let mut out = sec.clone();
+    let mut new_zones = zones.to_vec();
+    let mut changes: Vec<BarChange> = Vec::new();
+    for (i, b) in out.bars.iter_mut().enumerate() {
+        let inside = dist(b.y) <= length + 1e-9;
+        let (target_zone, size, area) = match (zones[i], inside) {
+            (z, true) if z == Zone::Web || z == end => (end, &core, core_area),
+            (z, false) if z == end => (Zone::Web, &web, web_area),
+            _ => continue,
+        };
+        new_zones[i] = target_zone;
+        if b.designation != *size {
+            match changes.iter_mut().find(|c| c.from == b.designation && c.to == *size) {
+                Some(c) => c.count += 1,
+                None => changes.push(BarChange { from: b.designation.clone(), to: size.clone(), count: 1 }),
+            }
+            b.designation = size.clone();
+            b.area = area;
+        }
+    }
+    (new_zones != zones).then_some((out, new_zones, changes, old))
+}
+
 fn zone_name(z: Zone) -> &'static str {
     match z {
         Zone::LowEnd => "extremo izquierdo",
@@ -186,6 +239,12 @@ fn zone_name(z: Zone) -> &'static str {
 pub struct RedesignOptions {
     #[serde(default)]
     pub locked: Vec<Zone>,
+    /// Length (cm, from the wall edge) the engineer wants for each core. Bars within it take the
+    /// core's bar size, bars beyond it the web's. Ignored if longer than half the wall.
+    #[serde(default)]
+    pub core_length_low: Option<f64>,
+    #[serde(default)]
+    pub core_length_high: Option<f64>,
 }
 
 pub fn redesign(sec: &Section, mat: &Material, forces: &[PierForce], sign: SignConvention) -> Redesign {
@@ -201,12 +260,36 @@ pub fn redesign_with(
     opts: &RedesignOptions,
 ) -> Redesign {
     let free = |z: &Zone| !opts.locked.contains(z);
-    let zones = zones(sec);
     let first = verify(sec, mat, forces, sign);
     let before = snapshot(sec, &first);
+    let mut zones = zones(sec);
     let mut current = sec.clone();
-    let mut state = first;
     let mut steps = Vec::new();
+
+    // 0. Core lengths asked by the engineer: move bars between each end zone and the web.
+    let lo = sec.rects.iter().map(|r| r.y).fold(f64::INFINITY, f64::min);
+    let hi = sec.rects.iter().map(|r| r.y + r.h).fold(f64::NEG_INFINITY, f64::max);
+    for (end, wanted, dist) in [
+        (Zone::LowEnd, opts.core_length_low, Box::new(move |y: f64| y - lo) as Box<dyn Fn(f64) -> f64>),
+        (Zone::HighEnd, opts.core_length_high, Box::new(move |y: f64| hi - y)),
+    ] {
+        let Some(length) = wanted.filter(|l| *l > 0.0 && *l <= (hi - lo) / 2.0) else { continue };
+        if let Some((next, next_zones, changes, old)) = reshape(&current, &zones, end, length, &dist) {
+            let v = verify(&next, mat, forces, sign);
+            steps.push(Step {
+                action: Action::Reshape,
+                zone: end,
+                reason: format!("longitud del núcleo del {}: {:.0} → {:.0} cm, pedida por el ingeniero", zone_name(end), old, length),
+                changes,
+                steel_area: next.props().steel_area,
+                max_demand_capacity: v.max_demand_capacity(),
+                failures: v.failures().count(),
+            });
+            current = next;
+            zones = next_zones;
+        }
+    }
+    let mut state = verify(&current, mat, forces, sign);
 
     // 1. Correct: add steel where it removes the most excess per cm², at the ends first (the
     //    flexural steel of a wall; the web grows the diagram on both sides) and the web only

@@ -6,7 +6,7 @@ import { betaTool } from "@anthropic-ai/sdk/helpers/beta/json-schema";
 import type { EtabsBridge } from "./components/EtabsStep";
 import {
   dcOf, type Analysis, type BiaxialReport, type BoundaryParams, type EndCheck, type EtabsImprovement, type Project, type ShearParams, type Sign, type SignRequest, type WallShear,
-  type Proposal, type Zone,
+  type Proposal, type RedesignOptions, type Zone,
 } from "./types";
 
 export const MODEL = "claude-opus-5";
@@ -33,7 +33,7 @@ export interface AssistantContext {
   etabs?: { current: EtabsBridge | null };
   /** Ask the engine for a layout proposal keeping `locked` zones; it shows up for the engineer to
    * accept or reject (the assistant never applies it). */
-  proposeLayout?: (locked: Zone[]) => Promise<Proposal>;
+  proposeLayout?: (options: RedesignOptions) => Promise<Proposal>;
 }
 
 export type Turn = { role: "user" | "assistant"; content: string };
@@ -156,16 +156,25 @@ export function buildTools(ctx: AssistantContext) {
             items: { type: "string", enum: ["low_end", "web", "high_end"] },
             description: "Zonas que el ingeniero quiere conservar tal cual: low_end = extremo izquierdo, web = alma, high_end = extremo derecho.",
           },
+          core_length_cm: {
+            type: "number",
+            description: "Longitud (cm, desde el borde) para AMBOS núcleos, cuando el ingeniero pide uniformizarlos o fijar una longitud. Las barras dentro toman el diámetro del núcleo y las de fuera el del alma. No la inventes: usa la que pida el ingeniero o la longitud de borde que devolvió check_boundary_elements, y dilo.",
+            minimum: 20,
+          },
+          core_length_low_cm: { type: "number", minimum: 20, description: "Longitud solo del núcleo izquierdo (cm), si el ingeniero las quiere distintas." },
+          core_length_high_cm: { type: "number", minimum: 20, description: "Longitud solo del núcleo derecho (cm), si el ingeniero las quiere distintas." },
         },
         additionalProperties: false,
       },
       run: (input) => guarded(ctx, "propose_layout", input, async () => {
         const keep = ((input.keep_zones ?? []) as Zone[]);
-        const p = await ctx.proposeLayout!(keep);
+        const low = (input.core_length_low_cm ?? input.core_length_cm ?? null) as number | null;
+        const high = (input.core_length_high_cm ?? input.core_length_cm ?? null) as number | null;
+        const p = await ctx.proposeLayout!({ locked: keep, core_length_low: low, core_length_high: high });
         const { before, after } = p.revision;
         return {
           data: { revision: p.revision.id, kept: keep, before, after: { ...after, zones: undefined }, steps: p.revision.steps.steps.map((x) => ({ action: x.action, zone: x.zone, changes: x.changes, reason: x.reason })) },
-          summary: `propuesta rev. ${p.revision.id}: As ${before.steel_area.toFixed(1)} → ${after.steel_area.toFixed(1)} cm², D/C ${after.max_demand_capacity.toFixed(2)}${keep.length ? `, sin tocar ${keep.join(", ")}` : ""}`,
+          summary: `propuesta rev. ${p.revision.id}: As ${before.steel_area.toFixed(1)} → ${after.steel_area.toFixed(1)} cm², D/C ${after.max_demand_capacity.toFixed(2)}${keep.length ? `, sin tocar ${keep.join(", ")}` : ""}${low !== null || high !== null ? `, núcleos ${low ?? "–"} / ${high ?? "–"} cm` : ""}`,
         };
       }),
     })] : []),
@@ -302,7 +311,7 @@ export function systemPrompt(project: Project, sign: Sign, data: ModelData) {
     "- El panel es angosto: responde breve, en markdown simple (negritas, listas cortas). Usa una tabla solo si compara pocas columnas.",
     "- La convención de signo de M, hm y δu los define el ingeniero desde su modelo. No los supongas; si faltan, pídelos.",
     "- Cuando propongas un armado alternativo, verifícalo antes con check_alternative y di si cumple y cuánto acero ahorra o agrega.",
-    "- Si el ingeniero pide una propuesta de armado o un cambio a la propuesta (por ejemplo, no tocar una zona), usa propose_layout: la propuesta aparece en el panel para que él la acepte o rechace.",
+    "- Si el ingeniero pide una propuesta de armado o un cambio a la propuesta (no tocar una zona, uniformizar o fijar la longitud de los núcleos), usa propose_layout: la propuesta aparece en el panel y en la vista principal para que él la acepte o rechace.",
     "- La verificación biaxial está disponible con check_biaxial (sign: as_exported, inverted o both); úsala siempre que el ingeniero pida biaxial.",
     "- Mientras el ingeniero no haya confirmado la convención de signo, puedes evaluar ambos signos con sign=both y reportarlos lado a lado; nunca elijas uno por tu cuenta.",
     "- Si el ingeniero pide mejorar una placa del diseño desde ETABS (por ejemplo «mejora la P4»), usa improve_pier con el nombre de la placa y resume la comparación: acero, D/C y corte frente al diseño actual. Es una búsqueda lenta.",

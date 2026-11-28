@@ -159,10 +159,10 @@ pub fn propose_redesign(
     state: State<'_, AppState>,
     db: State<'_, Db>,
     sign: SignConvention,
-    locked: Vec<placa_core::redesign::Zone>,
+    options: placa_core::redesign::RedesignOptions,
 ) -> Result<service::Proposal, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    let opts = placa_core::redesign::RedesignOptions { locked };
+    let opts = options;
     with_project(&state, |p| service::propose_redesign(&conn, p, sign, &opts))
 }
 

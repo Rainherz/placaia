@@ -3,14 +3,14 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { stampEvent, type LaunchInfo, type LiveEvent, type LiveRequest } from "./live";
 import type { BuildingModel, IfcExport } from "./model3d/types";
-import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear, Proposal, Zone } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear, Proposal, RedesignOptions, Zone } from "./types";
 
 export const desktop = isTauri();
 
 type PerSign = {
   analysis: Analysis; shear: WallShear; boundary: EndCheck[];
   /** Engine proposals keyed by the zone kept as it is ("none": free). */
-  proposals: Record<"none" | Zone, Proposal>;
+  proposals: Record<"none" | Zone | "cores_150", Proposal>;
 };
 type Demo = { project: Project; example: { shear: ShearParams; boundary: BoundaryParams }; biaxial: BiaxialReport; signs: Record<Sign, PerSign> };
 
@@ -205,13 +205,25 @@ const demoProposal = (d: PerSign, id: number) => Object.values(d.proposals).find
 
 /** Engine proposal: correct where loads stick out, lighten where there is margin, never touching
  * the `locked` zones. Stored as a revision with the analysis of its layout. */
-export async function proposeRedesign(sign: Sign, locked: Zone[] = []): Promise<Proposal> {
+export async function proposeRedesign(sign: Sign, options: RedesignOptions = { locked: [] }): Promise<Proposal> {
   if (demoMode()) {
-    if (locked.length > 1) throw new Error("En la demostración se puede fijar una zona a la vez; en la app de escritorio, varias.");
-    const p = (await loadDemo()).signs[sign].proposals[locked[0] ?? "none"];
+    const { locked } = options;
+    const cores = options.core_length_low ?? options.core_length_high ?? null;
+    let key: "none" | Zone | "cores_150";
+    if (cores !== null) {
+      if (cores !== 150 || options.core_length_low !== options.core_length_high || locked.length) {
+        throw new Error("En la demostración solo está calculado igualar ambos núcleos a 150 cm; en la app de escritorio, cualquier longitud.");
+      }
+      key = "cores_150";
+    } else if (locked.length > 1) {
+      throw new Error("En la demostración se puede fijar una zona a la vez; en la app de escritorio, varias.");
+    } else {
+      key = locked[0] ?? "none";
+    }
+    const p = (await loadDemo()).signs[sign].proposals[key];
     return { ...p, revision: { ...p.revision, applied: demoApplied?.sign === sign && demoApplied.id === p.revision.id } };
   }
-  return invoke<Proposal>("propose_redesign", { sign, locked });
+  return invoke<Proposal>("propose_redesign", { sign, options });
 }
 
 /** Use the revision's layout; returns the project with it. */

@@ -7,9 +7,11 @@ const ZONES: Zone[] = ["low_end", "web", "high_end"];
 /** The engine's layout proposal, inside the assistant panel. The engine computes it (no AI key
  * needed); the engineer accepts, rejects or asks for a change by keeping zones as they are. While
  * it is pending the main view previews the proposed layout. */
-export function ProposalCard({ proposal, locked, busy, failing, onPropose, onAccept, onReject, onRevert, onToggleLock }: {
+export function ProposalCard({ proposal, locked, coreLength, busy, failing, onPropose, onAccept, onReject, onRevert, onToggleLock, onCoreLength }: {
   proposal: Revision | null;
   locked: Zone[];
+  /** Equal length (cm) asked for both cores, or null to leave them as they are. */
+  coreLength: number | null;
   busy: boolean;
   /** The current layout leaves combinations outside the diagram. */
   failing: boolean;
@@ -18,6 +20,7 @@ export function ProposalCard({ proposal, locked, busy, failing, onPropose, onAcc
   onReject: () => void;
   onRevert: (id: number) => void;
   onToggleLock: (z: Zone) => void;
+  onCoreLength: (cm: number | null) => void;
 }) {
   const [suggest, setSuggest] = useState(false);
 
@@ -52,7 +55,7 @@ export function ProposalCard({ proposal, locked, busy, failing, onPropose, onAcc
       <ol className="proposal-steps">
         {steps.map((s, i) => (
           <li key={i} data-action={s.action} title={s.reason}>
-            <b>{s.action === "upsize" ? "↑" : "↓"} {ZONE[s.zone]}</b>{" "}
+            <b>{s.action === "upsize" ? "↑" : s.action === "downsize" ? "↓" : "↔"} {ZONE[s.zone]}</b>{" "}
             <span className="mono">{s.changes.map((c) => `${c.count} Ø${c.from} → Ø${c.to}`).join(", ")}</span>
           </li>
         ))}
@@ -60,6 +63,9 @@ export function ProposalCard({ proposal, locked, busy, failing, onPropose, onAcc
       </ol>
       {proposal.steps.locked.length > 0 && (
         <p className="muted small">Sin tocar: {proposal.steps.locked.map((z) => ZONE[z]).join(", ")}.</p>
+      )}
+      {proposal.steps.core_length_low != null && proposal.steps.core_length_low === proposal.steps.core_length_high && (
+        <p className="muted small">Núcleos de {proposal.steps.core_length_low} cm en ambos extremos.</p>
       )}
 
       {proposal.applied ? (
@@ -82,6 +88,13 @@ export function ProposalCard({ proposal, locked, busy, failing, onPropose, onAcc
                   <button key={z} aria-pressed={locked.includes(z)} onClick={() => onToggleLock(z)}>{ZONE[z]}</button>
                 ))}
               </div>
+              <label className="field core-length">
+                Igualar ambos núcleos a (cm)
+                <input
+                  type="number" min="20" step="5" value={coreLength ?? ""} placeholder="sin cambio"
+                  onChange={(e) => onCoreLength(e.target.value === "" ? null : Number(e.target.value))}
+                />
+              </label>
               <button className="primary" disabled={busy} onClick={onPropose}>Volver a proponer</button>
               <p className="muted small">¿Otro cambio? Escríbelo al asistente abajo, por ejemplo: "usa 3/4\" como mínimo en los núcleos".</p>
             </div>

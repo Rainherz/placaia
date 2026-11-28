@@ -82,7 +82,7 @@ fn locked_zones_are_never_touched() {
     let (sec, mat, forces) = p1a();
     let z = zones(&sec);
     // the engineer keeps the right end as it is: the engine must solve it elsewhere
-    let r = redesign_with(&sec, &mat, &forces, SignConvention::AsExported, &RedesignOptions { locked: vec![Zone::HighEnd] });
+    let r = redesign_with(&sec, &mat, &forces, SignConvention::AsExported, &RedesignOptions { locked: vec![Zone::HighEnd], ..Default::default() });
     assert!(r.passes);
     assert!(r.steps.iter().all(|s| s.zone != Zone::HighEnd), "{:?}", r.steps);
     for ((b0, b1), zone) in sec.bars.iter().zip(&r.section.bars).zip(&z) {
@@ -91,7 +91,39 @@ fn locked_zones_are_never_touched() {
         }
     }
     // with every zone locked nothing can change
-    let all = RedesignOptions { locked: vec![Zone::LowEnd, Zone::Web, Zone::HighEnd] };
+    let all = RedesignOptions { locked: vec![Zone::LowEnd, Zone::Web, Zone::HighEnd], ..Default::default() };
     let none = redesign_with(&sec, &mat, &forces, SignConvention::AsExported, &all);
     assert!(none.steps.is_empty() && !none.passes);
+}
+
+#[test]
+fn core_lengths_can_be_set_and_the_bars_follow() {
+    use placa_core::redesign::{redesign_with, Action, RedesignOptions};
+    let (sec, mat, forces) = p1a();
+    // equal 150 cm cores at both ends (today: 115 cm low, 155 cm high)
+    let opts = RedesignOptions { core_length_low: Some(150.0), core_length_high: Some(150.0), ..Default::default() };
+    let r = redesign_with(&sec, &mat, &forces, SignConvention::Inverted, &opts);
+    let hi = 595.0;
+    for (b, z) in r.section.bars.iter().zip(&r.zones) {
+        let want = if b.y <= 150.0 { Zone::LowEnd } else if hi - b.y <= 150.0 { Zone::HighEnd } else { Zone::Web };
+        assert_eq!(*z, want, "bar at y {}", b.y);
+    }
+    // each zone ends up with one bar size, the one its core had (the engine may then resize it)
+    for zone in [Zone::LowEnd, Zone::HighEnd] {
+        let sizes: std::collections::HashSet<_> = r.section.bars.iter().zip(&r.zones).filter(|(_, z)| **z == zone).map(|(b, _)| b.designation.clone()).collect();
+        assert_eq!(sizes.len(), 1, "{zone:?}: {sizes:?}");
+    }
+    let reshape: Vec<_> = r.steps.iter().filter(|s| s.action == Action::Reshape).collect();
+    assert_eq!(reshape.len(), 2, "one reshape step per end: {:?}", r.steps);
+    assert!(reshape.iter().all(|s| s.reason.contains("150")));
+    assert!(verify(&r.section, &mat, &forces, SignConvention::Inverted).passes() == r.passes);
+}
+
+#[test]
+fn a_core_length_longer_than_half_the_wall_is_ignored() {
+    use placa_core::redesign::{redesign_with, RedesignOptions};
+    let (sec, mat, forces) = p1a();
+    let opts = RedesignOptions { core_length_low: Some(400.0), ..Default::default() };
+    let r = redesign_with(&sec, &mat, &forces, SignConvention::Inverted, &opts);
+    assert!(r.steps.iter().all(|s| s.action != placa_core::redesign::Action::Reshape));
 }

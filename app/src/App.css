@@ -669,3 +669,5 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
 .tool-log summary { cursor: pointer; font: 12px var(--font-mono); color: var(--ink-2); }
 .tool-log summary::marker { color: var(--capacity); }
 .tool-log .tool { margin: 4px 0 0 12px; }
+.core-length { flex-direction: column; align-items: flex-start; gap: 4px; }
+.core-length input { width: 120px; font: 13px var(--font-mono); padding: 5px 8px; background: var(--paper); color: var(--ink); border: 1px solid var(--rule); }
