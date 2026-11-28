@@ -43,10 +43,10 @@ jobs:
         run: pnpm build
 
       - name: Rust tests on Windows
-        run: cargo test --locked -p placa-core -p placa-io -p placaia-app
+        run: cargo test --locked -p placa-core -p placa-io -p placa-opt -p placaia-app
 
       - name: Clippy
-        run: cargo clippy --locked -p placa-core -p placa-io -p placaia-app --all-targets -- -D warnings
+        run: cargo clippy --locked -p placa-core -p placa-io -p placa-opt -p placa-py -p placaia-app --all-targets -- -D warnings
 
       - name: Build Windows installer (NSIS)
         working-directory: app
