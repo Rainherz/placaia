@@ -8,6 +8,7 @@ import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
 import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
+import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isSectionFile } from "./files";
 import { SectionView } from "./components/SectionView";
 import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
@@ -93,9 +94,15 @@ export default function App() {
 
   const pick = async (kind: keyof Files) => {
     const path = kind === "cdb"
-      ? await api.pickFile("Sección de CSiCOL", ["CDB", "cdb"])
-      : await api.pickFile("Fuerzas de pier de ETABS", ["xlsx", "xls", "csv"]);
+      ? await api.pickFile(SECTION_LABEL, SECTION_EXTENSIONS)
+      : await api.pickFile(FORCES_LABEL, FORCES_EXTENSIONS);
     if (!path) return;
+    if (kind === "cdb" ? !isSectionFile(path) : !isForcesFile(path)) {
+      setError(kind === "cdb"
+        ? "La sección debe ser un archivo .CDB de CSiCOL o un .json de PlacaIA desde ETABS."
+        : "Las fuerzas deben estar en un archivo .xlsx, .xls o .csv exportado de ETABS.");
+      return;
+    }
     const next = { ...files, [kind]: path };
     setFiles(next);
     await loadFiles(next);
@@ -209,7 +216,7 @@ export default function App() {
         <div className="workspace" data-chat={chatOpen ? "open" : "closed"}>
           <main className="board">
             {analysis && (
-              <TitleBlock name={project.name} summary={analysis.summary} sign={sign} fc={project.wall.material.fc} approved={approved} />
+              <TitleBlock name={project.name} summary={analysis.summary} sign={sign} fc={project.wall.material.fc} approved={approved} origin={project.section_source} />
             )}
 
             <section className="panel panel-section">

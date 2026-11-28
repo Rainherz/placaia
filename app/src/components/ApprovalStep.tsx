@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { ModelData } from "../assistant";
+import { originText } from "../origin";
 import type { ApprovalRecord, ApprovalRequest, Project, Sign, Summary } from "../types";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
@@ -63,6 +64,7 @@ export function ApprovalStep({ project, summary, sign, modelData, history, appro
         <dt>Signo de M</dt><dd>{SIGN_LABEL[sign]}</dd>
         <dt>hm · δu</dt>
         <dd className="mono">{modelData.hm ? `${modelData.hm} m` : "no ingresado"} · {modelData.delta_u ? `${modelData.delta_u} cm` : "no ingresado"}</dd>
+        {project.section_source && <><dt>Modelo ETABS</dt><dd className="mono">{originText(project.section_source)}</dd></>}
         <dt>Sección</dt><dd className="mono">{project.sources.cdb.name} · sha256 {short(project.sources.cdb.sha256)}</dd>
         <dt>Fuerzas</dt><dd className="mono">{project.sources.etabs.name} · sha256 {short(project.sources.etabs.sha256)}</dd>
       </dl>

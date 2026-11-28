@@ -1,0 +1,75 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Project } from "./types";
+
+const project: Project = {
+  name: "P1",
+  sources: { cdb: { name: "P1.json", sha256: "0".repeat(64) }, etabs: { name: "forces.csv", sha256: "1".repeat(64) } },
+  pier: "P1",
+  piers: ["P1"],
+  section_source: { etabs_model: "Edificio.EDB", pier: "P1", story: "N1", stories: ["N1", "N2"], axis_angle: 90, panels: 2, layout: null },
+  wall: {
+    material: { fc: 350, fy: 4200 },
+    polygon: [[0, 0], [30, 0], [30, 300], [0, 300]],
+    section: { rects: [{ x: 0, y: 0, w: 30, h: 300 }], bars: [{ x: 6, y: 6, area: 1.99, designation: '5/8"' }] },
+  },
+  forces: [{ story: "N1", pier: "P1", combo: "Comb1", location: "Bottom", p: -50, v2: 5, v3: 0, t: 0, m2: 0, m3: 20 }],
+};
+
+const pickFile = vi.fn<(title: string, extensions: string[]) => Promise<string | null>>();
+const openProject = vi.fn(async (_cdb: string, _etabs: string, _pier?: string) => project);
+vi.mock("./api", () => ({
+  desktop: true,
+  isDemo: () => false,
+  openDemo: vi.fn(),
+  openProject: (cdb: string, etabs: string, pier?: string) => openProject(cdb, etabs, pier),
+  pickFile: (title: string, extensions: string[]) => pickFile(title, extensions),
+  analyze: vi.fn(),
+  exampleInputs: vi.fn(async () => null),
+  shear: vi.fn(),
+  boundary: vi.fn(),
+  exportDxf: vi.fn(),
+  alternative: vi.fn(),
+  approve: vi.fn(),
+  listApprovals: vi.fn(async () => []),
+}));
+
+const { default: App } = await import("./App");
+
+beforeEach(() => { pickFile.mockReset(); openProject.mockClear(); });
+afterEach(cleanup);
+
+describe("opening files in the desktop app", () => {
+  it("offers .CDB and .json in the section dialog and loads a PlacaIA section with the forces table", async () => {
+    pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1.json`).mockResolvedValueOnce(String.raw`C:\obra\forces.csv`);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
+    await screen.findByRole("button", { name: "P1.json" });
+    expect(pickFile).toHaveBeenCalledWith("Sección CSiCOL (.CDB) o sección PlacaIA desde ETABS (.json)", expect.arrayContaining(["CDB", "cdb", "json"]));
+    expect(openProject).not.toHaveBeenCalled(); // needs the forces table too
+
+    fireEvent.click(screen.getByRole("button", { name: "Elegir .xlsx o .csv" }));
+    await waitFor(() => expect(openProject).toHaveBeenCalledWith(String.raw`C:\obra\P1.json`, String.raw`C:\obra\forces.csv`, undefined));
+    expect(await screen.findByText(/Modelo Edificio\.EDB/)).toBeTruthy();
+  });
+
+  it("refuses a section file of another type without calling the backend", async () => {
+    pickFile.mockResolvedValueOnce(String.raw`C:\obra\notas.txt`);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/\.CDB.*\.json/);
+    expect(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" })).toBeTruthy(); // nothing was kept
+    expect(openProject).not.toHaveBeenCalled();
+  });
+
+  it("refuses a forces file that is not a spreadsheet or CSV", async () => {
+    pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1.json`);
+    pickFile.mockResolvedValueOnce(String.raw`C:\obra\forces.json`);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
+    await screen.findByRole("button", { name: "P1.json" });
+    fireEvent.click(screen.getByRole("button", { name: "Elegir .xlsx o .csv" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/\.xlsx.*\.csv/);
+    expect(openProject).not.toHaveBeenCalled();
+  });
+});

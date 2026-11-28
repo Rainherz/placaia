@@ -55,4 +55,15 @@ describe("ApprovalStep", () => {
     expect(screen.getByText(/app de escritorio/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Aprobar y registrar" }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("names the ETABS model and story group when the section comes from ETABS", () => {
+    const section_source = { etabs_model: "Edificio.EDB", pier: "P1", story: "N1", stories: ["N1", "N2"], axis_angle: 90, panels: 2, layout: null };
+    render(<ApprovalStep {...base} project={{ ...project, section_source } as Project} summary={summary(true)} onApprove={vi.fn()} />);
+    expect(screen.getByText(/Edificio\.EDB · pisos N1, N2/)).toBeTruthy();
+  });
+
+  it("has no origin line for CSiCOL sections", () => {
+    render(<ApprovalStep {...base} summary={summary(true)} onApprove={vi.fn()} />);
+    expect(screen.queryByText(/Modelo ETABS/)).toBeNull();
+  });
 });

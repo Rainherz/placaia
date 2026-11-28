@@ -18,10 +18,18 @@ export interface PierForce {
   p: number; v2: number; v3: number; t: number; m2: number; m3: number;
 }
 
+/** Where a PlacaIA section file (built from the ETABS model) came from; absent for CSiCOL sections. */
+export interface SectionSource {
+  etabs_model: string; pier: string; story: string; stories: string[];
+  axis_angle: number; panels: number; layout: unknown;
+}
+
 export interface Project {
   name: string;
+  /** `cdb` holds the section file, either a CSiCOL .CDB or a PlacaIA .json. */
   sources: { cdb: { name: string; sha256: string }; etabs: { name: string; sha256: string } };
   wall: Wall;
+  section_source?: SectionSource | null;
   piers: string[];
   pier: string | null;
   forces: PierForce[];

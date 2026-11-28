@@ -118,7 +118,7 @@ pub fn parse(text: &str) -> Result<Wall> {
         return Err(Error::Format("section outline or bars missing".into()));
     }
     let rects = polygon_to_rects(&polygon)?;
-    Ok(Wall { section: Section { rects, bars }, material: Material { fc, fy }, polygon })
+    Ok(Wall { section: Section { rects, bars, web: None }, material: Material { fc, fy }, polygon })
 }
 
 fn bar(kv: &[(String, String)]) -> Result<Bar> {

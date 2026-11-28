@@ -1,6 +1,6 @@
 [package]
 name = "placa-io"
-description = "Readers for office files: CSiCOL .CDB sections and ETABS Pier Forces tables (xlsx/csv)"
+description = "Readers for office files: CSiCOL .CDB sections, PlacaIA section files (ETABS) and ETABS Pier Forces tables (xlsx/csv)"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -10,4 +10,5 @@ calamine = "0.38.0"
 csv = "1.4.0"
 placa-core = { path = "../placa-core" }
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
 thiserror = "2.0.21"

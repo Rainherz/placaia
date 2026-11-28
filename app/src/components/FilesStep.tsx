@@ -1,4 +1,4 @@
-import type { Project } from "../types";
+import type { Project, SectionSource } from "../types";
 
 export type Files = { cdb: string | null; etabs: string | null };
 
@@ -8,6 +8,13 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 function storiesOf(project: Project) {
   const s = [...new Set(project.forces.map((f) => f.story))].sort();
   return s.length > 2 ? `${s[0]} a ${s[s.length - 1]}` : s.join(", ");
+}
+
+function sourceText(source: SectionSource) {
+  const stories = source.stories.length > 0 ? source.stories : source.story ? [source.story] : [];
+  const parts = [`Modelo ${source.etabs_model || "sin nombre"}`, `pier ${source.pier}`];
+  if (stories.length > 0) parts.push(`pisos de la sección ${stories.join(", ")}`);
+  return parts.join(" · ");
 }
 
 export function FilesStep({ desktop, files, project, onPick, onExample, onPier, onContinue }: {
@@ -24,15 +31,15 @@ export function FilesStep({ desktop, files, project, onPick, onExample, onPier, 
     <section className="step-page">
       <h1>Carga la sección y las fuerzas de la placa</h1>
       <p className="lede">
-        Necesitas el <b>.CDB</b> de CSiCOL y la tabla <b>Pier Forces</b> exportada de ETABS a Excel o CSV.
-        No hace falta tener ETABS instalado.
+        Necesitas la sección, ya sea el <b>.CDB</b> de CSiCOL o el <b>.json</b> de sección PlacaIA generado desde ETABS,
+        y la tabla <b>Pier Forces</b> exportada de ETABS a Excel o CSV. No hace falta tener ETABS instalado.
       </p>
 
       <div className="slots">
         <div className="slot">
-          <span className="slot-kind">Sección · CSiCOL</span>
+          <span className="slot-kind">Sección · CSiCOL o ETABS</span>
           {desktop ? (
-            <button className="file" onClick={() => onPick("cdb")}>{fileName(files.cdb) ?? "Elegir archivo .CDB"}</button>
+            <button className="file" onClick={() => onPick("cdb")}>{fileName(files.cdb) ?? "Elegir archivo .CDB o .json"}</button>
           ) : (
             <span className="muted">Disponible en la app de escritorio</span>
           )}
@@ -42,6 +49,7 @@ export function FilesStep({ desktop, files, project, onPick, onExample, onPier, 
               f'c {project.wall.material.fc} · fy {project.wall.material.fy} kg/cm²
             </p>
           )}
+          {project?.section_source && <p className="slot-read">{sourceText(project.section_source)}</p>}
         </div>
         <div className="slot">
           <span className="slot-kind">Fuerzas · ETABS Pier Forces</span>

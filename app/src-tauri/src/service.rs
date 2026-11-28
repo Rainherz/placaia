@@ -10,6 +10,7 @@ pub use placa_core::shear::{WallShear, WallShearParams};
 
 use crate::audit::{self, ApprovalRecord, NewApproval, SourceFile};
 use placa_io::cdb::Wall;
+use placa_io::etabs_section::SectionSource;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -18,6 +19,9 @@ pub struct Project {
     /// Input files with their SHA-256, recorded with every approval.
     pub sources: Sources,
     pub wall: Wall,
+    /// Model, pier and story group the section was built from; only for PlacaIA section files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_source: Option<SectionSource>,
     pub piers: Vec<String>,
     pub pier: Option<String>,
     pub forces: Vec<PierForce>,
@@ -61,24 +65,48 @@ pub struct Analysis {
     pub checks: Vec<CheckRow>,
 }
 
-/// Open a CSiCOL section and an ETABS Pier Forces table. With no `pier`, the first one is used.
+/// A section file the app can open: CSiCOL `.CDB`, or a PlacaIA section built from ETABS (`.json`).
+fn read_section(path: &str) -> Result<(Wall, Option<SectionSource>), String> {
+    let is_json = std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    if is_json {
+        let s = placa_io::etabs_section::read(path).map_err(|e| e.to_string())?;
+        Ok((s.wall, Some(s.source)))
+    } else {
+        Ok((placa_io::cdb::read(path).map_err(|e| e.to_string())?, None))
+    }
+}
+
+/// Open a section (CSiCOL `.CDB` or PlacaIA `.json`) and an ETABS Pier Forces table. With no
+/// `pier`, the section's own pier is used when the table has it, otherwise the first one. A
+/// PlacaIA section is only valid for its story group, so only those stories' forces are loaded.
 pub fn load_project(cdb: &str, etabs: &str, pier: Option<&str>) -> Result<Project, String> {
-    let wall = placa_io::cdb::read(cdb).map_err(|e| e.to_string())?;
+    let (wall, section_source) = read_section(cdb)?;
     let piers = placa_io::etabs::piers(etabs).map_err(|e| e.to_string())?;
-    let pier = pier.map(str::to_string).or_else(|| piers.first().cloned());
+    let own_pier = section_source.as_ref().map(|s| s.pier.clone()).filter(|p| piers.contains(p));
+    let pier = pier.map(str::to_string).or(own_pier).or_else(|| piers.first().cloned());
     if let Some(p) = &pier
         && !piers.contains(p)
     {
         return Err(format!("El pier {p} no está en la tabla de ETABS (hay: {}).", piers.join(", ")));
     }
-    let forces = placa_io::etabs::read(etabs, pier.as_deref()).map_err(|e| e.to_string())?;
+    let mut forces = placa_io::etabs::read(etabs, pier.as_deref()).map_err(|e| e.to_string())?;
+    if let Some(src) = section_source.as_ref().filter(|s| !s.stories.is_empty()) {
+        forces.retain(|f| src.stories.contains(&f.story));
+        if forces.is_empty() {
+            return Err(format!(
+                "La tabla de ETABS no tiene fuerzas del pier {} en los pisos de la sección ({}).",
+                pier.as_deref().unwrap_or("-"),
+                src.stories.join(", ")
+            ));
+        }
+    }
     let name = pier.clone().unwrap_or_else(|| file_stem(cdb));
     let source = |path: &str| -> Result<SourceFile, String> {
         let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
         Ok(SourceFile { name, sha256: audit::sha256_file(path)? })
     };
     let sources = Sources { cdb: source(cdb)?, etabs: source(etabs)? };
-    Ok(Project { name, sources, wall, piers, pier, forces })
+    Ok(Project { name, sources, wall, section_source, piers, pier, forces })
 }
 
 pub fn analyze(project: &Project, sign: SignConvention) -> Analysis {
@@ -362,5 +390,132 @@ mod tests {
         let b = analyze(&p, SignConvention::Inverted);
         assert!(b.summary.passes && b.summary.max_demand_capacity < 0.85);
         assert!(!a.strong.design.is_empty() && !a.weak.design.is_empty());
+    }
+
+    const ETABS_SECTION: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/etabs_section");
+
+    fn etabs_project() -> Project {
+        load_project(&format!("{ETABS_SECTION}/rect.json"), &format!("{ETABS_SECTION}/forces.csv"), None).unwrap()
+    }
+
+    /// Copy of the fixture section with some text replaced, in the temp dir.
+    fn edited_section(name: &str, from: &str, to: &str) -> String {
+        let text = std::fs::read_to_string(format!("{ETABS_SECTION}/rect.json")).unwrap().replace(from, to);
+        assert_ne!(text, std::fs::read_to_string(format!("{ETABS_SECTION}/rect.json")).unwrap(), "nothing replaced");
+        let path = std::env::temp_dir().join(format!("placaia_service_{}_{name}", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn opens_a_json_section_wherever_a_cdb_is_accepted() {
+        let p = etabs_project();
+        assert_eq!(p.wall.section.bars.len(), 6);
+        assert_eq!(p.pier.as_deref(), Some("P1"));
+        assert_eq!(p.name, "P1");
+        assert_eq!(p.sources.cdb.name, "rect.json");
+        assert_eq!(p.sources.etabs.name, "forces.csv");
+        assert!(analyze(&p, SignConvention::AsExported).summary.steel_area > 9.0);
+    }
+
+    #[test]
+    fn json_section_is_fingerprinted_like_a_cdb() {
+        use sha2::{Digest, Sha256};
+        let bytes = std::fs::read(format!("{ETABS_SECTION}/rect.json")).unwrap();
+        let expected: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(etabs_project().sources.cdb.sha256, expected);
+    }
+
+    #[test]
+    fn extension_dispatch_ignores_case_and_leaves_other_files_to_the_cdb_reader() {
+        let upper = std::env::temp_dir().join(format!("placaia_service_{}_upper.JSON", std::process::id()));
+        std::fs::copy(format!("{ETABS_SECTION}/rect.json"), &upper).unwrap();
+        let p = load_project(upper.to_str().unwrap(), &format!("{ETABS_SECTION}/forces.csv"), None).unwrap();
+        assert_eq!(p.wall.section.bars.len(), 6);
+        let e = load_project(&format!("{ETABS_SECTION}/forces.csv"), &format!("{ETABS_SECTION}/forces.csv"), None).unwrap_err();
+        assert!(e.contains("XSectionComposite"), "{e}");
+    }
+
+    #[test]
+    fn other_json_files_are_refused_in_spanish() {
+        let e = load_project(&format!("{SOURCE}/../section.json"), &format!("{ETABS_SECTION}/forces.csv"), None).unwrap_err();
+        assert!(e.contains("no es una sección de PlacaIA"), "{e}");
+    }
+
+    #[test]
+    fn forces_are_limited_to_the_story_group_of_the_section() {
+        let p = etabs_project();
+        assert_eq!(p.forces.len(), 3); // N1 Bottom, N1 Top, N2 Bottom; N3 is outside the group
+        assert!(p.forces.iter().all(|f| f.pier == "P1" && f.story != "N3"));
+        assert_eq!(analyze(&p, SignConvention::AsExported).summary.combinations, 3);
+        let src = p.section_source.as_ref().unwrap();
+        assert_eq!((src.etabs_model.as_str(), src.stories.clone()), ("Edificio.EDB", vec!["N1".to_string(), "N2".to_string()]));
+    }
+
+    #[test]
+    fn a_section_whose_stories_are_not_in_the_table_is_reported() {
+        let path = edited_section("far.json", "\"stories\": [\"N1\", \"N2\"]", "\"stories\": [\"N8\", \"N9\"]");
+        let e = load_project(&path, &format!("{ETABS_SECTION}/forces.csv"), None).unwrap_err();
+        assert!(e.contains("N8") && e.contains("N9") && e.contains("P1"), "{e}");
+    }
+
+    #[test]
+    fn the_pier_of_the_section_is_the_default_pier() {
+        let csv = std::env::temp_dir().join(format!("placaia_service_{}_p2first.csv", std::process::id()));
+        std::fs::write(
+            &csv,
+            "Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3
+N1,P2,C,Bottom,-60,6,0,0,0,25
+N1,P1,C,Bottom,-50,5,0,0,0,20
+",
+        )
+        .unwrap();
+        let csv = csv.to_string_lossy().into_owned();
+        let p = load_project(&format!("{ETABS_SECTION}/rect.json"), &csv, None).unwrap();
+        assert_eq!(p.pier.as_deref(), Some("P1"));
+        let other = load_project(&format!("{ETABS_SECTION}/rect.json"), &csv, Some("P2")).unwrap();
+        assert_eq!(other.pier.as_deref(), Some("P2")); // the engineer can still pick another pier
+    }
+
+    #[test]
+    fn cdb_projects_have_no_section_source() {
+        let p = p1a();
+        assert!(p.section_source.is_none());
+        assert!(!serde_json::to_string(&p).unwrap().contains("section_source"));
+        assert!(serde_json::to_string(&etabs_project()).unwrap().contains("\"section_source\""));
+    }
+
+    #[test]
+    fn the_stated_web_drives_the_shear_design_and_cdb_results_do_not_change() {
+        let params = WallShearParams { story: "N1".into(), hm: 30.0, r: 4.0, bar: "3/8\"".into(), layers: 2 };
+        let derived = shear(&etabs_project(), SignConvention::AsExported, &params).unwrap();
+        assert_eq!(derived.thickness, 30.0); // web 30 = rectangle width
+        let path = edited_section("web.json", "\"web\": 30.0", "\"web\": 25.0");
+        let thin = load_project(&path, &format!("{ETABS_SECTION}/forces.csv"), None).unwrap();
+        assert_eq!(shear(&thin, SignConvention::AsExported, &params).unwrap().thickness, 25.0);
+        let p = p1a();
+        let w = shear(&p, SignConvention::AsExported, &WallShearParams { story: "N1".into(), hm: 37.25, r: 6.0, bar: "3/8\"".into(), layers: 2 }).unwrap();
+        assert_eq!(w.thickness, 30.0);
+    }
+
+    #[test]
+    fn approving_a_json_section_records_its_file_and_fingerprint() {
+        let conn = crate::audit::open_in_memory().unwrap();
+        let p = etabs_project();
+        let sign = [SignConvention::AsExported, SignConvention::Inverted]
+            .into_iter()
+            .find(|s| analyze(&p, *s).summary.passes)
+            .expect("the fixture wall passes its three combinations");
+        let r = approve(&conn, &p, sign, &request("Ing. Ana Quispe", true)).unwrap();
+        assert_eq!(r.cdb.name, "rect.json");
+        assert_eq!(r.cdb.sha256, p.sources.cdb.sha256);
+        assert_eq!(r.pier, "P1");
+    }
+
+    #[test]
+    fn exports_the_dxf_of_a_json_section() {
+        let out = std::env::temp_dir().join("placaia_service_json_test.dxf");
+        export_dxf(&etabs_project(), out.to_str().unwrap()).unwrap();
+        assert!(std::fs::read_to_string(&out).unwrap().contains("PLACA P1"));
     }
 }
