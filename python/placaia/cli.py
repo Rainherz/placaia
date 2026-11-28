@@ -6,8 +6,10 @@ agent uses, so results, runs and files are identical.
     placaia building --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--piers P1,P3d]
     placaia status       [--json]
     placaia displacement --pier P1 --cases SDX,SDY [--json]
+    placaia model3d      --from carpeta [--ifc edificio.ifc] [--json]
 
 `design`, `building`, `status` and `displacement` read the model open in ETABS (Windows, analysed).
+`model3d` reads the output folder of a design (no ETABS): the whole building placed in 3D, and its IFC4 for Revit.
 R, the design displacement factor, the combinations and the seismic cases are the engineer's.
 
 With `--json` stdout carries ONE JSON document and nothing else (whatever the tools print goes to
@@ -127,6 +129,29 @@ def _print_report(cmd: str, pier: str | None, res: dict) -> None:
     print(f"Acero total {res['steel_total_kg']:.0f} kg · metrado: {res['takeoff']} · SIN APROBAR")
 
 
+def _model3d(args: argparse.Namespace) -> int:
+    from . import building_model
+
+    def assemble() -> dict:
+        model = building_model.build(args.src, story_height=args.story_height)
+        if args.ifc:
+            model["ifc"] = building_model.write_ifc(model, args.ifc)
+        return model
+
+    if args.json:
+        return _run_json(lambda: (assemble(), 0))
+    model = assemble()
+    s = model["summary"]
+    print(f"{len(model['piers'])} placas · {len(model['stories'])} pisos · {s['groups']} grupos: "
+          f"{s['complete']} completos, {s['revisar']} por revisar, {s['aprobado']} aprobados")
+    for w in model["warnings"]:
+        print(f"  aviso: {w}")
+    if args.ifc:
+        i = model["ifc"]
+        print(f"IFC: {i['path']} ({i['walls']} muros, {i['bars']} barras)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="placaia", description="Diseño de placas E.060 sin IA")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -155,7 +180,15 @@ def main(argv: list[str] | None = None) -> int:
     ds.add_argument("--cases", required=True, type=_list, help="casos o combinaciones sísmicas, separados por comas")
     _json_arg(ds)
 
+    m3 = sub.add_parser("model3d", help="modelo 3D de lo diseñado (carpeta de salida de design/building) y su IFC para Revit")
+    m3.add_argument("--from", dest="src", required=True, type=Path, help="carpeta de salida de un diseño (resultado_*.json)")
+    m3.add_argument("--ifc", type=Path, help="escribir un IFC4 del edificio completo en este archivo")
+    m3.add_argument("--story-height", type=float, default=3.0, help="altura de piso (m) si el resultado no trae las elevaciones")
+    _json_arg(m3)
+
     args = ap.parse_args(argv)
+    if args.cmd == "model3d":  # reads files only: no engine, no ETABS
+        return _model3d(args)
     from . import mcp_server as srv  # the same tools the agent calls
 
     if args.cmd == "check":

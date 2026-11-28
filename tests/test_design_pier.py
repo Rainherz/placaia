@@ -57,6 +57,10 @@ def test_design_pier_end_to_end(fake_etabs):
         assert Path(g["dxf"]).exists()
         assert "SIN APROBAR" in str(openpyxl.load_workbook(g["memoria"])["Resumen"]["A3"].value)
     assert res["steel_total_kg"] == pytest.approx(sum(g["steel"]["total_kg"] for g in res["groups"]))
+    # what the 3D building model needs to place the groups: story elevations above the wall base and the base itself
+    assert res["stories_m"] == LEVELS and res["base_m"] == 0.0 and res["tie_bar"] == '3/8"'
+    for g in res["groups"]:
+        assert es.load(g["section"]).placement is not None
 
 
 def test_takeoff_binding_matches_hand_count():
@@ -88,6 +92,7 @@ def test_design_building_skips_columns_and_writes_the_takeoff(fake_etabs, monkey
     book = openpyxl.load_workbook(res["takeoff"])["Metrado"]
     assert "SIN APROBAR" in book["A2"].value
     assert res["steel_total_kg"] == pytest.approx(res["designed"]["PX"]["steel_total_kg"])
+    assert res["designed"]["PX"]["stories_m"] == LEVELS and res["designed"]["PX"]["tie_bar"] == '3/8"'
 
 
 def test_impossible_demands_retry_the_extended_grid_and_name_the_stories(fake_etabs, monkeypatch):

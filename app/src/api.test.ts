@@ -63,6 +63,23 @@ describe("backend access", () => {
     expect(invoke).toHaveBeenLastCalledWith("etabs_cli_set", { path: "C:\\tools\\placaia.exe" });
   });
 
+  it("assembles and exports the 3D model through the backend", async () => {
+    tauri = true;
+    invoke.mockResolvedValue({});
+    const api = await import("./api");
+    await api.model3dLoad("C:/out");
+    expect(invoke).toHaveBeenLastCalledWith("model3d_load", { dir: "C:/out" });
+    await api.model3dExportIfc("C:/out", "C:/out/edificio.ifc");
+    expect(invoke).toHaveBeenLastCalledWith("model3d_export_ifc", { dir: "C:/out", out: "C:/out/edificio.ifc" });
+  });
+
+  it("refuses the 3D model in a plain browser without calling the backend", async () => {
+    const api = await import("./api");
+    await expect(api.model3dLoad("x")).rejects.toThrow(/escritorio/);
+    await expect(api.model3dExportIfc("x", "y")).rejects.toThrow(/escritorio/);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("refuses to read ETABS in a plain browser, in Spanish, without calling the backend", async () => {
     const api = await import("./api");
     await expect(api.etabsStatus()).rejects.toThrow(/app de escritorio/);

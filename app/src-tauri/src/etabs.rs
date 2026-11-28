@@ -398,6 +398,50 @@ pub fn design(cli: &str, req: &DesignRequest) -> Result<DesignOutcome, String> {
     })
 }
 
+
+// ---- 3D model ----------------------------------------------------------------------------------
+
+/// `format` of the document `placaia model3d --json` prints.
+pub const MODEL3D_FORMAT: &str = "placaia-model3d/1";
+
+/// The whole designed building placed in 3D, read from a design output folder (`placaia model3d --from DIR`).
+/// It needs no ETABS: the command line only reads the result and section files. The document goes to the
+/// webview as it is; the app draws it and computes nothing.
+pub fn model3d(cli: &str, dir: &str) -> Result<Value, String> {
+    if dir.trim().is_empty() {
+        return Err("Elige la carpeta de salida del diseño.".into());
+    }
+    let doc = run_cli(cli, &["model3d".into(), format!("--from={}", dir.trim()), "--json".into()])?;
+    if doc.get("format").and_then(Value::as_str) != Some(MODEL3D_FORMAT) {
+        return Err(format!("La respuesta de placaia no es un modelo 3D del formato esperado ({MODEL3D_FORMAT})."));
+    }
+    Ok(doc)
+}
+
+/// What `placaia model3d --ifc` wrote.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IfcExport {
+    pub path: String,
+    pub storeys: u32,
+    pub walls: u32,
+    pub bars: u32,
+}
+
+/// One IFC4 file for the whole building (Revit opens it). Walls the engineer has not approved are marked as such inside.
+pub fn model3d_ifc(cli: &str, dir: &str, out: &str) -> Result<IfcExport, String> {
+    if dir.trim().is_empty() {
+        return Err("Elige la carpeta de salida del diseño.".into());
+    }
+    if !out.trim().to_lowercase().ends_with(".ifc") {
+        return Err("El archivo de salida debe terminar en .ifc.".into());
+    }
+    let args = vec!["model3d".into(), format!("--from={}", dir.trim()), format!("--ifc={}", out.trim()), "--json".into()];
+    let mut doc = run_cli(cli, &args)?;
+    let ifc = doc.get_mut("ifc").map(Value::take).filter(|v| !v.is_null()).ok_or("placaia no informó del archivo IFC escrito.")?;
+    parse(ifc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -613,6 +657,47 @@ mod tests {
         assert!(bad(|r| r.mua_at = Some("otro".into())).contains("Mua"));
         assert!(bad(|r| r.out_dir = "  ".into()).contains("carpeta"));
         assert_eq!(cli.calls(), "", "the CLI must not run for an invalid request");
+    }
+
+    #[test]
+    fn model3d_reads_the_design_folder_and_hands_the_document_over_untouched() {
+        let cli = FakeCli::ok("m3d", r#"{"format":"placaia-model3d/1","stories":[],"piers":[{"pier":"P1","groups":[]}],"summary":{"groups":0}}"#);
+        let doc = model3d(&cli.program, " C:/out ").unwrap();
+        assert_eq!(doc["piers"][0]["pier"], "P1");
+        let calls = cli.calls();
+        assert!(calls.contains("model3d") && calls.contains("--from=C:/out") && calls.contains("--json") && !calls.contains("--ifc"), "{calls}");
+    }
+
+    #[test]
+    fn model3d_refuses_a_blank_folder_and_a_document_of_another_format() {
+        let cli = FakeCli::ok("m3d_bad", r#"{"format":"otro/9"}"#);
+        assert!(model3d(&cli.program, "  ").unwrap_err().contains("carpeta"));
+        assert_eq!(cli.calls(), "", "the CLI must not run without a folder");
+        assert!(model3d(&cli.program, "C:/out").unwrap_err().contains("placaia-model3d/1"));
+    }
+
+    #[test]
+    fn model3d_reports_a_folder_without_results_as_the_cli_says_it() {
+        let cli = FakeCli::new("m3d_err", r#"{"error":"no hay archivos resultado_*.json en C:/x","kind":"error"}"#, "", 2);
+        assert_eq!(model3d(&cli.program, "C:/x").unwrap_err(), "placaia: no hay archivos resultado_*.json en C:/x");
+    }
+
+    #[test]
+    fn model3d_ifc_asks_for_the_file_and_parses_what_was_written() {
+        let cli = FakeCli::ok("m3d_ifc", r#"{"format":"placaia-model3d/1","ifc":{"path":"C:/out/e.ifc","storeys":3,"walls":5,"bars":224}}"#);
+        let r = model3d_ifc(&cli.program, "C:/out", "C:/out/e.ifc").unwrap();
+        assert_eq!((r.path.as_str(), r.storeys, r.walls, r.bars), ("C:/out/e.ifc", 3, 5, 224));
+        let calls = cli.calls();
+        assert!(calls.contains("--from=C:/out") && calls.contains("--ifc=C:/out/e.ifc") && calls.contains("--json"), "{calls}");
+    }
+
+    #[test]
+    fn model3d_ifc_checks_the_target_before_launching_and_needs_the_report_back() {
+        let cli = FakeCli::ok("m3d_ifc_bad", r#"{"format":"placaia-model3d/1"}"#);
+        assert!(model3d_ifc(&cli.program, "C:/out", "C:/out/e.txt").unwrap_err().contains(".ifc"));
+        assert!(model3d_ifc(&cli.program, "", "C:/out/e.ifc").unwrap_err().contains("carpeta"));
+        assert_eq!(cli.calls(), "");
+        assert!(model3d_ifc(&cli.program, "C:/out", "C:/out/E.IFC").unwrap_err().contains("IFC"));
     }
 
     #[test]

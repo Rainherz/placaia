@@ -472,3 +472,29 @@ tr[data-state="fail"] .dc-bar span { background: var(--steel); }
 .etabs-table { max-height: 420px; }
 .etabs-table td { white-space: normal; }
 .etabs-cli { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; margin-top: 28px; padding-top: 12px; border-top: 1px dashed var(--rule); font-size: 12.5px; }
+
+/* ================= modelo 3D ================= */
+.m3d-step { width: min(1280px, 100%); }
+.m3d-bar { justify-content: flex-start; gap: 14px; margin-top: 0; }
+.m3d-folder { font-size: 12.5px; overflow-wrap: anywhere; }
+.m3d-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; margin: 12px 0 8px; font-size: 13px; }
+.m3d-chip { display: inline-block; width: 11px; height: 11px; margin-right: 6px; border: 1px solid var(--rule-strong); vertical-align: -1px; }
+.m3d-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+@media (max-width: 960px) { .m3d-layout { grid-template-columns: minmax(0, 1fr); } }
+.m3d-view { position: relative; border: 1.5px solid var(--rule-strong); background: var(--sheet); }
+.m3d-canvas { display: block; touch-action: none; cursor: grab; outline-offset: 2px; }
+.m3d-canvas:active { cursor: grabbing; }
+.m3d-reset { position: absolute; top: 8px; right: 10px; background: var(--sheet); padding: 2px 6px; }
+.m3d-controls { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px 18px; margin-top: 10px; }
+.m3d-controls input[type="range"] { width: 220px; display: block; margin-top: 6px; }
+.m3d-cut { font-size: 12.5px; min-width: 190px; }
+.m3d-summary { border: 1px solid var(--rule); padding: 8px 12px 10px; margin-bottom: 10px; background: var(--sheet); }
+.m3d-summary h3 { margin: 0 0 4px; font: 700 18px var(--font-display); text-transform: uppercase; letter-spacing: 0.03em; }
+.m3d-summary p { margin: 0 0 6px; font-size: 13px; }
+.m3d-summary dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0 0 8px; font-size: 13px; }
+.m3d-summary dt { color: var(--ink-2); }
+.m3d-summary dd { margin: 0; }
+.m3d-list { list-style: none; margin: 0; padding: 0; max-height: 300px; overflow: auto; border: 1px solid var(--rule); }
+.m3d-list button { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--rule); background: transparent; padding: 5px 10px; cursor: pointer; font-size: 13px; }
+.m3d-list button[aria-pressed="true"] { background: var(--ink); color: var(--sheet); }
+.m3d-hint { margin-top: 0; }

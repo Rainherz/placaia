@@ -22,7 +22,9 @@ pub fn run() {
             commands::etabs_cli_set,
             commands::etabs_status,
             commands::etabs_displacement,
-            commands::etabs_design
+            commands::etabs_design,
+            commands::model3d_load,
+            commands::model3d_export_ifc
         ])
         .setup(|app| {
             use tauri::Manager;

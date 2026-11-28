@@ -426,3 +426,27 @@ def test_core_at_a_t_joint_uses_the_flange_thickness_inside_the_flange():
     res = srv.core_confinement(wall, '3/8"')
     assert all(c["hx_ok"] and not c["needs_closer_bars"] for c in res)
     assert all(c["hx"] <= c["hx_max"] + 1e-9 for c in res)
+
+
+# ---------- placement of the local section in plan (for the 3D building model) ----------
+
+def test_section_records_where_it_sits_in_plan_and_maps_back_to_global_coordinates():
+    wall = es.build_wall([Segment((100, 200), (100, 500), 25)], axis_angle=90, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+    assert wall.placement == {"axis_angle_deg": 90, "offset_cm": [-112.5, 200.0]}
+    plan = [es.to_plan(p, wall.placement) for p in wall.polygon]
+    xs, ys = [p[0] for p in plan], [p[1] for p in plan]
+    assert (min(xs), max(xs)) == (pytest.approx(87.5), pytest.approx(112.5))
+    assert (min(ys), max(ys)) == (pytest.approx(200.0), pytest.approx(500.0))
+    bar_plan = [es.to_plan((b["x"], b["y"]), wall.placement) for b in wall.bars]
+    assert all(87.5 <= x <= 112.5 and 200 <= y <= 500 for x, y in bar_plan)
+
+
+def test_placement_round_trips_through_the_section_file_and_old_files_still_load(tmp_path):
+    wall = es.build_wall([Segment((0, 0), (259.8076, 150.0), 25)], axis_angle=30, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+    path = es.save(wall, tmp_path / "w.json", {"pier": "P1"})
+    assert es.load(path).placement == wall.placement
+    assert json.loads(path.read_text(encoding="utf-8"))["placement"] == wall.placement
+    old = json.loads(path.read_text(encoding="utf-8"))
+    del old["placement"]
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert es.load(path).placement is None
