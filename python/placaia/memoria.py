@@ -141,9 +141,39 @@ def _has_unverified(articles: list[dict]) -> bool:
     return not articles or any(_article_row(a)[2] == "No" for a in articles)
 
 
+_KIND = {"pendiente": "Pendiente", "e060": "Menos estricto que E.060", "info": "Nota"}
+
+
+def _criterion(s: _Sheet, blocks: list[dict]) -> None:
+    """Design criterion the engine tools ran with, the criteria applied and every warning they raised."""
+    if not blocks:
+        return
+    s.section("Criterio de diseño")
+    s.line("Criterio", _text(blocks[0].get("etiqueta")))
+    s.line("Placa redundante (fuerzas ×1.25)", "Sí" if any(b.get("redundante") for b in blocks) else "No")
+    ids = {c["id"] for b in blocks for c in b.get("criterios", [])}
+    if ids:
+        s.line("Criterios aplicados", ", ".join(sorted(ids)))
+        s.line("Verificados contra el texto oficial", "Ninguno: están pendientes de que el ingeniero los confirme")
+    open_ = {c["id"] for b in blocks for c in b.get("pendientes", [])}
+    if open_:
+        s.line("Puntos que el criterio deja abiertos", ", ".join(sorted(open_)))
+    seen: set[tuple] = set()
+    rows = []
+    for b in blocks:
+        for w in b.get("advertencias", []):
+            key = (w["criterio"], w["tipo"], w.get("articulo"), w["mensaje"])
+            if key not in seen:
+                seen.add(key)
+                rows.append([_KIND.get(w["tipo"], w["tipo"]), w["criterio"], _text(w.get("articulo")), w["mensaje"]])
+    if rows:
+        s.table(["Tipo", "Criterio", "Artículo E.060", "Advertencia"], rows)
+    s.blank()
+
+
 def _summary(
     ws: Worksheet, project: dict, wall: dict, checks: dict, articles: list[dict], runs: list[dict],
-    approval: dict | None,
+    approval: dict | None, criterion_blocks: list[dict] | None = None,
 ) -> None:
     s = _Sheet(ws, (30, 40, 24, 18, 14, 22))
     s.title("Memoria de cálculo de placa de concreto armado")
@@ -176,6 +206,8 @@ def _summary(
         if project.get(key):
             s.line(label, project[key])
     s.blank()
+
+    _criterion(s, criterion_blocks or [])
 
     s.section("Materiales y acero")
     s.line("f'c (kg/cm²)", _show(wall.get("fc_kg_cm2")))
@@ -366,7 +398,8 @@ def write_memoria(
     sheets = {name: (wb.active if i == 0 else wb.create_sheet()) for i, name in enumerate(SHEETS)}
     for name, ws in sheets.items():
         ws.title = name
-    _summary(sheets["Resumen"], project, wall, checks, articles, runs, approval)
+    blocks = [x["criterio"] for x in (checks, shear, boundary) if x and isinstance(x.get("criterio"), dict)]
+    _summary(sheets["Resumen"], project, wall, checks, articles, runs, approval, blocks)
     _flexure(sheets["Flexocompresión"], checks)
     _shear(sheets["Corte"], shear)
     _boundary(sheets["Elementos de borde"], boundary, core_details)

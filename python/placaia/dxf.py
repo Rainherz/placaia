@@ -8,6 +8,7 @@ from pathlib import Path
 import ezdxf
 from ezdxf.enums import TextEntityAlignment
 
+from . import criterio as crit
 from .model import REBAR, Wall
 
 TEXT_H = 6.0  # cm in model space; ~2.5 mm when plotted at 1:25
@@ -94,6 +95,13 @@ def _cores(msp, wall: Wall, to_plan, ties: dict | None) -> None:
         label = " + ".join(f"{n}Ø{d}" for d, n in sorted(counts.items(), key=lambda kv: -REBAR.get(kv[0], (0, 0))[0]))
         if kind == "none":
             label += " (sin confinamiento)"
+        elif t and wall.criterio == "ingeniero":
+            # The engineer's notation (CRIT-03-§3): 1 []Ø3/8"@.10, crossties as extra legs, no spaces around @.
+            n_cross = len(t.get("crossties", []))
+            label += f" + 1 []Ø{t['bar']}" + (f" + {n_cross}Ø{t['bar']}" if n_cross else "")
+            label += f"@{crit.tie_label(t['spacing'])}"
+            if kind == "ordinary":
+                label += " (estribos ord.)"
         elif t:
             n_cross = len(t.get("crossties", []))
             label += f" + []Ø{t['bar']}" + (f" + {n_cross} tr Ø{t['bar']}" if n_cross else "")

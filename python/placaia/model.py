@@ -32,6 +32,8 @@ class Wall:
     # Where the local section sits in plan (ETABS pier axis angle and the section origin in pier-local
     # coordinates, cm); None for CSiCOL imports and older section files. Lets the 3D model place it.
     placement: dict | None = None
+    # Design criterion the section was built under ("ingeniero" or "e060"): it sets the drawing notation.
+    criterio: str = "e060"
 
     def section(self) -> dict:
         return {"rects": self.rects, "bars": self.bars}
@@ -46,7 +48,7 @@ class Wall:
             new = replace.get(b["designation"])
             bars.append({**b, "designation": new, "area": REBAR[new][1]} if new else dict(b))
         return Wall(rects=self.rects, bars=bars, material=self.material, polygon=self.polygon, web=self.web, cores=self.cores, webs=self.webs,
-                    core_details=self.core_details, placement=self.placement)
+                    core_details=self.core_details, placement=self.placement, criterio=self.criterio)
 
     @property
     def steel_area(self) -> float:

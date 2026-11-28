@@ -56,6 +56,7 @@ def fake_etabs(monkeypatch, tmp_path):
 
 # ---------- engine binding ----------
 
+@pytest.mark.usefixtures("e060_profile")
 def test_web_check_binding_flags_p4_web_below_0_0025_above_the_shear_threshold():
     steel = {"bar_area": 0.71, "spacing": 20.0, "layers": 2}
     r = core.web_check(vu=120.0, acw=7000.0, thickness=35.0, material=MAT, horizontal=steel, vertical=steel)
@@ -66,6 +67,7 @@ def test_web_check_binding_flags_p4_web_below_0_0025_above_the_shear_threshold()
     assert low["requirement"]["rho_v_min"] == 0.0015 and low["ok"]
 
 
+@pytest.mark.usefixtures("e060_profile")
 def test_design_shear_reports_the_web_minimum_it_applied():
     r = core.design_shear(vua=20.0, mua=100.0, mn=100.0, r=4.5, hm=18.0, lm=2.0, thickness=35.0, material=MAT,
                           bar_area=0.71, layers=2)
@@ -75,6 +77,7 @@ def test_design_shear_reports_the_web_minimum_it_applied():
 
 # ---------- layouts below the minimum are rejected ----------
 
+@pytest.mark.usefixtures("e060_profile")
 def test_optimize_layout_rejects_web_layouts_below_the_minimum(fake_etabs, monkeypatch):
     forces = str(fake_etabs / "f.csv")
     Path(forces).write_text("\n".join(_rows()) + "\n", encoding="utf-8")
@@ -186,6 +189,7 @@ def test_memoria_lists_the_end_detail_and_the_web_minimum(tmp_path):
 
 # ---------- end to end ----------
 
+@pytest.mark.usefixtures("e060_profile")
 def test_p4_like_wall_upper_stories_get_no_special_confinement_and_a_lighter_takeoff(fake_etabs):
     res = srv.design_pier("P4", str(fake_etabs / "out"), r=4.86, drift_factor=4.131, combos=["Comb1", "Comb2"],
                           seismic_cases=["SDX"], max_groups=2, project="P4")

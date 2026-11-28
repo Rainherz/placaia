@@ -16,6 +16,8 @@ from typing import Literal
 from mcp.server.mcpserver import MCPServer
 
 from . import acad_live, approvals, core, csicol, dxf, etabs, etabs_live, etabs_model, etabs_section, ifc, improve, memoria, opt, runs, seismic
+from . import criterio as crit
+from .criterio import DEFAULT_CRITERIO, Criterio
 from .model import REBAR, Wall
 
 Sign = Literal["as_exported", "inverted"]
@@ -36,8 +38,13 @@ mcp = MCPServer(
         "inspect or redo any step. Units and signs in results: Pu / pu_t in tonf with COMPRESSION POSITIVE "
         "(a negative Pu is net tension; ETABS exports P negative in compression and the tools flip it), "
         "moments in tonf·m, M3 = strong axis (along the wall), M2 = weak axis. "
+        "Design criterion: every design tool takes criterio = 'ingeniero' (the default: the wall-design criteria "
+        "of the engineer's repository Proyecto_BIM) or 'e060' (the engine's previous behaviour), and redundante "
+        "(a redundant wall multiplies P, M and V by 1.25). Results carry a criterio block: the criteria ids "
+        "applied, the points the source leaves open (pendientes) and the engine's advertencias; show the "
+        "advertencias to the engineer, especially the ones that name an E.060 article the criterion is less strict than. "
         "Rules: the moment sign must be confirmed by the engineer (design for "
-        "both signs until then); articles reported with verified=false must be flagged as unverified; "
+        "both signs until then); articles and criteria reported with verified=false must be flagged as unverified; "
         "never invent reinforcement layouts, combinations or code factors, ask; there is deliberately no "
         "approval tool: only the engineer approves, and nothing is written to ETABS or AutoCAD without it."
     ),
@@ -45,8 +52,9 @@ mcp = MCPServer(
 
 
 def _articles(*modules: str):
-    """Articles applied by a tool, read from the engine's registry (never written here)."""
-    return lambda _result: [a for m in modules for a in core.articles(m)]
+    """Articles applied by a tool, read from the engine's registry (never written here), followed by the
+    criteria of the engineer the result lists in its `criterio` block (same traceability shape)."""
+    return lambda result: [a for m in modules for a in core.articles(m)] + crit.trace_entries(result)
 
 
 NORM = "E060_2009"
@@ -70,12 +78,14 @@ def _forces_path(cdb_path: str, etabs_path: str | None) -> str:
     raise ValueError("falta la tabla de fuerzas (etabs_path): la sección no trae fuerzas propias")
 
 
-@lru_cache(maxsize=16)
-def _forces(etabs_path: str, pier: str | None) -> tuple[dict, ...]:
+@lru_cache(maxsize=32)
+def _forces(etabs_path: str, pier: str | None, redundante: bool = False) -> tuple[dict, ...]:
+    """Pier forces of the table. A redundant wall (CRIT-00-§6) gets every force multiplied by 1.25 by the
+    engine; the files on disk always keep the unscaled ETABS forces."""
     rows = etabs.read_pier_forces(etabs_path, pier=pier)
     if not rows:
         raise ValueError(f"no pier-force rows for pier {pier!r} in {Path(etabs_path).name}")
-    return tuple(rows)
+    return tuple(crit.apply_redundancy(rows, redundante))
 
 
 def _load(cdb_path: str, replace_diameters: dict[str, str] | None) -> Wall:
@@ -107,16 +117,19 @@ def check_wall(
     sign: Sign = "as_exported",
     replace_diameters: dict[str, str] | None = None,
     stories: list[str] | None = None,
+    criterio: Criterio = DEFAULT_CRITERIO,
+    redundante: bool = False,
 ) -> dict:
     """Check the ETABS pier-force combinations of `stories` against the E.060 P-M diagrams (both
     axes). A section built from ETABS covers only its own group of stories, which is the default;
     for a .CDB the default is every story in the file. replace_diameters swaps bar sizes to test an
     alternative, e.g. {'1"': '3/4"'}. etabs_path may be omitted when the section file (.json) carries
-    its own forces."""
+    its own forces. redundante multiplies every force by 1.25 (criterion CRIT-00-§6)."""
+    crit.check(criterio)
     etabs_path = _forces_path(cdb_path, etabs_path)
     wall = _load(cdb_path, replace_diameters)
     stories = _stories(cdb_path, stories)
-    forces = [f for f in _forces(etabs_path, pier) if stories is None or f["story"] in stories]
+    forces = [f for f in _forces(etabs_path, pier, redundante) if stories is None or f["story"] in stories]
     if not forces:
         raise ValueError(f"no hay combinaciones para los pisos {stories}")
     r = core.verify(wall, forces, sign=sign)
@@ -141,6 +154,8 @@ def check_wall(
         "rho": wall.steel_area / wall.concrete_area,
         "sign": sign,
         "stories": sorted({f["story"] for f in forces}),
+        "criterio": crit.block(criterio, ("forces", "interaction", "section"), redundante=redundante,
+                               extra=crit.table_warnings({b["designation"] for b in wall.bars}, criterio)),
     }
 
 
@@ -158,16 +173,18 @@ def _stories(cdb_path: str, requested: list[str] | None) -> list[str] | None:
 @runs.traced("check_wall_biaxial", norm=NORM, articles=_articles("biaxial"), files=("cdb_path", "etabs_path"))
 def check_wall_biaxial(
     cdb_path: str, etabs_path: str | None = None, pier: str | None = None, sign: Sign = "as_exported",
-    stories: list[str] | None = None, angles: int = 72,
+    stories: list[str] | None = None, angles: int = 72, criterio: Criterio = DEFAULT_CRITERIO,
+    redundante: bool = False,
 ) -> dict:
     """Biaxial flexo-compression check (M2 and M3 acting together): for every combination, the
     ratio of the demand moment to the design contour φMn at its Pu, measured along the demand
     direction. Complements check_wall, which checks each axis on its own. etabs_path may be omitted
     when the section file carries its own forces."""
+    crit.check(criterio)
     etabs_path = _forces_path(cdb_path, etabs_path)
     wall = _wall(cdb_path)
     stories = _stories(cdb_path, stories)
-    forces = [f for f in _forces(etabs_path, pier) if stories is None or f["story"] in stories]
+    forces = [f for f in _forces(etabs_path, pier, redundante) if stories is None or f["story"] in stories]
     if not forces:
         raise ValueError(f"no hay combinaciones para los pisos {stories}")
     r = core.check_biaxial(wall, forces, sign=sign, angles=angles)
@@ -179,6 +196,7 @@ def check_wall_biaxial(
                        "pu_t": round(c["pu"], 1), "mu2": round(c["mu2"], 1), "mu3": round(c["mu3"], 1),
                        "dc": round(c["demand_capacity"], 3), "out_of_range": c["out_of_range"]} for c in worst],
         "failures": sum(1 for c in r["checks"] if not c["inside"]), "sign": sign, "angles": r["angles"],
+        "criterio": crit.block(criterio, ("forces",), redundante=redundante),
     }
 
 
@@ -199,8 +217,11 @@ def design_shear(
     base_story: str | None = None,
     base_cdb_path: str | None = None,
     mua_at: Literal["base", "critical_max"] = "base",
+    criterio: Criterio = DEFAULT_CRITERIO,
+    redundante: bool = False,
 ) -> dict:
-    """In-plane shear design (E.060) for the combination with the largest |V2| in `story`.
+    """In-plane shear design for the combination with the largest |V2| in `story`, with the engineer's
+    criterion (default: Vu_d = Vu·min(Mn/Mua, R), Vc = 0.53·√f'c·b·d, s from the list 7.5-25 cm) or E.060.
     hm is the total wall height in metres and must come from the engineer's model. With
     z_bottom_m (story bottom above the wall base) and two_stories_m (height of the first two
     stories) the Mn/Mua amplification is limited to the critical height (E.060 21.9.5.3);
@@ -211,9 +232,11 @@ def design_shear(
     Without the story position every story is amplified. mua_at chooses the Mua of the base factor
     (the engineer's criterion): "base" = bottom section of the governing combination (literal
     reading); "critical_max" = the largest |M3| of that combination in the base story, for walls in
-    reverse curvature. Sections with several parallel webs use Acw = Σ t·l of those webs."""
+    reverse curvature. Sections with several parallel webs use Acw = Σ t·l of those webs. Under the engineer's criterion the amplification applies at every level
+    (the critical height only produces a note) and what the criterion does not check is compared with E.060
+    in `criterio.advertencias`."""
     return _shear_design(cdb_path, etabs_path, story, hm, pier, sign, r, bar, layers, z_bottom_m, two_stories_m,
-                         base_story, base_cdb_path, mua_at)
+                         base_story, base_cdb_path, mua_at, criterio=criterio, redundante=redundante)
 
 
 def _shear_design(
@@ -221,14 +244,16 @@ def _shear_design(
     r: float = 6.0, bar: str = '3/8"', layers: int = 2, z_bottom_m: float | None = None,
     two_stories_m: float | None = None, base_story: str | None = None, base_cdb_path: str | None = None,
     mua_at: Literal["base", "critical_max"] = "base", web_extra_cm: float = 0.0,
+    criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False,
 ) -> dict:
     """Body of `design_shear`. `web_extra_cm` thickens every web by that much (shear area and thickness
     only; Mn, Mua and the bars stay those of the section file): the engine's answer for a structural
     change the engineer may consider. The public tool never uses it."""
+    crit.check(criterio)
     wall = _wall(cdb_path)
     if bar not in REBAR:
         raise ValueError(f"unknown bar diameter {bar}")
-    g, m3, mn = _governing_shear(wall, etabs_path, pier, story, sign)
+    g, m3, mn = _governing_shear(wall, etabs_path, pier, story, sign, redundante=redundante)
     ys = [y for _, y in wall.polygon]  # CSiCOL y runs along the wall length
     web_area = None
     if wall.web is None and wall.webs:  # several parallel webs share the in-plane shear
@@ -244,56 +269,71 @@ def _shear_design(
         if base_path.lower().endswith(".json") and base_story not in etabs_section.stories(base_path):
             raise ValueError(f"la sección {Path(base_path).name} no incluye el piso base {base_story}: "
                              "pasa en base_cdb_path la sección del grupo de la base")
-        gb, m3b, mnb = _governing_shear(_wall(base_path), etabs_path, pier, base_story, sign, critical=True)
+        gb, m3b, mnb = _governing_shear(_wall(base_path), etabs_path, pier, base_story, sign, critical=True,
+                                        redundante=redundante)
         if mua_at == "critical_max":  # reverse curvature: the largest moment of that combination in the story
-            same = [f for f in _forces(etabs_path, pier) if f["story"] == base_story and f["combo"] == gb["combo"]]
+            same = [f for f in _forces(etabs_path, pier, redundante)
+                    if f["story"] == base_story and f["combo"] == gb["combo"]]
             gb = max(same, key=lambda f: abs(f["m3"]))
             m3b = (1.0 if sign == "as_exported" else -1.0) * gb["m3"]
             mnb = core.capacity(_wall(base_path), -gb["p"], 1.0 if m3b >= 0 else -1.0, axis="strong", kind="nominal")
-        vb = max(abs(f["v2"]) for f in _forces(etabs_path, pier) if f["story"] == base_story)
+        vb = max(abs(f["v2"]) for f in _forces(etabs_path, pier, redundante) if f["story"] == base_story)
         base = {"vua": vb, "mua": abs(m3b), "mn": mnb}
     result = core.design_shear(
         vua=abs(g["v2"]), mua=abs(m3), mn=mn, r=r, hm=hm, lm=(max(ys) - min(ys)) / 100, thickness=web,
-        material=wall.material, bar_area=REBAR[bar][1], layers=layers,
+        material=wall.material, bar_area=crit.bar_area(bar, criterio, "final"), layers=layers,
         critical=None if z_bottom_m is None or two_stories_m is None
         else {"z_bottom": z_bottom_m, "two_stories": two_stories_m, "base": base},
-        web_area=web_area,
+        web_area=web_area, criterio=criterio,
     )
     keys = ("story", "combo", "location", "v2", "m3", "p")
     acw = web_area if web_area is not None else web * (max(ys) - min(ys))
+    web_check = _web_check(wall, cdb_path, result, acw, web, bar, layers, criterio)
+    warnings = result.pop("advertencias", []) + web_check.pop("advertencias", [])
+    result.pop("criterio", None)
+    block = crit.block(criterio, ("shear", "web", "forces", "CRIT-00-§4.areas", "CRIT-00-§7.redondeo"), warnings, redundante,
+                       extra=crit.table_warnings({bar}, criterio))
     return {**result, "mn": mn, "governing": {k_: g[k_] for k_ in keys}, "mua_at": mua_at, "acw_cm2": acw,
             "base": None if base is None else {**base, "story": base_story},
-            "web_check": _web_check(wall, cdb_path, result, acw, web, bar, layers)}
+            "web_check": web_check, "criterio": block}
 
 
-def _web_check(wall: Wall, cdb_path: str, shear: dict, acw: float, web: float, bar: str, layers: int) -> dict:
+def _web_check(wall: Wall, cdb_path: str, shear: dict, acw: float, web: float, bar: str, layers: int,
+               criterio: str = DEFAULT_CRITERIO) -> dict:
     """Minimum distributed web steel (engine `web_check`) for the horizontal bars just designed and,
-    when the section file records its layout, for the vertical bars of every web."""
+    when the section file records its layout, for the vertical bars of every web. Its `advertencias`
+    are the engine's warnings of both calls (the caller moves them into the result's criterion block)."""
     material = wall.material
-    horizontal = ({"bar_area": REBAR[bar][1], "spacing": shear["spacing"], "layers": layers}
+    warnings: list[dict] = []
+    horizontal = ({"bar_area": crit.bar_area(bar, criterio, "final"), "spacing": shear["spacing"], "layers": layers}
                   if shear["spacing"] > 0 else None)
     if horizontal:
-        h = core.web_check(vu=shear["vu"], acw=acw, thickness=web, material=material, horizontal=horizontal)
-    else:  # no spacing of at least 2.5 cm carries the shear
-        h = {"requirement": core.web_check(vu=shear["vu"], acw=acw, thickness=web, material=material)["requirement"],
+        h = core.web_check(vu=shear["vu"], acw=acw, thickness=web, material=material, horizontal=horizontal,
+                           criterio=criterio)
+        warnings += h["advertencias"]
+    else:  # no spacing of the list (or of at least 2.5 cm under E.060) carries the shear
+        h = {"requirement": core.web_check(vu=shear["vu"], acw=acw, thickness=web, material=material,
+                                           criterio=criterio)["requirement"],
              "horizontal": None, "ok": False}
     lay = etabs_section.source_layout(cdb_path) if cdb_path.lower().endswith(".json") else None
     vertical = []
     for w in etabs_section.web_vertical_steel(wall.webs, lay) if lay and wall.webs else []:
         v = core.web_check(vu=shear["vu"], acw=acw, thickness=w["t"], material=material,
-                           vertical={"bar_area": w["bar_area"], "spacing": w["spacing"], "layers": w["layers"]})
+                           vertical={"bar_area": w["bar_area"], "spacing": w["spacing"], "layers": w["layers"]},
+                           criterio=criterio)
+        warnings += v["advertencias"]
         vertical.append({"t": w["t"], "l": w["l"], "bar": w["bar"], **v["vertical"]})
     return {"requirement": h["requirement"], "horizontal": h["horizontal"], "vertical": vertical,
-            "ok": bool(h["ok"]) and all(v["ok"] for v in vertical)}
+            "ok": bool(h["ok"]) and all(v["ok"] for v in vertical), "advertencias": warnings}
 
 
 def _governing_shear(wall: Wall, etabs_path: str, pier: str | None, story: str, sign: Sign,
-                     critical: bool = False):
+                     critical: bool = False, redundante: bool = False):
     """Combination with the largest |V2| in `story`, its signed M3 and the strong-axis Mn at its Pu.
     With critical=True Mua and Mn are taken at the story's bottom section (the wall's critical
     section) for that same combination, as the Mn/Mua amplification requires; otherwise at the
     location where |V2| peaks."""
-    rows = [f for f in _forces(etabs_path, pier) if f["story"] == story]
+    rows = [f for f in _forces(etabs_path, pier, redundante) if f["story"] == story]
     if not rows:
         raise ValueError(f"no combinations for story {story}")
     g = max(rows, key=lambda f: abs(f["v2"]))
@@ -316,35 +356,48 @@ def check_boundary_elements(
     pier: str | None = None,
     sign: Sign = "as_exported",
     location: str = "Bottom",
+    criterio: Criterio = DEFAULT_CRITERIO,
+    redundante: bool = False,
 ) -> dict:
-    """Need and length of boundary elements at both wall ends (E.060 21.9.7), for the combinations
-    of `story` at `location`. delta_u (design top displacement, cm) and hm (total height, m) must
-    come from the engineer's ETABS model; never assume them."""
-    rows = [f for f in _forces(etabs_path, pier) if f["story"] == story and f["location"] == location]
+    """Need and length of boundary elements at both wall ends, for the combinations of `story` at
+    `location`: with the engineer's criterion c from its closed form, c_lim, σ ≥ 0.2·f'c and Leb rounded up
+    to 5 cm; with E.060 the strain-compatibility depth (E.060 21.9.7). delta_u (design top displacement,
+    cm) and hm (total height, m) must come from the engineer's ETABS model; never assume them."""
+    crit.check(criterio)
+    rows = [f for f in _forces(etabs_path, pier, redundante) if f["story"] == story and f["location"] == location]
     if not rows:
         raise ValueError(f"no combinations for story {story} at {location}")
-    ends = core.check_boundaries(_wall(cdb_path), rows, delta_u=delta_u, hm=hm, sign=sign)
-    return {"story": story, "location": location, "sign": sign, "ends": ends}
+    ends = core.check_boundaries(_wall(cdb_path), rows, delta_u=delta_u, hm=hm, sign=sign, criterio=criterio)
+    return {"story": story, "location": location, "sign": sign, "ends": ends,
+            "criterio": crit.block(criterio, ("boundary", "forces"), [w for e in ends for w in e["advertencias"]],
+                                   redundante)}
 
 
 @mcp.tool()
 @runs.traced("design_confinement", norm=NORM, articles=_articles("confinement"))
 def design_confinement(
-    b: float, h: float, db_long: str, hx: float, tie: str, fc: float, fy: float, cover_to_tie: float = 2.0
+    b: float, h: float, db_long: str, hx: float, tie: str, fc: float, fy: float, cover_to_tie: float = 2.0,
+    criterio: Criterio = DEFAULT_CRITERIO,
 ) -> dict:
     """Ties for a boundary-element core of b x h cm (b across the wall thickness): spacing s and
     number of legs in each direction. db_long is the smallest longitudinal bar in the core and hx
-    the largest spacing between laterally supported bars (cm)."""
+    the largest spacing between laterally supported bars (cm). The engineer's criterion takes so
+    unclamped, rounds s down to the list 7.5-25 cm and limits restrained bars to 15 cm clear along the wall."""
+    crit.check(criterio)
     for d in (db_long, tie):
         if d not in REBAR:
             raise ValueError(f"unknown bar diameter {d}")
-    return core.design_confinement(
-        b=b, h=h, cover_to_tie=cover_to_tie, db_long=REBAR[db_long][0], hx=hx, tie_area=REBAR[tie][1],
-        material={"fc": fc, "fy": fy},
+    r = core.design_confinement(
+        b=b, h=h, cover_to_tie=cover_to_tie, db_long=crit.bar_diameter(db_long, criterio), hx=hx,
+        tie_area=crit.bar_area(tie, criterio, "predim"), material={"fc": fc, "fy": fy}, criterio=criterio,
     )
+    warnings = r.pop("advertencias")
+    r.pop("criterio", None)
+    return {**r, "criterio": crit.block(criterio, ("confinement", "CRIT-00-§4.areas", "CRIT-00-§7.redondeo"), warnings,
+                                        extra=crit.table_warnings({db_long, tie}, criterio))}
 
 
-def core_confinement(wall: Wall, tie: str) -> list[dict]:
+def core_confinement(wall: Wall, tie: str, criterio: Criterio = DEFAULT_CRITERIO) -> list[dict]:
     """Tie design for every confined core. The perimeter hoop supports the end bars of each layer;
     crossties are added at intermediate bars (fewest needed) so that the spacing between laterally
     supported bars does not exceed the engine's hx_max. If two neighbouring bars are already
@@ -352,7 +405,9 @@ def core_confinement(wall: Wall, tie: str) -> list[dict]:
     hx_max, the tie spacing and the legs come from the engine (design_confinement).
     Cores whose wall end does not need a special boundary element (`wall.core_details`, decided by
     the engine's end check) get ordinary ties (a perimeter hoop at the engine's spacing, no hx or
-    Ash design) or none; only special cores go through the hx / crosstie design."""
+    Ash design) or none; only special cores go through the hx / crosstie design. Under the engineer's
+    criterion bars restrained along the wall are at most 15 cm clear apart (the engine's `hx_limit`), and
+    the engine's warnings of every core travel in `advertencias`."""
     out = []
     for k, c in enumerate(wall.cores):
         inside = [b for b in wall.bars if c["x"] <= b["x"] <= c["x"] + c["w"] and c["y"] <= b["y"] <= c["y"] + c["h"]]
@@ -367,6 +422,7 @@ def core_confinement(wall: Wall, tie: str) -> list[dict]:
             s_ = det.get("tie_spacing_max") if kind == "ordinary" else None
             out.append({"core": k, "detail": kind, "b": b_, "h": h_, "hx": None, "hx_max": None, "hx_ok": None,
                         "s": s_, "crossties": 0, "needs_closer_bars": False, "needs_middle_layer": False,
+                        "hx_limit": None, "advertencias": [],
                         "legs_across_b": 2 if s_ else 0, "legs_across_h": 2 if s_ else 0, "run_id": None,
                         "tie": {"bar": tie, "spacing": s_, "crossties": [], "detail": kind}})
             continue
@@ -378,8 +434,12 @@ def core_confinement(wall: Wall, tie: str) -> list[dict]:
         db = min(inside, key=lambda b: REBAR.get(b["designation"], (99, 0))[0])["designation"]
         stations = sorted({round(z, 3) for zs in layers.values() for z in zs})
         hoop_only = max([stations[-1] - stations[0]] + [across_gap])
-        hx_max = design_confinement(b=b_, h=h_, db_long=db, hx=hoop_only, tie=tie,
-                                    fc=wall.material["fc"], fy=wall.material["fy"])["hx_max"]
+        first = design_confinement(b=b_, h=h_, db_long=db, hx=hoop_only, tie=tie,
+                                   fc=wall.material["fc"], fy=wall.material["fy"], criterio=criterio)
+        hx_max, hx_cap = first["hx_max"], first["hx_limit"]
+        # 15 cm clear between restrained bars (the criterion's rule, in every zone); no cap under E.060.
+        clear_cap = (crit.params()["libre_max_restringidas_cm"] + crit.bar_diameter(db, criterio)
+                     if criterio == "ingeniero" else float("inf"))
         mid_across = (across[0] + across[-1]) / 2
 
         def local_b(z1: float, z2: float) -> float:
@@ -399,18 +459,24 @@ def core_confinement(wall: Wall, tie: str) -> list[dict]:
                 return hx_max
             if lb not in limits:
                 limits[lb] = design_confinement(b=lb, h=h_, db_long=db, hx=hoop_only, tie=tie,
-                                                fc=wall.material["fc"], fy=wall.material["fy"])["hx_max"]
+                                                fc=wall.material["fc"], fy=wall.material["fy"],
+                                                criterio=criterio)["hx_max"]
             return limits[lb]
 
-        supported, closer = _supported_stations(stations, hx_max, limit)
+        # Which bars carry a crosstie follows the stricter spacing of the criterion (15 cm clear); the
+        # reported hx stays relative to hx_max, the tie rule of the sheet.
+        supported, closer = _supported_stations(stations, min(hx_max, clear_cap),
+                                                lambda z1, z2: min(limit(z1, z2), clear_cap))
         spans = list(zip(supported, supported[1:]))
         # Spans in thicker zones are checked against their own limit; hx reports the governing one
         # relative to the core's own limit (unchanged for cores without a thicker zone).
         hx = max([(z2 - z1) * hx_max / limit(z1, z2) for z1, z2 in spans] + [across_gap])
-        r = design_confinement(b=b_, h=h_, db_long=db, hx=hx, tie=tie, fc=wall.material["fc"], fy=wall.material["fy"])
+        r = design_confinement(b=b_, h=h_, db_long=db, hx=hx, tie=tie, fc=wall.material["fc"], fy=wall.material["fy"],
+                               criterio=criterio)
         cross = [z for z in supported[1:-1]] if len(across) > 1 else []
         lines = [[(across[0], z), (across[-1], z)] if along_y else [(z, across[0]), (z, across[-1])] for z in cross]
         out.append({"core": k, "detail": "special", "b": b_, "h": h_, "hx": round(hx, 2), "hx_max": round(hx_max, 2),
+                    "hx_limit": round(hx_cap, 2), "advertencias": first["criterio"]["advertencias"] + r["criterio"]["advertencias"],
                     "hx_ok": r["hx_ok"],
                     "s": r["s"], "crossties": len(cross), "needs_closer_bars": closer,
                     "needs_middle_layer": across_gap > hx_max + 1e-9,
@@ -481,7 +547,7 @@ def export_dxf(
     path = dxf.write_section(wall, out_path, name=name, title=_title(cdb_path, name), ties=ties)
     out = {"path": str(path), "title": _title(cdb_path, name), "cores": len(wall.cores)}
     if isinstance(ties, list):
-        report = core_confinement(wall, ties_bar)
+        report = core_confinement(wall, ties_bar, criterio=wall.criterio)
         keys = ("core", "detail", "b", "h", "hx", "hx_max", "hx_ok", "s", "crossties", "needs_closer_bars", "run_id")
         out["confinement"] = [{k: c.get(k) for k in keys} for c in report]
         out["cores_failing_hx"] = [c["core"] for c in report if c["hx_ok"] is False]
@@ -502,7 +568,7 @@ def _ties(bar: str | None, spacing: float | None, wall: Wall | None = None) -> d
     if bar is None and spacing is None:
         return None
     if spacing is None and bar in REBAR and wall is not None and wall.cores:
-        return [c["tie"] for c in core_confinement(wall, bar)]
+        return [c["tie"] for c in core_confinement(wall, bar, criterio=wall.criterio)]
     if bar not in REBAR or not spacing or spacing <= 0:
         raise ValueError("ties_bar debe ser un diámetro conocido y ties_spacing un espaciamiento positivo (cm)")
     return {"bar": bar, "spacing": spacing}
@@ -628,23 +694,28 @@ def etabs_build_section(
     core_spacing: float,
     web_bar: str,
     web_spacing: float,
-    cover: float = 6.0,
+    cover: float | None = None,
     fy: float = 4200.0,
     stories: list[str] | None = None,
     core_layers: int = 2,
     combos: list[str] | None = None,
+    criterio: Criterio = DEFAULT_CRITERIO,
 ) -> dict:
     """Build the wall section of `pier` at `story` from the open ETABS model's wall panels and save
     it as a section file (.json) usable as cdb_path by every tool. ETABS has no wall rebar, so the
     engineer gives the layout: core bars within core_length (cm) of every free end and L/T joint at
-    core_spacing, web bars elsewhere at web_spacing, two layers, cover to bar centre (cm), fy kg/cm².
+    core_spacing, web bars elsewhere at web_spacing, two layers, cover to bar centre (cm; default the
+    criterion's: 5 cm for the engineer's criterion, 6 cm for E.060), fy kg/cm². The bar areas are the
+    criterion's table (π·d²/4 for the engineer's final check).
     `stories` is the group of floors this section stands for (default: just `story`); the wall
     geometry must be identical in all of them. core_layers = 3 adds a middle layer of core bars for
     thick walls. With combos (chosen by the engineer) the pier forces of the group are read from the
     analysed model and stored in the same file, so one file per wall group is enough for every check.
     Never invent the layout: ask the engineer."""
     model = etabs_live.connect()
-    layout = etabs_section.Layout(core_bar, core_length, core_spacing, web_bar, web_spacing, cover, core_layers)
+    cover = crit.cover(criterio) if cover is None else cover
+    layout = etabs_section.Layout(core_bar, core_length, core_spacing, web_bar, web_spacing, cover, core_layers,
+                                  crit.check(criterio))
     group = list(stories) if stories else [story]
     if story not in group:
         group.insert(0, story)
@@ -661,7 +732,7 @@ def etabs_build_section(
         etabs_section.attach_forces(path, rows, {"etabs_model": source["etabs_model"], "combos": list(combos)})
     _wall.cache_clear()
     _forces.cache_clear()
-    return {"path": str(path), "sha256": approvals.sha256_file(path), **source,
+    return {"path": str(path), "sha256": approvals.sha256_file(path), "criterio": criterio, **source,
             **{k: v for k, v in read_wall(str(path)).items() if k != "available_diameters"},
             "web_thickness_cm": wall.web}
 
@@ -706,9 +777,19 @@ EXTENDED_GRID = {
 }
 
 
-def _layouts(grid: dict | None, cover: float) -> list[etabs_section.Layout]:
-    g = {**LAYOUT_GRID, **(grid or {})}
-    return [etabs_section.Layout(cb, L, sc, wb, sw, cover, nl)
+def _web_spacings(criterio: str) -> list[float]:
+    """Web bar spacings tried: the engineer's list 7.5-25 cm, or the grid used before for E.060."""
+    return WEB_SPACINGS if criterio == "e060" else crit.spacing_list(criterio)
+
+
+def _extended_grid(criterio: str) -> dict:
+    return {**EXTENDED_GRID, "web_spacings": _web_spacings(criterio)}
+
+
+def _layouts(grid: dict | None, cover: float | None, criterio: str = DEFAULT_CRITERIO) -> list[etabs_section.Layout]:
+    cover = crit.cover(criterio) if cover is None else cover
+    g = {**LAYOUT_GRID, "web_spacings": _web_spacings(criterio), **(grid or {})}
+    return [etabs_section.Layout(cb, L, sc, wb, sw, cover, nl, criterio)
             for cb in g["core_bars"] for L in g["core_lengths"] for sc in g["core_spacings"]
             for wb in g["web_bars"] for sw in g["web_spacings"] for nl in g.get("core_layers", [2])]
 
@@ -722,17 +803,18 @@ def _built_wall(segs: tuple, angle: float, fc: float, fy: float, layout: etabs_s
 
 @lru_cache(maxsize=16384)
 def _vertical_web_ok(vu: float, acw: float, thickness: float, fc: float, fy: float, bar_area: float,
-                     spacing: float, layers: int) -> bool:
+                     spacing: float, layers: int, criterio: str = "e060") -> bool:
     return core.web_check(vu=vu, acw=acw, thickness=thickness, material={"fc": fc, "fy": fy},
-                          vertical={"bar_area": bar_area, "spacing": spacing, "layers": layers})["ok"]
+                          vertical={"bar_area": bar_area, "spacing": spacing, "layers": layers},
+                          criterio=criterio)["ok"]
 
 
 def _layout_web_ok(wall: Wall, layout: etabs_section.Layout, vu: float) -> bool:
-    """The layout's vertical web steel meets the engine's minimum ratio and spacing (E.060 11.10.7 /
-    21.9.4, 11.10.10) in every web of a wall that resists `vu` (tonf)."""
+    """The layout's vertical web steel meets the engine's minimum ratio (E.060 11.10.7 / 21.9.4,
+    11.10.10 and its spacing limit, or the engineer's 0.0025) in every web of a wall that resists `vu` (tonf)."""
     acw = round(sum(w["t"] * w["l"] for w in wall.webs), 6)
     return all(_vertical_web_ok(round(vu, 6), acw, w["t"], wall.material["fc"], wall.material["fy"], w["bar_area"],
-                                w["spacing"], w["layers"])
+                                w["spacing"], w["layers"], layout.criterio)
                for w in etabs_section.web_vertical_steel(wall.webs, layout))
 
 
@@ -745,9 +827,10 @@ def _layout_id(lay: etabs_section.Layout) -> str:
 @runs.traced("optimize_layout", norm=NORM, articles=_articles("interaction", "section", "web"), files=("etabs_path",))
 def optimize_layout(
     pier: str, story: str, etabs_path: str, out_path: str, stories: list[str] | None = None,
-    grid: dict | None = None, cover: float = 6.0, fy: float = 4200.0,
+    grid: dict | None = None, cover: float | None = None, fy: float = 4200.0,
     signs: list[Sign] | None = None, strategy: Literal["cost_ordered", "exhaustive"] = "cost_ordered",
     biaxial: bool = True, web_vu: float | None = None,
+    criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False,
 ) -> dict:
     """Cheapest reinforcement layout (by steel weight) of `pier` that passes the P-M check for
     every combination of `stories` (default: `story`) with every sign in `signs` (default both,
@@ -756,23 +839,28 @@ def optimize_layout(
     Layouts whose vertical web bars fall below the engine's minimum ratio or spacing for a wall
     resisting `web_vu` (tonf; default: the largest |V2| of `stories`, before any amplification)
     are discarded before the search. Geometry comes from the open ETABS model; `grid` overrides
-    the candidate bars, lengths and spacings. Saves the winner as a section file. It does not size
-    shear steel nor boundary-element length: check those next."""
+    the candidate bars, lengths and spacings (default web spacings: the criterion's list; cover: the criterion's).
+    Saves the winner as a section file. It does not size shear steel nor boundary-element length: check
+    those next."""
+    crit.check(criterio)
     group = list(stories) if stories else [story]
     segs, angle, fc = etabs_section.read_segments(etabs_live.connect(), pier, story)
-    forces = [f for f in _forces(etabs_path, pier) if f["story"] in group]
+    forces = [f for f in _forces(etabs_path, pier, redundante) if f["story"] in group]
     if not forces:
         raise ValueError(f"no hay combinaciones de {pier} para los pisos {group}")
-    layouts = {_layout_id(lay): lay for lay in _layouts(grid, cover)}
+    cover = crit.cover(criterio) if cover is None else cover
+    layouts = {_layout_id(lay): lay for lay in _layouts(grid, cover, criterio)}
     walls = {k: _built_wall(tuple(segs), angle, fc, fy, lay) for k, lay in layouts.items()}
     vu_web = max(abs(f["v2"]) for f in forces) if web_vu is None else web_vu
     kept = {k: w for k, w in walls.items() if _layout_web_ok(w, layouts[k], vu_web)}
     web_rejected = len(walls) - len(kept)
     cands = [{"id": k, "cost": round(w.steel_area * STEEL_KG_PER_CM2_M, 6), "section": w} for k, w in kept.items()]
     sign_list = tuple(signs or ("as_exported", "inverted"))
+    block = crit.block(criterio, ("forces", "interaction", "CRIT-00-§4.areas", "CRIT-00-§4.espaciamientos",
+                                  "CRIT-00-§5.recubrimiento", "CRIT-02-§2"), redundante=redundante)
     if not cands:
         return {"found": False, "evaluated": 0, "total": 0, "stories": group, "biaxial_tried": 0,
-                "web_rejected": web_rejected, "web_vu": vu_web}
+                "web_rejected": web_rejected, "web_vu": vu_web, "criterio": block}
     material = next(iter(walls.values())).material
 
     def dc_of(row):
@@ -795,27 +883,30 @@ def optimize_layout(
                     break
     if not best:
         return {"found": False, "evaluated": res["evaluated"], "total": res["total"], "stories": group,
-                "biaxial_tried": tried, "web_rejected": web_rejected, "web_vu": vu_web}
+                "biaxial_tried": tried, "web_rejected": web_rejected, "web_vu": vu_web, "criterio": block}
     lay = layouts[best["id"]]
     built = etabs_build_section(out_path, pier, story, lay.core_bar, lay.core_length, lay.core_spacing,
-                                lay.web_bar, lay.web_spacing, cover, fy, stories=group, core_layers=lay.core_layers)
-    etabs_section.attach_forces(out_path, forces, {"file": Path(etabs_path).name,
-                                                   "sha256": approvals.sha256_file(etabs_path),
-                                                   "combos": sorted({f["combo"] for f in forces})})
+                                lay.web_bar, lay.web_spacing, cover, fy, stories=group, core_layers=lay.core_layers,
+                                criterio=criterio)
+    # Files keep the unscaled ETABS forces: every consumer applies `redundante` itself.
+    etabs_section.attach_forces(out_path, [f for f in _forces(etabs_path, pier) if f["story"] in group],
+                                {"file": Path(etabs_path).name, "sha256": approvals.sha256_file(etabs_path),
+                                 "combos": sorted({f["combo"] for f in forces}), "redundante": redundante})
     built["sha256"] = approvals.sha256_file(out_path)
     return {"found": True, "layout": etabs_section.layout_dict(lay), "steel_kg_per_m": best["cost"],
             "max_demand_capacity": best["max_demand_capacity"], "per_sign": best["per_sign"],
             "evaluated": res["evaluated"], "total": res["total"], "section": built["path"],
             "section_sha256": built["sha256"], "stories": group,
             "biaxial_demand_capacity": biaxial_dc, "biaxial_tried": tried,
-            "web_rejected": web_rejected, "web_vu": vu_web}
+            "web_rejected": web_rejected, "web_vu": vu_web, "criterio": block}
 
 
 @mcp.tool()
 @runs.traced("group_pier_stories", norm=NORM, articles=_articles("interaction", "section", "web"), files=("etabs_path",))
 def group_pier_stories(
-    pier: str, etabs_path: str, max_groups: int = 3, grid: dict | None = None, cover: float = 6.0,
-    fy: float = 4200.0, signs: list[Sign] | None = None,
+    pier: str, etabs_path: str, max_groups: int = 3, grid: dict | None = None, cover: float | None = None,
+    fy: float = 4200.0, signs: list[Sign] | None = None, criterio: Criterio = DEFAULT_CRITERIO,
+    redundante: bool = False,
 ) -> dict:
     """Split the stories of `pier` into at most `max_groups` consecutive groups ('1er @ 3er'),
     each with one layout that passes the P-M check in all its stories, minimising steel weight
@@ -824,17 +915,18 @@ def group_pier_stories(
     per group afterwards. When some stories have no layout at all, `found` is false and
     `partial_groups` still lists every group: the stories nothing carries (found=false) and the
     designable runs of consecutive stories, each grouped on its own."""
+    crit.check(criterio)
     model = etabs_live.connect()
     info = etabs_live.wall_height_and_top_displacement(model, pier, _combos_of(etabs_path, pier)[0])
     order = list(info["stories_m"])  # bottom-up
     heights = [info["stories_m"][s][1] - info["stories_m"][s][0] for s in order]
-    layouts = list({_layout_id(lay): lay for lay in _layouts(grid, cover)}.values())
+    layouts = list({_layout_id(lay): lay for lay in _layouts(grid, cover, criterio)}.values())
     ids = [_layout_id(lay) for lay in layouts]
     sign_list = tuple(signs or ("as_exported", "inverted"))
     feasible, cost = [], None
     for s in order:
         segs, angle, fc = etabs_section.read_segments(model, pier, s)
-        forces = [f for f in _forces(etabs_path, pier) if f["story"] == s]
+        forces = [f for f in _forces(etabs_path, pier, redundante) if f["story"] == s]
         walls = [_built_wall(tuple(segs), angle, fc, fy, lay) for lay in layouts]
         if cost is None:
             cost = [w.steel_area * STEEL_KG_PER_CM2_M for w in walls]
@@ -848,8 +940,10 @@ def group_pier_stories(
         feasible.append([ids[k] in passing for k in range(len(layouts))])
     cands = [{"id": i, "cost_per_m": round(c, 6)} for i, c in zip(ids, cost)]
     g = opt.group_stories(heights, cands, feasible, max_groups)
+    block = crit.block(criterio, ("forces", "interaction", "CRIT-00-§4.areas", "CRIT-00-§4.espaciamientos",
+                                  "CRIT-00-§5.recubrimiento", "CRIT-02-§2"), redundante=redundante)
     if g is None:
-        return {"found": False, "stories": order, "max_groups": max_groups,
+        return {"found": False, "stories": order, "max_groups": max_groups, "criterio": block,
                 "infeasible_stories": _infeasible(feasible, order),
                 "partial_groups": _partial_groups(pier, order, heights, cands, feasible, layouts, max_groups)}
     groups = []
@@ -857,7 +951,8 @@ def group_pier_stories(
         members = order[x["first"]:x["last"] + 1]
         groups.append({"stories": members, "title": dxf.level_title(pier, members),
                        "layout": etabs_section.layout_dict(layouts[x["candidate"]]), "steel_kg": round(x["cost"], 1)})
-    return {"found": True, "groups": groups, "total_steel_kg": round(g["total_cost"], 1), "stories": order}
+    return {"found": True, "groups": groups, "total_steel_kg": round(g["total_cost"], 1), "stories": order,
+            "criterio": block}
 
 
 def _combos_of(etabs_path: str, pier: str) -> list[str]:
@@ -875,18 +970,20 @@ def export_memoria(
     z_bottom_m: float | None = None, two_stories_m: float | None = None, approval_id: int | None = None,
     base_story: str | None = None, base_cdb_path: str | None = None,
     mua_at: Literal["base", "critical_max"] = "base",
+    criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False,
 ) -> dict:
     """Design report (Excel): section, P-M check, shear and boundary elements, every article
     applied with its verification status, run ids and fingerprints, and the engineer's signed
     approval when approval_id is given (otherwise it is marked SIN APROBAR). All numbers come
     from the engine tools, each of which records its own run."""
     wall = read_wall(cdb_path)
-    checks = check_wall(cdb_path, etabs_path, pier=pier, sign=sign)
+    checks = check_wall(cdb_path, etabs_path, pier=pier, sign=sign, criterio=criterio, redundante=redundante)
     shear = design_shear(cdb_path, etabs_path, story=story, hm=hm, pier=pier, sign=sign, r=r, bar=bar,
                          z_bottom_m=z_bottom_m, two_stories_m=two_stories_m, base_story=base_story,
-                         base_cdb_path=base_cdb_path, mua_at=mua_at)
+                         base_cdb_path=base_cdb_path, mua_at=mua_at, criterio=criterio, redundante=redundante)
     boundary = None if delta_u is None else check_boundary_elements(
-        cdb_path, etabs_path, story=story, delta_u=delta_u, hm=hm, pier=pier, sign=sign)
+        cdb_path, etabs_path, story=story, delta_u=delta_u, hm=hm, pier=pier, sign=sign, criterio=criterio,
+        redundante=redundante)
     traced = [("check_wall", checks), ("design_shear", shear), ("check_boundary_elements", boundary)]
     traced = [(t, x) for t, x in traced if x is not None]
     articles = {a["code"]: a for _, x in traced for a in runs.get(x["run_id"])["articles"]}
@@ -938,17 +1035,17 @@ def _wall_length_m(wall: Wall) -> float:
 
 
 def _group_ends(sec: str, forces: str, stories: list[str], pier: str, delta_u: float, hm: float,
-                signs: list[Sign]) -> list[dict]:
+                signs: list[Sign], criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False) -> list[dict]:
     """Engine end checks (`check_boundary_elements`) of every story of a group that has bottom-section
     forces, for every sign: a wall end needs a special boundary element if any of them says so."""
     rows = {f["story"] for f in _forces(forces, pier) if f["location"] == "Bottom"}
     return [e for st in stories if st in rows for sg in signs
             for e in check_boundary_elements(sec, forces, story=st, delta_u=delta_u, hm=hm, pier=pier,
-                                             sign=sg)["ends"]]
+                                             sign=sg, criterio=criterio, redundante=redundante)["ends"]]
 
 
 def _group_takeoff(wall: Wall, heights: dict[str, float], shear: list[dict], ties: list[dict], tie_bar: str,
-                   waste: float) -> dict:
+                   waste: float, criterio: Criterio = DEFAULT_CRITERIO) -> dict:
     """Steel take-off of a story group with the engine (placa-core takeoff). Special cores carry hoops and
     crossties, ordinary ones a perimeter hoop at the engine's spacing, and cores with none weigh nothing."""
     cores = []
@@ -957,12 +1054,13 @@ def _group_takeoff(wall: Wall, heights: dict[str, float], shear: list[dict], tie
         if kind == "none" or not conf.get("s"):
             continue
         cores.append({"kind": kind, "hoop_perimeter": 2 * (c["w"] + c["h"]) - 16.0, "crossties": conf["crossties"],
-                      "crosstie_length": min(c["w"], c["h"]), "bar_area": REBAR[tie_bar][1], "spacing": conf["s"]})
-    horizontal = [{"height": heights[x["story"]], "bar_area": REBAR[x["bar"]][1], "spacing": x["spacing"], "layers": 2}
-                  for x in shear if x["spacing"] > 0]
+                      "crosstie_length": min(c["w"], c["h"]), "bar_area": crit.bar_area(tie_bar, criterio, "final"),
+                      "spacing": conf["s"]})
+    horizontal = [{"height": heights[x["story"]], "bar_area": crit.bar_area(x["bar"], criterio, "final"),
+                   "spacing": x["spacing"], "layers": 2} for x in shear if x["spacing"] > 0]
     return core.takeoff(longitudinal_area=wall.steel_area, height=sum(heights.values()),
                         horizontal_length=_wall_length_m(wall), horizontal=horizontal, cores=cores,
-                        concrete_area=wall.concrete_area, waste=waste)
+                        concrete_area=wall.concrete_area, waste=waste, criterio=criterio)
 
 
 @mcp.tool()
@@ -973,6 +1071,7 @@ def design_pier(
     max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0, project: str = "",
     signs: list[Sign] | None = None, grid: dict | None = None,
     mua_at: Literal["base", "critical_max"] = "base",
+    criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False,
 ) -> dict:
     """End-to-end design of one ETABS pier, for the engineer to review and approve:
     pier forces for `combos` -> story groups by exact DP -> per group the cheapest layout passing
@@ -983,9 +1082,14 @@ def design_pier(
     take-off -> DXF detail and Excel report (SIN APROBAR). r (E.030 R), drift_factor (e.g. 0.85R or
     0.75R for the design displacement) and the combinations are the engineer's: always ask.
     seismic_cases are the cases/combos whose elastic top displacement defines δu (the larger one,
-    along the wall length, is used). Nothing is approved or written into ETABS or AutoCAD."""
+    along the wall length, is used). criterio selects the rules ('ingeniero': the engineer's criteria of
+    Proyecto_BIM, the default, or 'e060'); redundante multiplies P, M and V by 1.25. The result lists the
+    criteria applied, the points the source leaves open and the engine's warnings in `criterio`.
+    Nothing is approved or written into ETABS or AutoCAD."""
+    crit.check(criterio)
     if tie_bar not in REBAR:
         raise ValueError(f"diámetro de estribo desconocido {tie_bar}")
+    min_s = crit.min_shear_spacing(criterio)
     sign_list = list(signs or ("as_exported", "inverted"))
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -999,15 +1103,18 @@ def design_pier(
     du = drift_factor * disp["top_elastic_displacement_cm"]
     order = list(levels)
     base_story = order[0]
-    result = {"pier": pier, "hm_m": hm, "delta_u_cm": du, "seismic_case": disp["output"],
+    result = {"pier": pier, "criterio_id": criterio, "redundante": redundante, "hm_m": hm, "delta_u_cm": du,
+              "seismic_case": disp["output"],
               "stories": order, "stories_m": levels, "base_m": disp.get("base_m", 0.0), "tie_bar": tie_bar,
               "levels_m": levels, "two_stories_m": two, "base_story": base_story,
               "forces": forces, "groups": []}
 
-    grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list)
+    grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list,
+                                  criterio=criterio, redundante=redundante)
     if not grouping["found"] and grid is None:  # one retry with heavier bars and longer cores
-        grid = EXTENDED_GRID
-        grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list)
+        grid = _extended_grid(criterio)
+        grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list,
+                                      criterio=criterio, redundante=redundante)
         result["extended_grid"] = True
     if not grouping["found"]:  # each group is still designed and reported on its own
         infeasible = grouping.get("infeasible_stories", [])
@@ -1042,6 +1149,7 @@ def design_pier(
         name = f"{grp[0]}-{grp[-1]}" if len(grp) > 1 else grp[0]
         sec = str(out / f"{pier}_{name}.json")
         web_vu, failure = None, None
+        gw: list[dict] = []  # warnings of this group (the engine's, deduplicated at the end)
         for _web_pass in range(2):  # 2nd pass: the amplified shear needs a heavier vertical web than P-M did
             need, min_core, max_spacing, opt_res, layers3 = 0.0, 0.0, None, None, False
             for _ in range(8):
@@ -1055,10 +1163,11 @@ def design_pier(
                     spacings = g_grid.get("core_spacings", LAYOUT_GRID["core_spacings"]) + [7.5, 10, 12.5]
                     g_grid["core_spacings"] = sorted({x for x in spacings if x <= max_spacing})
                 opt_res = optimize_layout(pier, grp[0], forces, sec, stories=grp, grid=g_grid or None,
-                                          signs=sign_list, web_vu=web_vu)
+                                          signs=sign_list, web_vu=web_vu, criterio=criterio, redundante=redundante)
                 if not opt_res["found"]:
                     break
-                ends = _group_ends(sec, forces, grp, pier, du, hm, sign_list)
+                ends = _group_ends(sec, forces, grp, pier, du, hm, sign_list, criterio, redundante)
+                gw += [w for e in ends for w in e["advertencias"]]
                 need = max((e["length"] for e in ends if e["needs_special"]), default=0.0)
                 if need > opt_res["layout"]["core_length"] + 1e-6:
                     min_core = need
@@ -1066,14 +1175,15 @@ def design_pier(
                 # Each core gets the detail the engine decided for its end: special, ordinary ties or none.
                 etabs_section.attach_core_details(sec, core_details(_wall(sec), ends))
                 _wall.cache_clear()
-                conf = core_confinement(_wall(sec), tie_bar)
+                conf = core_confinement(_wall(sec), tie_bar, criterio=criterio)
+                gw += [w for c in conf for w in c.get("advertencias", [])]
                 if any(c.get("needs_middle_layer") for c in conf) and not layers3:
                     layers3 = True  # layers too far apart for hx: add the middle layer of core bars
                     continue
                 tight = [c for c in conf if c.get("needs_closer_bars")]
                 if not tight:
                     break
-                limit = min(c["hx_max"] for c in tight)
+                limit = min(c.get("hx_limit") or c["hx_max"] for c in tight)
                 if max_spacing is not None and max_spacing <= limit:
                     break  # already as close as the grid allows: report it
                 max_spacing = limit
@@ -1086,8 +1196,11 @@ def design_pier(
                                "descartados por no alcanzarlo)")
                 failure = reason
                 break
-            checks = {s: check_wall(sec, forces, pier=pier, sign=s) for s in sign_list}
-            biaxial = {s: check_wall_biaxial(sec, forces, pier=pier, sign=s) for s in sign_list}
+            checks = {s: check_wall(sec, forces, pier=pier, sign=s, criterio=criterio, redundante=redundante)
+                      for s in sign_list}
+            biaxial = {s: check_wall_biaxial(sec, forces, pier=pier, sign=s, criterio=criterio, redundante=redundante)
+                       for s in sign_list}
+            gw += [w for c in (*checks.values(), *biaxial.values()) for w in c["criterio"]["advertencias"]]
             if base_story in grp:
                 base_section = sec
             shear = []
@@ -1100,11 +1213,15 @@ def design_pier(
                 sh = None
                 for bar in ('3/8"', '1/2"', '5/8"', '3/4"'):
                     sh = design_shear(sec, forces, story=st, hm=hm, pier=pier, r=r, bar=bar, z_bottom_m=levels[st][0],
-                                      two_stories_m=two, mua_at=mua_at, **base_kw)
-                    if sh["spacing"] >= 10:
+                                      two_stories_m=two, mua_at=mua_at, criterio=criterio, redundante=redundante,
+                                      **base_kw)
+                    if sh["spacing"] >= min_s:
                         break
+                gw += sh["criterio"]["advertencias"]
                 wc = sh["web_check"]
                 shear.append({"story": st, "bar": bar, "spacing": sh["spacing"], "amplified": sh["amplified"],
+                              "label": (f'1Ø{bar}@{crit.spacing_label(sh["spacing"], "web")}'
+                                        if criterio == "ingeniero" and sh["spacing"] > 0 else None),
                               "amplification": sh["amplification"], "vu": sh["vu"], "ok": sh["within_max_strength"],
                               "vu_threshold": sh["vu_threshold"], "rho_h_min": sh["rho_h_min"],
                               "rho_h": sh["rho_h_provided"], "rho_v_min": wc["requirement"]["rho_v_min"],
@@ -1119,13 +1236,13 @@ def design_pier(
         wall = _wall(sec)
         detail = export_dxf(sec, str(out / f"{pier}_{name}.dxf"), pier, ties_bar=tie_bar)
         heights = {s: levels[s][1] - levels[s][0] for s in grp}
-        steel = _group_takeoff(wall, heights, shear, detail.get("confinement", []), tie_bar, waste)
+        steel = _group_takeoff(wall, heights, shear, detail.get("confinement", []), tie_bar, waste, criterio)
         gov = max(shear, key=lambda x: x["vu"])
         report = export_memoria(str(out / f"memoria_{pier}_{name}.xlsx"), project or pier, sec, forces, pier=pier,
                                 story=gov["story"], hm=hm, sign=sign_list[0], delta_u=du, r=r, bar=gov["bar"],
                                 z_bottom_m=levels[gov["story"]][0], two_stories_m=two,
                                 base_story=base_story if base_section else None, base_cdb_path=base_section,
-                                mua_at=mua_at)
+                                mua_at=mua_at, criterio=criterio, redundante=redundante)
         result["groups"].append({
             "stories": grp, "found": True, "title": detail["title"], "layout": opt_res["layout"], "section": sec,
             "max_demand_capacity": {s: c["max_demand_capacity"] for s, c in checks.items()},
@@ -1134,7 +1251,7 @@ def design_pier(
             "biaxial_ok": all(b["passes"] for b in biaxial.values()),
             "biaxial_out_of_range": any(b["out_of_range"] for b in biaxial.values()),
             "shear": shear,
-            "shear_ok": not base_missing and all(x["ok"] and x["spacing"] >= 10 and x["web_ok"] for x in shear),
+            "shear_ok": not base_missing and all(x["ok"] and x["spacing"] >= min_s and x["web_ok"] for x in shear),
             "shear_note": ("el grupo de la base no tiene armado: el corte no incluye el factor Mn/Mua de la base "
                            "(E.060 21.9.5.3) y debe revisarse" if base_missing else None),
             "web_layouts_rejected": opt_res.get("web_rejected", 0),
@@ -1144,11 +1261,19 @@ def design_pier(
             "cores_needing_closer_bars": detail.get("cores_needing_closer_bars", []),
             "steel": steel, "dxf": detail["path"], "memoria": report["path"],
             "check_runs": {s: c["run_id"] for s, c in checks.items()},
+            "advertencias": crit.merge_warnings(gw),
         })
     ok = [g for g in result["groups"] if g.get("found")]
     result["found"] = bool(ok) and len(ok) == len(result["groups"])
     result["complete"] = result["found"] and all(_group_complete(g) for g in ok)
     result["steel_total_kg"] = sum(g["steel"]["total_kg"] for g in ok)
+    result["criterio"] = crit.block(
+        criterio, ("forces", "interaction", "section", "shear", "web", "boundary", "confinement",
+                          "CRIT-00-§4.areas", "CRIT-00-§4.espaciamientos", "CRIT-00-§5.recubrimiento",
+                          "CRIT-00-§7.redondeo", "CRIT-02-§2", "CRIT-04-§2.eje2", "CRIT-03-§3.notacion"),
+        crit.merge_warnings(grouping["criterio"]["advertencias"], *(g.get("advertencias", []) for g in ok),
+                            crit.table_warnings({b["designation"] for g in ok for b in _wall(g["section"]).bars}, criterio)),
+        redundante)
     return result
 
 
@@ -1161,7 +1286,7 @@ def _group_complete(g: dict) -> bool:
 
 # What the app and the CLI read of a group. Lists and maps are always present (empty when the group has
 # no design) and flags default to false: a null there made the desktop app refuse the whole building.
-_GROUP_LISTS = ("stories", "shear", "cores_failing_hx", "cores_needing_closer_bars", "core_details")
+_GROUP_LISTS = ("stories", "shear", "cores_failing_hx", "cores_needing_closer_bars", "core_details", "advertencias")
 _GROUP_MAPS = ("max_demand_capacity", "biaxial_demand_capacity")
 _GROUP_FLAGS = ("found", "flexure_ok", "biaxial_ok", "shear_ok", "biaxial_out_of_range")
 _GROUP_OPTIONAL = ("title", "reason", "layout", "steel", "section", "dxf", "memoria", "shear_note")
@@ -1244,7 +1369,7 @@ def improve_pier(
     pier: str, out_dir: str, r: float, drift_factor: float, combos: list[str], seismic_cases: list[str],
     max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0, project: str = "",
     signs: list[Sign] | None = None, mua_at: Literal["base", "critical_max"] = "base",
-    baseline_path: str | None = None,
+    baseline_path: str | None = None, criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False,
 ) -> dict:
     """Alternatives to a designed pier, every one produced by the engine (design_pier / design_shear) and
     compared in a deterministic ranking (complete, shear ok, steel kg, max D/C): more story groups
@@ -1256,7 +1381,7 @@ def improve_pier(
     is an earlier `resultado_design.json` of the same pier, reused instead of designing it again.
     Each alternative carries its full design (sections, DXF and report files) for review: SIN APROBAR."""
     common = dict(r=r, drift_factor=drift_factor, combos=combos, seismic_cases=seismic_cases, tie_bar=tie_bar,
-                  waste=waste, project=project, signs=signs)
+                  waste=waste, project=project, signs=signs, criterio=criterio, redundante=redundante)
     root = Path(out_dir) / f"mejoras_{pier}"
 
     def design(sub: str, **over) -> dict:
@@ -1277,7 +1402,8 @@ def improve_pier(
         notes.append("La base ya usó la grilla extendida: no se repite.")
     else:
         plan.append(("grid", "Grilla extendida", "grid",
-                     {"grid": improve.union_grid(LAYOUT_GRID, EXTENDED_GRID)},
+                     {"grid": improve.union_grid({**LAYOUT_GRID, "web_spacings": _web_spacings(criterio)},
+                                                 _extended_grid(criterio))},
                      ["Se amplía la grilla de armados (barras más gruesas y núcleos más largos)"], False))
     plan.append((f"mua_{other_mua}", f"Mua: {MUA_LABEL[other_mua]}", "mua", {"mua_at": other_mua},
                  [f"Criterio de Mua: {MUA_LABEL[mua_at]} → {MUA_LABEL[other_mua]}"], True))
@@ -1315,7 +1441,8 @@ def improve_pier(
         e["rank"] = ranking.index(e["id"]) + 1
     suggested = next((e["id"] for e in sorted(alternatives, key=lambda e: e["rank"])
                       if not e["requires_engineer_decision"] and improve.better_than(e, baseline)), None)
-    return {"pier": pier, "mua_at": mua_at, "max_groups": max_groups, "baseline": baseline,
+    return {"pier": pier, "criterio_id": criterio, "redundante": redundante, "mua_at": mua_at,
+            "max_groups": max_groups, "baseline": baseline,
             "alternatives": alternatives, "ranking": ranking, "suggested": suggested, "notes": notes,
             "section_change": _section_change(base, pier, r, mua_at)}
 
@@ -1377,11 +1504,14 @@ def design_building(
     piers: list[str] | None = None, max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0,
     project: str = "", signs: list[Sign] | None = None,
     mua_at: Literal["base", "critical_max"] = "base",
+    criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False,
 ) -> dict:
     """Design every wall pier of the open ETABS model (or `piers`) with design_pier and write a
     building steel take-off workbook. Columns and non-orthogonal piers are skipped with the reason.
     r, drift_factor, combos and seismic_cases are the engineer's: always ask. Each pier keeps its
-    own traced runs, DXF and SIN APROBAR report; nothing is approved here."""
+    own traced runs, DXF and SIN APROBAR report; nothing is approved here. criterio and redundante apply to
+    every pier (a redundant wall needs its own call: pass piers=[...] with redundante=True)."""
+    crit.check(criterio)
     model = etabs_live.connect()
     info = etabs_live.status(model)
     bottom_up = list(reversed(info["stories"]))  # GetNameList lists stories top-down
@@ -1395,7 +1525,7 @@ def design_building(
         try:
             res = design_pier(pier, str(Path(out_dir) / pier), r=r, drift_factor=drift_factor, combos=combos,
                               seismic_cases=seismic_cases, max_groups=max_groups, tie_bar=tie_bar, waste=waste,
-                              project=project, signs=signs, mua_at=mua_at)
+                              project=project, signs=signs, mua_at=mua_at, criterio=criterio, redundante=redundante)
         except (ValueError, RuntimeError) as e:
             skipped[pier] = str(e)
             continue
@@ -1406,7 +1536,7 @@ def design_building(
                           "hm_m": res.get("hm_m"), "delta_u_cm": res.get("delta_u_cm"),
                           "seismic_case": res.get("seismic_case"), "stories": res.get("stories"),
                           "stories_m": res.get("stories_m"), "base_m": res.get("base_m"), "tie_bar": res.get("tie_bar"),
-                          "steel_total_kg": res["steel_total_kg"],
+                          "steel_total_kg": res["steel_total_kg"], "criterio": res.get("criterio"),
                           "infeasible_stories": res.get("infeasible_stories") or [],
                           "groups": [_group_summary(g) for g in res["groups"]]}
         for g in res["groups"]:
@@ -1414,9 +1544,13 @@ def design_building(
                 rows.append({"pier": pier, "title": g["title"], **g["steel"], "complete": _group_complete(g),
                              "memoria": Path(g["memoria"]).name})
     book = _write_takeoff_book(Path(out_dir) / "metrado_acero_placas.xlsx", project or info["model"], rows)
+    merged = crit.merge_warnings(*((d.get("criterio") or {}).get("advertencias", []) for d in designed.values()))
     return {"model": info["model"], "designed": designed, "skipped": skipped, "takeoff": str(book),
             "steel_total_kg": sum(r["total_kg"] for r in rows),
-            "complete": all(d["complete"] for d in designed.values()) and bool(designed)}
+            "complete": all(d["complete"] for d in designed.values()) and bool(designed),
+            "criterio": crit.block(criterio, ("forces", "interaction", "section", "shear", "web", "boundary", "confinement",
+                          "CRIT-00-§4.areas", "CRIT-00-§4.espaciamientos", "CRIT-00-§5.recubrimiento",
+                          "CRIT-00-§7.redondeo", "CRIT-02-§2", "CRIT-04-§2.eje2", "CRIT-03-§3.notacion"), merged, redundante)}
 
 
 def main() -> None:

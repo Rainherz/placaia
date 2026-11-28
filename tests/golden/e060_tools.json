@@ -1,0 +1,273 @@
+{
+ "check_boundary_elements": {
+  "ends": [
+   {
+    "c_limit": 173.91517576898934,
+    "c_max": 206.69909803617549,
+    "detail": "special",
+    "end": "low",
+    "governing": "N1 Comb3 Min Bottom",
+    "length": 147.19909803617549,
+    "needs_by_displacement": true,
+    "needs_by_stress": true,
+    "needs_special": true,
+    "rho_end": 0.027577964519141008,
+    "rho_limit": 0.006798108086519521,
+    "rho_ok": true,
+    "stress_max": 173.65857624244018,
+    "tie_spacing_max": null
+   },
+   {
+    "c_limit": 173.91517576898934,
+    "c_max": 85.14997075149543,
+    "detail": "special",
+    "end": "high",
+    "governing": "N1 Comb1 Bottom",
+    "length": 42.574985375747715,
+    "needs_by_displacement": false,
+    "needs_by_stress": true,
+    "needs_special": true,
+    "rho_end": 0.0514285714285714,
+    "rho_limit": 0.006798108086519521,
+    "rho_ok": true,
+    "stress_max": 109.84285822552906,
+    "tie_spacing_max": null
+   }
+  ],
+  "location": "Bottom",
+  "sign": "as_exported",
+  "story": "N1"
+ },
+ "check_wall": {
+  "combinations": 90,
+  "failures": [
+   {
+    "combo": "Comb2 Max",
+    "dc_strong": 1.258,
+    "dc_weak": 0.013,
+    "location": "Bottom",
+    "out_of_range": false,
+    "pu_t": -204.4,
+    "story": "N1"
+   },
+   {
+    "combo": "Comb4 Max",
+    "dc_strong": 1.591,
+    "dc_weak": 0.011,
+    "location": "Bottom",
+    "out_of_range": false,
+    "pu_t": -390.7,
+    "story": "N1"
+   }
+  ],
+  "max_demand_capacity": 1.59101260349826,
+  "out_of_range": false,
+  "passes": false,
+  "rho": 0.01744186046511628,
+  "sign": "as_exported",
+  "steel_area_cm2": 351.9,
+  "stories": [
+   "N1",
+   "N2",
+   "N3",
+   "N4",
+   "N5"
+  ]
+ },
+ "check_wall_biaxial": {
+  "angles": 72,
+  "combinations": 90,
+  "failures": 2,
+  "governing": [
+   {
+    "combo": "Comb4 Max",
+    "dc": 1.654,
+    "location": "Bottom",
+    "mu2": 2.9,
+    "mu3": 2849.6,
+    "out_of_range": false,
+    "pu_t": -390.7,
+    "story": "N1"
+   },
+   {
+    "combo": "Comb2 Max",
+    "dc": 1.319,
+    "location": "Bottom",
+    "mu2": 3.5,
+    "mu3": 2882.9,
+    "out_of_range": false,
+    "pu_t": -204.4,
+    "story": "N1"
+   },
+   {
+    "combo": "Comb4 Max",
+    "dc": 0.981,
+    "location": "Bottom",
+    "mu2": 11.2,
+    "mu3": 1944.8,
+    "out_of_range": false,
+    "pu_t": -292.1,
+    "story": "N2"
+   },
+   {
+    "combo": "Comb4 Max",
+    "dc": 0.976,
+    "location": "Top",
+    "mu2": 1.2,
+    "mu3": 1892.9,
+    "out_of_range": false,
+    "pu_t": -303.7,
+    "story": "N1"
+   },
+   {
+    "combo": "Comb2 Max",
+    "dc": 0.82,
+    "location": "Bottom",
+    "mu2": 16.1,
+    "mu3": 1968.5,
+    "out_of_range": false,
+    "pu_t": -125.1,
+    "story": "N2"
+   }
+  ],
+  "max_demand_capacity": 1.6542999399172889,
+  "out_of_range": false,
+  "passes": false,
+  "sign": "as_exported"
+ },
+ "check_wall_inverted": {
+  "combinations": 90,
+  "failures": [],
+  "max_demand_capacity": 0.8123187850271967,
+  "out_of_range": false,
+  "passes": true,
+  "rho": 0.01744186046511628,
+  "sign": "inverted",
+  "steel_area_cm2": 351.9,
+  "stories": [
+   "N1",
+   "N2",
+   "N3",
+   "N4",
+   "N5"
+  ]
+ },
+ "design_confinement": {
+  "ash_across_b": [
+   1.3947368421052624,
+   1.9499999999999997
+  ],
+  "ash_across_h": [
+   4.076923076923075,
+   5.699999999999999
+  ],
+  "hx_max": 20.0,
+  "hx_ok": true,
+  "legs_across_b": 2,
+  "legs_across_h": 5,
+  "s": 10.0,
+  "s_max": 10.0,
+  "so": 15.0
+ },
+ "design_shear": {
+  "acw_cm2": 17850.0,
+  "alpha_c": 0.53,
+  "amplification": 1.456169488519576,
+  "amplified": true,
+  "base": null,
+  "critical_height": null,
+  "governing": {
+   "combo": "Comb2 Max",
+   "location": "Top",
+   "m3": 1926.61,
+   "p": 128.396,
+   "story": "N1",
+   "v2": 236.889
+  },
+  "mn": 2805.4706982767,
+  "mua_at": "base",
+  "rho_h": 0.0030523463928115663,
+  "rho_h_min": 0.0025,
+  "rho_h_provided": 0.0031555555555555555,
+  "spacing": 15.0,
+  "spacing_max": 40.0,
+  "spacing_required": 15.507195855885092,
+  "vc": 176.98974853787436,
+  "vs": 228.83440906908314,
+  "vu": 344.95053396591385,
+  "vu_threshold": 90.16458887778506,
+  "web_check": {
+   "horizontal": {
+    "ok": true,
+    "rho_provided": 0.0031555555555555555,
+    "rho_required": 0.0025,
+    "spacing": 15.0,
+    "spacing_max": 40.0
+   },
+   "ok": true,
+   "requirement": {
+    "above_threshold": true,
+    "rho_h_min": 0.0025,
+    "rho_v_min": 0.0025,
+    "spacing_max": 40.0,
+    "vu": 344.95053396591385,
+    "vu_threshold": 90.16458887778506
+   },
+   "vertical": []
+  },
+  "within_max_strength": true
+ },
+ "design_shear_critical": {
+  "acw_cm2": 17850.0,
+  "alpha_c": 0.53,
+  "amplification": 1.0,
+  "amplified": true,
+  "base": {
+   "mn": 2606.1867093410838,
+   "mua": 2882.86,
+   "story": "N1",
+   "vua": 236.889
+  },
+  "critical_height": 5.95,
+  "governing": {
+   "combo": "Comb2 Max",
+   "location": "Top",
+   "m3": 1926.61,
+   "p": 128.396,
+   "story": "N1",
+   "v2": 236.889
+  },
+  "mn": 2805.4706982767,
+  "mua_at": "base",
+  "rho_h": 0.0025,
+  "rho_h_min": 0.0025,
+  "rho_h_provided": 0.0026461538461538463,
+  "spacing": 32.5,
+  "spacing_max": 40.0,
+  "spacing_required": 34.400000000000006,
+  "vc": 176.98974853787436,
+  "vs": 101.70319263859622,
+  "vu": 236.889,
+  "vu_threshold": 90.16458887778506,
+  "web_check": {
+   "horizontal": {
+    "ok": true,
+    "rho_provided": 0.0026461538461538463,
+    "rho_required": 0.0025,
+    "spacing": 32.5,
+    "spacing_max": 40.0
+   },
+   "ok": true,
+   "requirement": {
+    "above_threshold": true,
+    "rho_h_min": 0.0025,
+    "rho_v_min": 0.0025,
+    "spacing_max": 40.0,
+    "vu": 236.889,
+    "vu_threshold": 90.16458887778506
+   },
+   "vertical": []
+  },
+  "within_max_strength": true
+ }
+}

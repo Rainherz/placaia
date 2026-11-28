@@ -17,6 +17,7 @@ import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from . import criterio as crit
 from .model import REBAR, Wall
 
 KG_CM2_PER_MPA = 1 / 0.0980665
@@ -44,6 +45,7 @@ class Layout:
     web_spacing: float
     cover: float = 6.0  # concrete face to bar centre
     core_layers: int = 2  # 3 adds a middle layer of core bars (thick walls, hx across the wall)
+    criterio: str = "e060"  # bar-area table: the engineer's final π·d²/4 or the catalogue of E.060
 
     def __post_init__(self):
         for d in (self.core_bar, self.web_bar):
@@ -53,6 +55,7 @@ class Layout:
             raise ValueError("longitudes y espaciamientos deben ser positivos")
         if self.core_layers not in (2, 3):
             raise ValueError("los núcleos llevan 2 o 3 capas de barras")
+        crit.check(self.criterio)
 
 
 # ---------- geometry (pure) ----------
@@ -169,7 +172,8 @@ def outline(rects: list[dict]) -> list[tuple[float, float]]:
 
 def place_bars(segments: list[Segment], layout: Layout) -> list[dict]:
     """Two layers per segment; core spacing within core_length of every free end and joint."""
-    core_a, web_a = REBAR[layout.core_bar][1], REBAR[layout.web_bar][1]
+    core_a = crit.bar_area(layout.core_bar, layout.criterio, "final")
+    web_a = crit.bar_area(layout.web_bar, layout.criterio, "final")
     bars: list[dict] = []
     for s in segments:
         lo = _start(s) - _joint_extension(s, s.a, segments) + layout.cover
@@ -255,7 +259,7 @@ def build_wall(segments_plan: list[Segment], axis_angle: float, fc_mpa: float, f
     return Wall(rects=rects, bars=place_bars(segs, layout), polygon=outline(rects), cores=core_zones(segs, layout),
                 material={"fc": round(fc_mpa * KG_CM2_PER_MPA, 1), "fy": fy_kg_cm2},
                 web=next(iter(webs))[1] if len(webs) == 1 else None, webs=web_list,
-                placement={"axis_angle_deg": axis_angle, "offset_cm": [_r(x0), _r(y0)]})
+                placement={"axis_angle_deg": axis_angle, "offset_cm": [_r(x0), _r(y0)]}, criterio=layout.criterio)
 
 
 def to_plan(point: tuple[float, float], placement: dict) -> tuple[float, float]:
@@ -273,6 +277,8 @@ def save(wall: Wall, out: str | Path, source: dict) -> Path:
     data = {"format": FORMAT, "source": source, "material": wall.material,
             "polygon": wall.polygon, "rects": wall.rects, "bars": wall.bars, "web": wall.web,
             "cores": wall.cores, "webs": wall.webs, "core_details": wall.core_details}
+    if wall.criterio != "e060":  # sections of the previous behaviour keep their file layout unchanged
+        data["criterio"] = wall.criterio
     if wall.placement:
         data["placement"] = wall.placement
     out.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -285,7 +291,8 @@ def load(path: str | Path) -> Wall:
         raise ValueError(f"{Path(path).name} no es un archivo de sección de PlacaIA")
     return Wall(rects=data["rects"], bars=data["bars"], material=data["material"],
                 polygon=[tuple(p) for p in data["polygon"]], web=data.get("web"), cores=data.get("cores", []),
-                webs=data.get("webs", []), core_details=data.get("core_details", []), placement=data.get("placement"))
+                webs=data.get("webs", []), core_details=data.get("core_details", []), placement=data.get("placement"),
+                criterio=data.get("criterio", "e060"))
 
 
 def stories(path: str | Path) -> list[str]:
@@ -331,7 +338,7 @@ def source_layout(path: str | Path) -> Layout | None:
     if not lay:
         return None
     return Layout(lay["core_bar"], lay["core_length"], lay["core_spacing"], lay["web_bar"], lay["web_spacing"],
-                  lay.get("cover", 6.0), lay.get("core_layers", 2))
+                  lay.get("cover", 6.0), lay.get("core_layers", 2), lay.get("criterio", "e060"))
 
 
 def web_vertical_steel(webs: list[dict], layout: Layout) -> list[dict]:
@@ -344,7 +351,8 @@ def web_vertical_steel(webs: list[dict], layout: Layout) -> list[dict]:
         whole_core = w["l"] <= 2 * layout.core_length + TOL
         bar, spacing = (layout.core_bar, layout.core_spacing) if whole_core else (layout.web_bar, layout.web_spacing)
         layers = layout.core_layers if whole_core else 2
-        out.append({"t": w["t"], "l": w["l"], "bar": bar, "bar_area": REBAR[bar][1], "spacing": spacing,
+        out.append({"t": w["t"], "l": w["l"], "bar": bar, "bar_area": crit.bar_area(bar, layout.criterio, "final"),
+                    "spacing": spacing,
                     "layers": layers})
     return out
 

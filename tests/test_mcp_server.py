@@ -45,10 +45,19 @@ def test_check_wall_rejects_unknown_diameter():
 
 
 def test_design_shear_requires_height_and_matches_core():
-    r = srv.design_shear(CDB, XLSX, story="N1", pier="P1a", sign="as_exported", hm=37.25)
+    r = srv.design_shear(CDB, XLSX, story="N1", pier="P1a", sign="as_exported", hm=37.25, criterio="e060")
     assert r["vu"] == pytest.approx(345.0, abs=2.0)
     assert r["spacing"] == 15.0
     assert r["governing"]["story"] == "N1"
+
+
+def test_design_shear_default_is_the_engineers_criterion_and_the_list_spacing():
+    r = srv.design_shear(CDB, XLSX, story="N1", pier="P1a", sign="as_exported", hm=37.25)
+    assert r["criterio"]["perfil"] == "ingeniero"
+    # Vu_d = Vu·min(Mn/Mua, R) with the default R = 6; the governing demand and moment come from the file
+    assert r["amplification"] == pytest.approx(min(r["mn"] / abs(r["governing"]["m3"]), 6.0))
+    assert r["vu"] == pytest.approx(r["governing"]["v2"] * r["amplification"], rel=1e-9) or         r["vu"] == pytest.approx(abs(r["governing"]["v2"]) * r["amplification"], rel=1e-9)
+    assert r["spacing"] in (7.5, 10, 12.5, 15, 17.5, 20, 22.5, 25, 0.0)
 
 
 def test_exports_write_files(tmp_path):
@@ -59,7 +68,8 @@ def test_exports_write_files(tmp_path):
 
 
 def test_boundary_elements_need_displacement_from_engineer():
-    r = srv.check_boundary_elements(CDB, XLSX, story="N1", delta_u=21.24, hm=37.25, pier="P1a", sign="as_exported")
+    r = srv.check_boundary_elements(CDB, XLSX, story="N1", delta_u=21.24, hm=37.25, pier="P1a", sign="as_exported",
+                                    criterio="e060")
     by_end = {e["end"]: e for e in r["ends"]}
     assert by_end["low"]["needs_by_displacement"] is True
     assert by_end["low"]["c_max"] == pytest.approx(206.7, abs=0.5)

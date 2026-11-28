@@ -120,6 +120,7 @@ def test_a_story_group_with_different_geometry_is_refused():
         es.require_same(*a, ([Segment((0, 0), (0, 300), 20)], 90.0, 21.0), "N1", "N4")
 
 
+@pytest.mark.usefixtures("e060_profile")
 def test_shear_tool_limits_amplification_to_the_critical_height(tmp_path):
     wall = es.build_wall([Segment((0, 0), (0, 600), 30)], axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=LAYOUT)
     path = str(es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1", "N3"]}))
@@ -168,6 +169,7 @@ def test_level_titles_use_office_ordinals(stories, title):
     assert dxf.level_title("P1", stories) == title
 
 
+@pytest.mark.usefixtures("e060_profile")
 def test_shear_uses_the_base_factor_inside_the_critical_height(tmp_path):
     wall = es.build_wall([Segment((0, 0), (0, 600), 30)], axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=LAYOUT)
     path = str(es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1", "N2"]}))
@@ -214,6 +216,7 @@ def test_crossties_are_the_fewest_that_keep_supported_bars_within_hx_max():
     assert srv._supported_stations([0, 12], hx_max=13.3) == ([0, 12], False)
 
 
+@pytest.mark.usefixtures("e060_profile")
 def test_cores_get_crossties_drawn_and_flagged_when_bars_must_be_closer(tmp_path):
     import ezdxf
 
@@ -304,6 +307,7 @@ def test_wall_inclined_in_plan_is_orthogonal_in_its_pier_axes():
         es.build_wall([Segment((0, 0), end, 30)], axis_angle=0.0, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
 
 
+@pytest.mark.usefixtures("e060_profile")
 def test_upper_group_uses_the_base_group_section_for_the_factor(tmp_path):
     lay = LAYOUT
     base_wall = es.build_wall([Segment((0, 0), (0, 600), 30)], axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=lay)
@@ -357,6 +361,7 @@ def test_one_section_file_carries_its_forces_for_every_check(tmp_path):
         srv.check_wall(str(bare), pier="PX")
 
 
+@pytest.mark.usefixtures("e060_profile")
 def test_base_factor_uses_the_critical_bottom_section_of_the_governing_combination(tmp_path):
     wall = es.build_wall([Segment((0, 0), (0, 600), 30)], axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=LAYOUT)
     path = str(es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1", "N2"]}))
@@ -388,6 +393,7 @@ def test_shear_of_a_section_with_two_parallel_webs_uses_their_summed_area(tmp_pa
     assert r["vc"] > 0 and r["spacing_required"] > 0
 
 
+@pytest.mark.usefixtures("e060_profile")
 def test_mua_criterion_for_walls_in_reverse_curvature(tmp_path):
     wall = es.build_wall([Segment((0, 0), (0, 300), 30)], axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=LAYOUT)
     path = str(es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1"]}))
@@ -416,6 +422,7 @@ def test_thin_walls_keep_both_curtains():
     assert all("_seg" not in b for b in wall.bars)
 
 
+@pytest.mark.usefixtures("e060_profile")
 def test_core_at_a_t_joint_uses_the_flange_thickness_inside_the_flange():
     # P2-like: 15 cm web between two 25 cm flanges. The web core's widest gap (13 cm) lies across
     # the flange thickness, where hx_max comes from the 25 cm flange (2·25/3), not the 15 cm web.

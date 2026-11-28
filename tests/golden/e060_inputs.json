@@ -1,0 +1,49 @@
+{
+ "confinement": {
+  "b": 30.0,
+  "cover_to_tie": 2.0,
+  "db_long": 1.59,
+  "h": 60.0,
+  "hx": 14.0,
+  "material": {
+   "fc": 350.0,
+   "fy": 4200.0
+  },
+  "tie_area": 0.71
+ },
+ "shear": {
+  "bar_area": 0.71,
+  "critical": null,
+  "hm": 37.25,
+  "layers": 2,
+  "lm": 5.95,
+  "material": {
+   "fc": 350.0,
+   "fy": 4200.0
+  },
+  "mn": 700.0,
+  "mua": 300.0,
+  "r": 4.86,
+  "thickness": 30.0,
+  "vua": 40.0
+ },
+ "web": {
+  "acw": 17850.0,
+  "horizontal": {
+   "bar_area": 0.71,
+   "layers": 2,
+   "spacing": 20.0
+  },
+  "material": {
+   "fc": 350.0,
+   "fy": 4200.0
+  },
+  "thickness": 30.0,
+  "vertical": {
+   "bar_area": 0.71,
+   "layers": 2,
+   "spacing": 20.0
+  },
+  "vu": 40.0
+ }
+}

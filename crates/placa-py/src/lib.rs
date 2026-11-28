@@ -3,12 +3,13 @@
 
 use placa_core::{
     articles as core_articles,
-    boundary::{BoundaryInput, check_boundaries as core_check_boundaries},
+    boundary::{BoundaryInput, check_boundaries_with as core_check_boundaries},
     check::{PierForce, SignConvention, verify as core_verify},
-    confinement::{ConfinementInput, design_confinement as core_design_confinement},
+    confinement::{ConfinementInput, design_confinement_with as core_design_confinement},
+    criterio::{self as core_criterio, Advertencia, Criterio},
     interaction::{Axis, interaction as core_interaction},
     section::{Material, Section},
-    shear::{ShearInput, design_shear as core_design_shear},
+    shear::{ShearInput, design_shear_with as core_design_shear},
     spectrum::{SpectrumInput, periods as core_periods, spectrum as core_spectrum},
 };
 use pyo3::exceptions::PyValueError;
@@ -23,6 +24,28 @@ pub(crate) fn parse<T: for<'de> serde::Deserialize<'de>>(what: &str, json: &str)
 
 pub(crate) fn dump<T: Serialize>(value: &T) -> PyResult<String> {
     serde_json::to_string(value).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// The profile named by Python ("ingeniero" or "e060").
+fn profile(criterio: &str) -> PyResult<Criterio> {
+    Criterio::parse(criterio).map_err(PyValueError::new_err)
+}
+
+/// A result object with the criterion's warnings and the profile added as keys.
+fn with_warnings<T: Serialize>(
+    result: &T,
+    warns: &[Advertencia],
+    criterio: Criterio,
+) -> PyResult<String> {
+    let mut v = serde_json::to_value(result).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    if let Some(map) = v.as_object_mut() {
+        map.insert(
+            "advertencias".into(),
+            serde_json::to_value(warns).map_err(|e| PyValueError::new_err(e.to_string()))?,
+        );
+        map.insert("criterio".into(), serde_json::Value::String(criterio.id().into()));
+    }
+    dump(&v)
 }
 
 /// Interaction diagram for `axis` ("strong" or "weak") as JSON.
@@ -84,41 +107,54 @@ fn capacity(
     }
 }
 
+/// In-plane shear design under a profile (`criterio` "ingeniero" or "e060"); the result carries the
+/// warnings of the criterion in `advertencias`.
 #[pyfunction]
-fn design_shear(input: &str) -> PyResult<String> {
+#[pyo3(signature = (input, criterio = "e060"))]
+fn design_shear(input: &str, criterio: &str) -> PyResult<String> {
     let i: ShearInput = parse("shear input", input)?;
-    dump(&core_design_shear(&i))
+    let c = profile(criterio)?;
+    let (r, warns) = core_design_shear(&i, c);
+    with_warnings(&r, &warns, c)
 }
 
 /// Boundary-element need and extent at both ends (strong axis). `input` is {"delta_u": cm, "hm": m}.
 #[pyfunction]
+#[pyo3(signature = (section, material, forces, sign, input, criterio = "e060"))]
 fn check_boundaries(
     section: &str,
     material: &str,
     forces: &str,
     sign: &str,
     input: &str,
+    criterio: &str,
 ) -> PyResult<String> {
     let sec: Section = parse("section", section)?;
     let mat: Material = parse("material", material)?;
     let forces: Vec<PierForce> = parse("pier forces", forces)?;
     let sign: SignConvention = parse("sign convention", &format!("\"{sign}\""))?;
     let input: BoundaryInput = parse("boundary input", input)?;
-    dump(&core_check_boundaries(&sec, &mat, &forces, sign, &input))
+    dump(&core_check_boundaries(&sec, &mat, &forces, sign, &input, profile(criterio)?))
 }
 
 /// Minimum distributed web steel and spacing limit for a wall web; `input` follows
 /// placa_core::web::WebInput (horizontal / vertical steel optional).
 #[pyfunction]
-fn web_check(input: &str) -> PyResult<String> {
+#[pyo3(signature = (input, criterio = "e060"))]
+fn web_check(input: &str, criterio: &str) -> PyResult<String> {
     let i: placa_core::web::WebInput = parse("web input", input)?;
-    dump(&placa_core::web::check_web(&i).map_err(PyValueError::new_err)?)
+    let c = profile(criterio)?;
+    let (check, warns) = placa_core::web::check_web_with(&i, c).map_err(PyValueError::new_err)?;
+    with_warnings(&check, &warns, c)
 }
 
 #[pyfunction]
-fn design_confinement(input: &str) -> PyResult<String> {
+#[pyo3(signature = (input, criterio = "e060"))]
+fn design_confinement(input: &str, criterio: &str) -> PyResult<String> {
     let i: ConfinementInput = parse("confinement input", input)?;
-    dump(&core_design_confinement(&i))
+    let c = profile(criterio)?;
+    let (r, warns) = core_design_confinement(&i, c);
+    with_warnings(&r, &warns, c)
 }
 
 /// E.030 design spectrum on a 0..t_max grid at step dt (Tp and TL included). `input` is
@@ -164,9 +200,85 @@ fn articles(module: &str) -> PyResult<String> {
 
 /// Steel take-off of a story group (kg); `input` follows placa_core::takeoff::TakeoffInput.
 #[pyfunction]
-fn takeoff(input: &str) -> PyResult<String> {
+#[pyo3(signature = (input, criterio = "e060"))]
+fn takeoff(input: &str, criterio: &str) -> PyResult<String> {
     let i: placa_core::takeoff::TakeoffInput = parse("takeoff input", input)?;
-    dump(&placa_core::takeoff::takeoff(&i).map_err(PyValueError::new_err)?)
+    let c = profile(criterio)?;
+    with_warnings(
+        &placa_core::takeoff::takeoff(&i).map_err(PyValueError::new_err)?,
+        &[],
+        c,
+    )
+}
+
+/// Every criterion of the engineer's repository (applied or pending) as JSON.
+#[pyfunction]
+fn criterio_registry() -> PyResult<String> {
+    dump(&core_criterio::registry())
+}
+
+/// Criteria the engine applies in `module` under a profile (empty for "e060").
+#[pyfunction]
+fn criterio_for_module(module: &str, criterio: &str) -> PyResult<String> {
+    dump(&core_criterio::for_module(module, profile(criterio)?))
+}
+
+/// Criteria of `module` that stay open in the source (not applied), under a profile.
+#[pyfunction]
+fn criterio_pendientes(module: &str, criterio: &str) -> PyResult<String> {
+    dump(&core_criterio::pendientes(module, profile(criterio)?))
+}
+
+/// Parameters of the engineer's criterion: cover, spacing list, bar tables, factors, arrangements and
+/// combinations. Python adapters read them from here instead of repeating them.
+#[pyfunction]
+fn criterio_params() -> PyResult<String> {
+    use core_criterio::{BARRAS, Etapa, bar_area};
+    let bars: Vec<serde_json::Value> = BARRAS
+        .iter()
+        .map(|(d, dia, _)| {
+            serde_json::json!({
+                "designation": d,
+                "diameter": dia,
+                "predim": bar_area(d, Etapa::Predim),
+                "final": bar_area(d, Etapa::Final),
+            })
+        })
+        .collect();
+    dump(&serde_json::json!({
+        "recubrimiento_cm": core_criterio::RECUBRIMIENTO_CM,
+        "espaciamientos_cm": core_criterio::ESPACIAMIENTOS_CM,
+        "factor_redundante": core_criterio::FACTOR_REDUNDANTE,
+        "libre_max_restringidas_cm": core_criterio::LIBRE_MAX_RESTRINGIDAS_CM,
+        "rho_v_alma": core_criterio::RHO_V_ALMA,
+        "barras": bars,
+        "arreglos_nucleo": core_criterio::arreglos_nucleo(),
+        "combinaciones": core_criterio::combinaciones(),
+    }))
+}
+
+/// Forces of a redundant wall multiplied by 1.25 (CRIT-00-§6); unchanged when `redundante` is false.
+#[pyfunction]
+fn apply_redundancy(forces: &str, redundante: bool) -> PyResult<String> {
+    let rows: Vec<PierForce> = parse("pier forces", forces)?;
+    dump(&core_criterio::apply_redundancy(&rows, redundante))
+}
+
+/// The predimensioning sheet of the engineer end to end (CRIT-01 and CRIT-02).
+#[pyfunction]
+fn predim_nucleo(input: &str) -> PyResult<String> {
+    let i: core_criterio::PredimNucleoIn = parse("predim_nucleo input", input)?;
+    dump(&core_criterio::predim_nucleo(&i))
+}
+
+/// Notation of a spacing in drawings: `kind` "web" (0.175) or "tie" (.10); spacing in cm.
+#[pyfunction]
+fn spacing_label(spacing_cm: f64, kind: &str) -> PyResult<String> {
+    match kind {
+        "web" => Ok(core_criterio::spacing_label_m(spacing_cm)),
+        "tie" => Ok(core_criterio::tie_spacing_label(spacing_cm)),
+        other => Err(PyValueError::new_err(format!("invalid kind: {other}"))),
+    }
 }
 
 /// Biaxial check of every pier-force row (ratio along the demand direction at Pu).
@@ -250,6 +362,13 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(wall_density, m)?)?;
     m.add_function(wrap_pyfunction!(predim_column, m)?)?;
     m.add_function(wrap_pyfunction!(articles, m)?)?;
+    m.add_function(wrap_pyfunction!(criterio_registry, m)?)?;
+    m.add_function(wrap_pyfunction!(criterio_for_module, m)?)?;
+    m.add_function(wrap_pyfunction!(criterio_pendientes, m)?)?;
+    m.add_function(wrap_pyfunction!(criterio_params, m)?)?;
+    m.add_function(wrap_pyfunction!(apply_redundancy, m)?)?;
+    m.add_function(wrap_pyfunction!(predim_nucleo, m)?)?;
+    m.add_function(wrap_pyfunction!(spacing_label, m)?)?;
     opt::register(m)?;
     Ok(())
 }

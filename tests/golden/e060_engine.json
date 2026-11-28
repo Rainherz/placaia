@@ -1,0 +1,191 @@
+{
+ "boundary": [
+  {
+   "c_limit": 173.91517576898934,
+   "c_max": 206.69909803617549,
+   "detail": "special",
+   "end": "low",
+   "governing": "N1 Comb3 Min Bottom",
+   "length": 147.19909803617549,
+   "needs_by_displacement": true,
+   "needs_by_stress": true,
+   "needs_special": true,
+   "rho_end": 0.027577964519141008,
+   "rho_limit": 0.006798108086519521,
+   "rho_ok": true,
+   "stress_max": 173.65857624244018,
+   "tie_spacing_max": null
+  },
+  {
+   "c_limit": 173.91517576898934,
+   "c_max": 85.14997075149543,
+   "detail": "special",
+   "end": "high",
+   "governing": "N1 Comb1 Bottom",
+   "length": 42.574985375747715,
+   "needs_by_displacement": false,
+   "needs_by_stress": true,
+   "needs_special": true,
+   "rho_end": 0.0514285714285714,
+   "rho_limit": 0.006798108086519521,
+   "rho_ok": true,
+   "stress_max": 109.84285822552906,
+   "tie_spacing_max": null
+  }
+ ],
+ "boundary_inverted": [
+  {
+   "c_limit": 173.91517576898934,
+   "c_max": 137.96763103409083,
+   "detail": "special",
+   "end": "low",
+   "governing": "N1 Comb1 Bottom",
+   "length": 78.46763103409083,
+   "needs_by_displacement": false,
+   "needs_by_stress": true,
+   "needs_special": true,
+   "rho_end": 0.027577964519141008,
+   "rho_limit": 0.006798108086519521,
+   "rho_ok": true,
+   "stress_max": 110.68603309626272,
+   "tie_spacing_max": null
+  },
+  {
+   "c_limit": 173.91517576898934,
+   "c_max": 132.28658514283725,
+   "detail": "special",
+   "end": "high",
+   "governing": "N1 Comb3 Min Bottom",
+   "length": 72.78658514283725,
+   "needs_by_displacement": false,
+   "needs_by_stress": true,
+   "needs_special": true,
+   "rho_end": 0.0514285714285714,
+   "rho_limit": 0.006798108086519521,
+   "rho_ok": true,
+   "stress_max": 172.85785464119823,
+   "tie_spacing_max": null
+  }
+ ],
+ "confinement": {
+  "ash_across_b": [
+   1.1517857142857144,
+   1.4624999999999997
+  ],
+  "ash_across_h": [
+   2.480769230769231,
+   3.1499999999999995
+  ],
+  "hx_max": 20.0,
+  "hx_ok": true,
+  "legs_across_b": 3,
+  "legs_across_h": 5,
+  "s": 7.5,
+  "s_max": 9.540000000000001,
+  "so": 15.0
+ },
+ "confinement_tight": {
+  "ash_across_b": [
+   0.7678571428571429,
+   0.9749999999999999
+  ],
+  "ash_across_h": [
+   1.653846153846154,
+   2.0999999999999996
+  ],
+  "hx_max": 20.0,
+  "hx_ok": false,
+  "legs_across_b": 2,
+  "legs_across_h": 3,
+  "s": 5.0,
+  "s_max": 5.699999999999999,
+  "so": 11.666666666666666
+ },
+ "shear_critical": {
+  "alpha_c": 0.53,
+  "amplification": 1.0,
+  "amplified": false,
+  "critical_height": 5.95,
+  "rho_h": 0.002,
+  "rho_h_min": 0.002,
+  "rho_h_provided": 0.0021037037037037036,
+  "spacing": 22.5,
+  "spacing_max": 40.0,
+  "spacing_required": 23.666666666666668,
+  "vc": 176.98974853787436,
+  "vs": 0.0,
+  "vu": 40.0,
+  "vu_threshold": 90.16458887778506,
+  "within_max_strength": true
+ },
+ "shear_low": {
+  "alpha_c": 0.53,
+  "amplification": 4.0,
+  "amplified": true,
+  "critical_height": null,
+  "rho_h": 0.002,
+  "rho_h_min": 0.002,
+  "rho_h_provided": 0.0021037037037037036,
+  "spacing": 22.5,
+  "spacing_max": 40.0,
+  "spacing_required": 23.666666666666668,
+  "vc": 176.98974853787436,
+  "vs": 0.0,
+  "vu": 32.0,
+  "vu_threshold": 90.16458887778506,
+  "within_max_strength": true
+ },
+ "shear_plain": {
+  "alpha_c": 0.53,
+  "amplification": 2.3333333333333335,
+  "amplified": true,
+  "critical_height": null,
+  "rho_h": 0.0025,
+  "rho_h_min": 0.0025,
+  "rho_h_provided": 0.0027047619047619047,
+  "spacing": 17.5,
+  "spacing_max": 40.0,
+  "spacing_required": 18.933333333333334,
+  "vc": 176.98974853787436,
+  "vs": 0.0,
+  "vu": 93.33333333333334,
+  "vu_threshold": 90.16458887778506,
+  "within_max_strength": true
+ },
+ "takeoff": {
+  "concrete_m3": 20.0,
+  "confinement_kg": 126.6577875,
+  "confinement_ordinary_kg": 0.0,
+  "confinement_special_kg": 126.6577875,
+  "horizontal_kg": 341.0982,
+  "kg_per_m3": 148.19468934374999,
+  "longitudinal_kg": 2355.0,
+  "net_kg": 2822.7559874999997,
+  "total_kg": 2963.893786875
+ },
+ "web": {
+  "horizontal": {
+   "ok": true,
+   "rho_provided": 0.0023666666666666667,
+   "rho_required": 0.002,
+   "spacing": 20.0,
+   "spacing_max": 40.0
+  },
+  "ok": true,
+  "requirement": {
+   "above_threshold": false,
+   "rho_h_min": 0.002,
+   "rho_v_min": 0.0015,
+   "spacing_max": 40.0,
+   "vu": 40.0,
+   "vu_threshold": 90.16458887778506
+  },
+  "vertical": {
+   "ok": true,
+   "rho_provided": 0.0023666666666666667,
+   "rho_required": 0.0015,
+   "spacing": 20.0,
+   "spacing_max": 40.0
+  }
+ }
+}

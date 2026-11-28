@@ -6,6 +6,7 @@ import json
 from typing import Literal
 
 from . import _core
+from .criterio import DEFAULT_CRITERIO, check as _check_criterio
 from .model import Wall
 
 Sign = Literal["as_exported", "inverted"]
@@ -26,29 +27,35 @@ def capacity(wall: Wall, p: float, sign: float, axis: str = "strong", kind: str 
     return _core.capacity(json.dumps(wall.section()), json.dumps(wall.material), axis, p, sign, kind)
 
 
-def design_shear(**inputs) -> dict:
-    return json.loads(_core.design_shear(json.dumps(inputs)))
+def design_shear(*, criterio: str = DEFAULT_CRITERIO, **inputs) -> dict:
+    """In-plane shear design. `criterio` selects the engineer's rules or E.060; the result carries the
+    engine's `advertencias` (pending points, E.060 differences) and the profile."""
+    return json.loads(_core.design_shear(json.dumps(inputs), _check_criterio(criterio)))
 
 
-def web_check(**inputs) -> dict:
+def web_check(*, criterio: str = DEFAULT_CRITERIO, **inputs) -> dict:
     """Minimum distributed web steel (E.060 11.10.7 / 21.9.4, 11.10.10) of a wall web, from placa-core.
     Inputs: vu (tonf), acw (cm²), thickness (cm), material, and horizontal / vertical as
     {"bar_area": cm², "spacing": cm, "layers": n} (each optional). Returns the requirement and,
-    per direction given, the required and provided ratio, the spacing limit and ok."""
-    return json.loads(_core.web_check(json.dumps(inputs)))
+    per direction given, the required and provided ratio, the spacing limit and ok. Under the engineer's
+    criterion the vertical ratio must reach 0.0025 and the E.060 horizontal minimum and spacing limit are
+    reported in `advertencias` instead of failing the check."""
+    return json.loads(_core.web_check(json.dumps(inputs), _check_criterio(criterio)))
 
 
-def check_boundaries(wall: Wall, forces: list[dict], delta_u: float, hm: float, sign: Sign = "as_exported") -> list[dict]:
-    """Boundary-element check at both wall ends. delta_u in cm, hm in m."""
+def check_boundaries(wall: Wall, forces: list[dict], delta_u: float, hm: float, sign: Sign = "as_exported",
+                     criterio: str = DEFAULT_CRITERIO) -> list[dict]:
+    """Boundary-element check at both wall ends. delta_u in cm, hm in m. Each end carries the engine's
+    `advertencias` of the criterion."""
     out = _core.check_boundaries(
         json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), sign,
-        json.dumps({"delta_u": delta_u, "hm": hm}),
+        json.dumps({"delta_u": delta_u, "hm": hm}), _check_criterio(criterio),
     )
     return json.loads(out)
 
 
-def design_confinement(**inputs) -> dict:
-    return json.loads(_core.design_confinement(json.dumps(inputs)))
+def design_confinement(*, criterio: str = DEFAULT_CRITERIO, **inputs) -> dict:
+    return json.loads(_core.design_confinement(json.dumps(inputs), _check_criterio(criterio)))
 
 
 def spectrum(z: float, u: float, s: float, tp: float, tl: float, r: float, g: float = 9.80665,
@@ -72,9 +79,15 @@ def articles(module: str = "all") -> list[dict]:
     return json.loads(_core.articles(module))
 
 
-def takeoff(**inputs) -> dict:
+def takeoff(*, criterio: str = DEFAULT_CRITERIO, **inputs) -> dict:
     """Steel take-off (kg) of a story group, computed by placa-core (see crates/placa-core/src/takeoff.rs)."""
-    return json.loads(_core.takeoff(json.dumps(inputs)))
+    return json.loads(_core.takeoff(json.dumps(inputs), _check_criterio(criterio)))
+
+
+def predim_nucleo(**inputs) -> dict:
+    """The engineer's predimensioning sheet end to end (CRIT-01 / CRIT-02): end steel, web steel, neutral
+    axis c, need and length of the boundary element, edge ratio. Computed by placa-core."""
+    return json.loads(_core.predim_nucleo(json.dumps(inputs)))
 
 
 def check_biaxial(wall: Wall, forces: list[dict], sign: Sign = "as_exported", angles: int = 72) -> dict:

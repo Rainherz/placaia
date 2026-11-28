@@ -5,6 +5,8 @@ agent uses, so results, runs and files are identical.
     placaia design   --pier P1 --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY
     placaia building --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--piers P1,P3d]
     placaia improve  --pier P4 --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--baseline resultado_design.json]
+    (check, design, building and improve also take [--criterio ingeniero|e060] [--redundante]: the engineer's
+     criteria of Proyecto_BIM are the default; e060 keeps the previous behaviour; redundante multiplies P, M, V by 1.25)
     placaia status       [--json]
     placaia displacement --pier P1 --cases SDX,SDY [--json]
     placaia seismic --static SISMOX,SISMOY --dynamic SX,SY --regular yes|no [--json]
@@ -40,6 +42,8 @@ import sys
 import threading
 from pathlib import Path
 
+from .criterio import CRITERIOS, DEFAULT_CRITERIO
+
 SIGNS = ["as_exported", "inverted"]
 
 
@@ -56,6 +60,26 @@ def _json_arg(p: argparse.ArgumentParser) -> None:
     p.add_argument("--json", action="store_true", help="salida legible por máquina: un único JSON en stdout")
 
 
+def _criterio_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--criterio", choices=CRITERIOS, default=DEFAULT_CRITERIO,
+                   help="reglas de diseño: ingeniero (criterios del repositorio Proyecto_BIM, por defecto) o e060")
+    p.add_argument("--redundante", action="store_true",
+                   help="placa redundante: P, M y V se multiplican por 1.25 (criterio CRIT-00-§6)")
+
+
+def _print_criterio(res: dict) -> None:
+    """Criterion block of a result: what was applied and every warning the engine raised."""
+    block = res.get("criterio")
+    if not isinstance(block, dict):
+        return
+    print(f"Criterio: {block['etiqueta']}" + (" · placa redundante (×1.25)" if block.get("redundante") else "")
+          + f" · {len(block['criterios'])} criterios aplicados")
+    for w in block["advertencias"]:
+        tag = {"pendiente": "PENDIENTE", "e060": "E.060", "info": "nota"}[w["tipo"]]
+        art = f" ({w['articulo']})" if w.get("articulo") else ""
+        print(f"  [{tag}] {w['criterio']}{art}: {w['mensaje']}")
+
+
 def _design_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--out", required=True, type=Path, help="carpeta de salida (DXF, memorias, secciones)")
     p.add_argument("--r", required=True, type=float, help="coeficiente de reducción R (E.030)")
@@ -69,6 +93,7 @@ def _design_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--sign", choices=SIGNS, action="append", help="signo confirmado (por defecto, ambos)")
     p.add_argument("--mua", choices=["base", "critical_max"], default="base",
                    help="Mua del factor de corte: base (lectura literal) o el máximo en el piso base (doble curvatura)")
+    _criterio_args(p)
     _json_arg(p)
 
 
@@ -230,6 +255,7 @@ def _print_seismic(res: dict) -> None:
 
 
 def _print_report(cmd: str, pier: str | None, res: dict) -> None:
+    _print_criterio(res)
     if cmd == "design":
         print(f"Placa {pier}: hm {res['hm_m']:.2f} m · δu {res['delta_u_cm']:.2f} cm ({res['seismic_case']})")
         if not res["found"] and res.get("infeasible_stories"):
@@ -295,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--sign", choices=SIGNS, default="as_exported")
     c.add_argument("--biaxial", action="store_true", help="también la verificación biaxial M2-M3")
     c.add_argument("--dxf", type=Path, help="escribir el detalle de la sección en este DXF")
+    _criterio_args(c)
 
     d = sub.add_parser("design", help="diseñar una placa de punta a punta desde ETABS abierto")
     d.add_argument("--pier", required=True)
@@ -361,7 +388,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "check":
         etabs_path = str(args.etabs) if args.etabs else None
-        r = srv.check_wall(str(args.cdb), etabs_path, pier=args.pier, sign=args.sign)
+        r = srv.check_wall(str(args.cdb), etabs_path, pier=args.pier, sign=args.sign, criterio=args.criterio,
+                           redundante=args.redundante)
         w = srv.read_wall(str(args.cdb))
         print(f"Sección: {sum(w['bars'].values())} barras, As = {w['steel_area_cm2']:.1f} cm², f'c = {w['fc_kg_cm2']:.0f}")
         print(f"Combinaciones: {r['combinations']}  signo: {args.sign}  corrida: {r['run_id']}")
@@ -371,7 +399,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"D/C={max(f['dc_strong'], f['dc_weak']):.2f}")
         ok = r["passes"]
         if args.biaxial:
-            bi = srv.check_wall_biaxial(str(args.cdb), etabs_path, pier=args.pier, sign=args.sign)
+            bi = srv.check_wall_biaxial(str(args.cdb), etabs_path, pier=args.pier, sign=args.sign,
+                                        criterio=args.criterio, redundante=args.redundante)
             print(f"Biaxial: D/C máx {bi['max_demand_capacity']:.2f}  ->  {'CUMPLE' if bi['passes'] else 'NO CUMPLE'}"
                   f"  corrida: {bi['run_id']}")
             ok = ok and bi["passes"]
@@ -433,7 +462,8 @@ def main(argv: list[str] | None = None) -> int:
             res = srv.improve_pier(args.pier, str(args.out), r=args.r, drift_factor=args.drift, combos=args.combos,
                                    seismic_cases=args.seismic, max_groups=args.max_groups, tie_bar=args.tie,
                                    waste=args.waste, project=args.project, signs=args.sign, mua_at=args.mua,
-                                   baseline_path=str(args.baseline) if args.baseline else None)
+                                   baseline_path=str(args.baseline) if args.baseline else None,
+                                   criterio=args.criterio, redundante=args.redundante)
             Path(args.out).mkdir(parents=True, exist_ok=True)
             (Path(args.out) / "resultado_improve.json").write_text(
                 json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -455,7 +485,7 @@ def main(argv: list[str] | None = None) -> int:
 
     common = dict(r=args.r, drift_factor=args.drift, combos=args.combos, seismic_cases=args.seismic,
                   max_groups=args.max_groups, tie_bar=args.tie, waste=args.waste, project=args.project,
-                  signs=args.sign, mua_at=args.mua)
+                  signs=args.sign, mua_at=args.mua, criterio=args.criterio, redundante=args.redundante)
 
     def run() -> dict:
         if args.cmd == "design":

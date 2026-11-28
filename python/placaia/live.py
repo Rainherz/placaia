@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from .criterio import CRITERIOS, DEFAULT_CRITERIO
 from .etabs_live import EtabsNotOpen
 
 LOG_FILE = "watch_log.jsonl"
@@ -40,7 +41,7 @@ MAX_BACKOFF = 60.0
 
 _REQUIRED = ("r", "drift_factor", "combos", "seismic_cases")
 _OPTIONAL = {"signs": None, "mua_at": "base", "max_groups": 2, "tie_bar": '3/8"', "waste": 0.0,
-             "project": "", "piers": None}
+             "project": "", "piers": None, "criterio": DEFAULT_CRITERIO, "redundante": False}
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,8 @@ class WatchConfig:
     waste: float = 0.0
     project: str = ""
     piers: tuple[str, ...] | None = None
+    criterio: str = DEFAULT_CRITERIO
+    redundante: bool = False
 
     @classmethod
     def from_dict(cls, data: dict) -> WatchConfig:
@@ -78,11 +81,14 @@ class WatchConfig:
                 values[key] = tuple(values[key])
         if values["mua_at"] not in ("base", "critical_max"):
             raise ValueError("mua_at debe ser 'base' o 'critical_max'")
+        if values["criterio"] not in CRITERIOS:
+            raise ValueError("criterio debe ser 'ingeniero' o 'e060'")
         return cls(r=float(values["r"]), drift_factor=float(values["drift_factor"]),
                    combos=tuple(values["combos"]), seismic_cases=tuple(values["seismic_cases"]),
                    signs=values["signs"], mua_at=values["mua_at"], max_groups=int(values["max_groups"]),
                    tie_bar=str(values["tie_bar"]), waste=float(values["waste"]),
-                   project=str(values["project"]), piers=values["piers"])
+                   project=str(values["project"]), piers=values["piers"], criterio=str(values["criterio"]),
+                   redundante=bool(values["redundante"]))
 
     @classmethod
     def load(cls, path: str | Path) -> WatchConfig:
@@ -96,7 +102,8 @@ class WatchConfig:
         return {"r": self.r, "drift_factor": self.drift_factor, "combos": list(self.combos),
                 "seismic_cases": list(self.seismic_cases), "max_groups": self.max_groups,
                 "tie_bar": self.tie_bar, "waste": self.waste, "project": self.project,
-                "signs": list(self.signs) if self.signs else None, "mua_at": self.mua_at}
+                "signs": list(self.signs) if self.signs else None, "mua_at": self.mua_at,
+                "criterio": self.criterio, "redundante": self.redundante}
 
     def digest(self) -> str:
         """Identity of everything that changes a design: a new config invalidates cached designs."""
