@@ -4,8 +4,9 @@
 //! spacing. Nothing here is verified line by line against the official text yet; the articles are
 //! registered with `verified: false`.
 //!
-//! * Vu above 0.27·√f'c·Acw (f'c in MPa, Acw in mm², result in N): ρh and ρv are at least 0.0025
-//!   (E.060 11.10.7 / 21.9.4).
+//! * Vu above 0.27·√f'c·Acw (the E.060 coefficient 0.27 is for f'c in kg/cm² and Acw in cm², result
+//!   in kgf; in MPa and mm² the same limit has the coefficient 0.27·√0.0980665 ≈ 0.0845): ρh and ρv
+//!   are at least 0.0025 (E.060 11.10.7 / 21.9.4).
 //! * Otherwise ρh is at least 0.0020 and ρv at least 0.0015 (E.060 11.10.10).
 //! * Spacing of either direction at most min(3·t, 40 cm).
 
@@ -15,8 +16,6 @@ use crate::section::Material;
 
 /// kg/cm² to MPa.
 pub const MPA_PER_KGCM2: f64 = 0.0980665;
-/// N per tonf.
-const N_PER_TONF: f64 = 9806.65;
 
 /// Minimum ratios when the shear is above the threshold (both directions).
 pub const RHO_ABOVE: f64 = 0.0025;
@@ -32,7 +31,8 @@ pub fn spacing_max(thickness: f64) -> f64 {
 
 /// Shear threshold 0.27·√f'c·Acw in tonf, for f'c in kg/cm² and Acw in cm².
 pub fn shear_threshold(fc: f64, acw: f64) -> f64 {
-    0.27 * (fc * MPA_PER_KGCM2).sqrt() * (acw * 100.0) / N_PER_TONF
+    // The coefficient 0.27 belongs to kg/cm² and cm²: the result is kgf, converted to tonf.
+    0.27 * fc.sqrt() * acw / 1000.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -190,11 +190,22 @@ mod tests {
     }
 
     #[test]
-    fn threshold_is_027_sqrt_fc_mpa_times_acw() {
-        // E.060 11.10.7 / 21.9.4. f'c 210 kg/cm² = 20.594 MPa, Acw = 35 x 200 cm = 700000 mm²:
-        // 0.27 · 4.5381 MPa · 700000 mm² = 857.7 kN = 87.46 tonf.
+    fn threshold_is_027_sqrt_fc_kgcm2_times_acw() {
+        // E.060 11.10.7 / 21.9.4, hand check in the code's own units: 0.27·√f'c·Acw with f'c in
+        // kg/cm² and Acw in cm² gives kgf. f'c 210, Acw = 35 x 200 = 7000 cm²:
+        // 0.27 · 14.4914 · 7000 = 27 388 kgf = 27.39 tonf (tolerance 0.05 tonf).
         let t = shear_threshold(210.0, 35.0 * 200.0);
-        assert!((t - 87.46).abs() < 0.01, "{t}");
+        assert!((t - 27.39).abs() < 0.05, "{t}");
+    }
+
+    #[test]
+    fn threshold_in_si_uses_the_equivalent_coefficient_0_0845() {
+        // 0.27 (kg/cm² units) is 0.27·√0.0980665 = 0.08455 in MPa and mm². f'c 210 kg/cm² =
+        // 20.594 MPa, Acw = 700000 mm²: 0.08455 · 4.5381 · 700000 = 268.6 kN = 27.39 tonf.
+        let fc_mpa = 210.0 * MPA_PER_KGCM2;
+        let n = 0.27 * MPA_PER_KGCM2.sqrt() * fc_mpa.sqrt() * 700_000.0;
+        assert!((n / 9806.65 - 27.39).abs() < 0.05, "{}", n / 9806.65);
+        assert!((shear_threshold(210.0, 7000.0) - n / 9806.65).abs() < 1e-9);
     }
 
     #[test]
@@ -208,7 +219,7 @@ mod tests {
     #[test]
     fn at_or_below_the_threshold_the_lower_ratios_apply() {
         // E.060 11.10.10: rho_h 0.0020, rho_v 0.0015
-        let r = web_requirement(80.0, 7000.0, 35.0, &MAT);
+        let r = web_requirement(20.0, 7000.0, 35.0, &MAT);
         assert!(!r.above_threshold);
         assert_eq!((r.rho_h_min, r.rho_v_min), (0.0020, 0.0015));
         let at = web_requirement(r.vu_threshold, 7000.0, 35.0, &MAT);
@@ -234,7 +245,7 @@ mod tests {
             horizontal: web,
             vertical: web,
         };
-        let low = check_web(&input(50.0)).unwrap();
+        let low = check_web(&input(20.0)).unwrap();
         assert!(low.ok);
         let v = low.vertical.unwrap();
         assert!(
