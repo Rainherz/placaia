@@ -400,7 +400,7 @@ export default function App() {
   return (
     <div className={`sheet${step === "results" ? " sheet-fit" : ""}`}>
       <header className="toolbar">
-        <div className="brand">Placa<span>IA</span></div>
+        <div className="brand">PIRQA</div>
         <Stepper current={step} reachable={reachable} onGo={go} />
       </header>
 
