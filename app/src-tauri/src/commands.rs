@@ -240,3 +240,11 @@ pub async fn model3d_export_ifc(app: tauri::AppHandle, dir: String, out: String)
     let cli = etabs::current_cli(&data_dir(&app)?);
     off_ui(move || etabs::model3d_ifc(&cli.program, &dir, &out)).await
 }
+
+/// Alternatives to a designed pier, evaluated by the engine. Slow (minutes): off the UI thread. Nothing is
+/// applied to ETABS or approved.
+#[tauri::command]
+pub async fn etabs_improve(app: tauri::AppHandle, request: etabs::ImproveRequest) -> Result<etabs::ImproveOutcome, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::improve(&cli.program, &request)).await
+}

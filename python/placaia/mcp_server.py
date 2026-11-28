@@ -15,7 +15,7 @@ from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 
-from . import acad_live, approvals, core, csicol, dxf, etabs, etabs_live, etabs_model, etabs_section, ifc, memoria, opt, runs, seismic
+from . import acad_live, approvals, core, csicol, dxf, etabs, etabs_live, etabs_model, etabs_section, ifc, improve, memoria, opt, runs, seismic
 from .model import REBAR, Wall
 
 Sign = Literal["as_exported", "inverted"]
@@ -29,7 +29,7 @@ mcp = MCPServer(
         "Workflow: etabs_status (model, analysed?) -> check the seismic cases with etabs_check_seismic "
         "(static vs dynamic base shear, E.030 minimum; ask whether the building is regular) -> ask the engineer for the design combinations, the "
         "seismic cases, R and the design-displacement factor -> design_pier for one wall or "
-        "design_building for all -> review groups, shear, cores and steel take-off with the engineer -> "
+        "design_building for all -> optionally improve_pier (alternatives; Mua criterion and thickness are the engineer's decision) -> review groups, shear, cores and steel take-off with the engineer -> "
         "the engineer approves in the PlacaIA app (name + CIP) -> autocad_draw_detail with that approval. "
         "Lower-level tools (etabs_export_pier_forces, etabs_build_section, optimize_layout, check_wall, "
         "design_shear, check_boundary_elements, design_confinement, export_dxf, export_memoria) let you "
@@ -212,6 +212,19 @@ def design_shear(
     (the engineer's criterion): "base" = bottom section of the governing combination (literal
     reading); "critical_max" = the largest |M3| of that combination in the base story, for walls in
     reverse curvature. Sections with several parallel webs use Acw = Σ t·l of those webs."""
+    return _shear_design(cdb_path, etabs_path, story, hm, pier, sign, r, bar, layers, z_bottom_m, two_stories_m,
+                         base_story, base_cdb_path, mua_at)
+
+
+def _shear_design(
+    cdb_path: str, etabs_path: str, story: str, hm: float, pier: str | None = None, sign: Sign = "as_exported",
+    r: float = 6.0, bar: str = '3/8"', layers: int = 2, z_bottom_m: float | None = None,
+    two_stories_m: float | None = None, base_story: str | None = None, base_cdb_path: str | None = None,
+    mua_at: Literal["base", "critical_max"] = "base", web_extra_cm: float = 0.0,
+) -> dict:
+    """Body of `design_shear`. `web_extra_cm` thickens every web by that much (shear area and thickness
+    only; Mn, Mua and the bars stay those of the section file): the engine's answer for a structural
+    change the engineer may consider. The public tool never uses it."""
     wall = _wall(cdb_path)
     if bar not in REBAR:
         raise ValueError(f"unknown bar diameter {bar}")
@@ -219,12 +232,12 @@ def design_shear(
     ys = [y for _, y in wall.polygon]  # CSiCOL y runs along the wall length
     web_area = None
     if wall.web is None and wall.webs:  # several parallel webs share the in-plane shear
-        web_area = sum(w_["t"] * w_["l"] for w_ in wall.webs)
-        web = max(w_["t"] for w_ in wall.webs)
+        web_area = sum((w_["t"] + web_extra_cm) * w_["l"] for w_ in wall.webs)
+        web = max(w_["t"] for w_ in wall.webs) + web_extra_cm
     elif wall.web is None and cdb_path.lower().endswith(".json"):
         raise ValueError("la sección no declara sus almas: vuelve a armarla desde ETABS")
     else:
-        web = wall.web or min(rect["w"] for rect in wall.rects)  # CSiCOL: thinnest strip = web
+        web = (wall.web or min(rect["w"] for rect in wall.rects)) + web_extra_cm  # CSiCOL: thinnest strip = web
     base = None
     if base_story is not None and z_bottom_m is not None and two_stories_m is not None:
         base_path = base_cdb_path or cdb_path
@@ -988,6 +1001,7 @@ def design_pier(
     base_story = order[0]
     result = {"pier": pier, "hm_m": hm, "delta_u_cm": du, "seismic_case": disp["output"],
               "stories": order, "stories_m": levels, "base_m": disp.get("base_m", 0.0), "tie_bar": tie_bar,
+              "levels_m": levels, "two_stories_m": two, "base_story": base_story,
               "forces": forces, "groups": []}
 
     grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list)
@@ -1163,6 +1177,149 @@ def _group_summary(g: dict) -> dict:
     return out
 
 
+IMPROVE_GROUPS = (3, 4)  # story-group counts tried beyond the engineer's own
+THICKNESS_STEP_CM = 5.0
+THICKNESS_MAX_EXTRA_CM = 50.0
+MUA_LABEL = {"base": "base (lectura literal)", "critical_max": "máximo en el piso base"}
+
+
+def _web_thickness(wall: Wall) -> float:
+    """Web thickness the shear design uses (cm)."""
+    if wall.web is None and wall.webs:
+        return max(w["t"] for w in wall.webs)
+    return wall.web or min(rect["w"] for rect in wall.rects)
+
+
+def _load_baseline(path: str | None, pier: str) -> dict | None:
+    """A previous `design_pier` result of this pier that carries what the improvement needs, or None."""
+    if not path or not Path(path).is_file():
+        return None
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(doc, dict) and doc.get("pier") == pier and "levels_m" in doc and "forces" in doc
+    return doc if ok and Path(doc["forces"]).is_file() else None
+
+
+def _section_change(base: dict, pier: str, r: float, mua_at: str) -> dict | None:
+    """When a story's shear exceeds the maximum strength Vn max (E.060 11.10.3) of the web, the thinnest web
+    (t + 5 cm steps) the engine's shear design accepts for those stories. A structural change for the engineer
+    to consider in the model: never applied here, never written to ETABS. Mn and the bars are those of the
+    current section, so the design must be redone once the model changes."""
+    base_story = base.get("base_story")
+    groups = [g for g in base["groups"] if g.get("found")]
+    failing = [g for g in groups if any(not x["ok"] for x in g["shear"])]
+    base_sec = next((g["section"] for g in groups if base_story in g["stories"]), None)
+    if not failing or base_sec is None:
+        return None
+    _forces.cache_clear()
+    out = []
+    for g in failing:
+        stories = [x["story"] for x in g["shear"] if not x["ok"]]
+        now = _web_thickness(_wall(g["section"]))
+        needed = None
+        for k in range(1, int(THICKNESS_MAX_EXTRA_CM / THICKNESS_STEP_CM) + 1):
+            extra = k * THICKNESS_STEP_CM
+            if all(_shear_design(g["section"], base["forces"], story=s, hm=base["hm_m"], pier=pier, r=r,
+                                 z_bottom_m=base["levels_m"][s][0], two_stories_m=base["two_stories_m"],
+                                 base_story=base_story, base_cdb_path=base_sec, mua_at=mua_at,
+                                 web_extra_cm=extra)["within_max_strength"] for s in stories):
+                needed = now + extra
+                break
+        out.append({"stories": g["stories"], "failing_stories": stories, "current_thickness_cm": now,
+                    "needed_thickness_cm": needed, "found": needed is not None})
+    return {"kind": "section_change", "decision": "section_change", "found": all(x["found"] for x in out),
+            "groups": out, "step_cm": int(THICKNESS_STEP_CM), "max_extra_cm": int(THICKNESS_MAX_EXTRA_CM),
+            "requires_engineer_decision": True, "applied": False,
+            "note": "Cambio estructural a considerar por el ingeniero: PlacaIA no lo aplica ni escribe nada en ETABS. "
+                    "El motor evaluó el corte con el espesor mayor manteniendo Mn y las barras de hoy: tras cambiar "
+                    "el modelo hay que volver a diseñar la placa."}
+
+
+@mcp.tool()
+@runs.traced("improve_pier", norm=NORM, files=("baseline_path",),
+             articles=_articles("interaction", "section", "shear", "web", "boundary", "confinement"))
+def improve_pier(
+    pier: str, out_dir: str, r: float, drift_factor: float, combos: list[str], seismic_cases: list[str],
+    max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0, project: str = "",
+    signs: list[Sign] | None = None, mua_at: Literal["base", "critical_max"] = "base",
+    baseline_path: str | None = None,
+) -> dict:
+    """Alternatives to a designed pier, every one produced by the engine (design_pier / design_shear) and
+    compared in a deterministic ranking (complete, shear ok, steel kg, max D/C): more story groups
+    (3 and 4), the extended grid of bars and core lengths, and BOTH Mua criteria side by side. The Mua
+    criterion is the engineer's decision: it is listed, flagged and never suggested. When a story's shear
+    exceeds Vn max, `section_change` gives the web thickness (t + 5 cm steps) the engine accepts: a
+    structural change to weigh in the model, never applied. Nothing is approved or written to ETABS or
+    AutoCAD. r, drift_factor, combos and seismic_cases are the engineer's: always ask. `baseline_path`
+    is an earlier `resultado_design.json` of the same pier, reused instead of designing it again.
+    Each alternative carries its full design (sections, DXF and report files) for review: SIN APROBAR."""
+    common = dict(r=r, drift_factor=drift_factor, combos=combos, seismic_cases=seismic_cases, tie_bar=tie_bar,
+                  waste=waste, project=project, signs=signs)
+    root = Path(out_dir) / f"mejoras_{pier}"
+
+    def design(sub: str, **over) -> dict:
+        d = design_pier(pier, str(root / sub), **{**common, "max_groups": max_groups, "mua_at": mua_at, **over})
+        (root / sub).mkdir(parents=True, exist_ok=True)
+        (root / sub / "resultado_design.json").write_text(json.dumps(d, indent=1, ensure_ascii=False), encoding="utf-8")
+        return d
+
+    _forces.cache_clear()
+    base = _load_baseline(baseline_path, pier)
+    base_file = baseline_path if base else str(root / improve.BASELINE / "resultado_design.json")
+    base = base or design(improve.BASELINE)
+    notes: list[str] = []
+    other_mua = "critical_max" if mua_at == "base" else "base"
+    plan = [(f"groups_{n}", f"{n} grupos de pisos", "groups", {"max_groups": n}, [], False)
+            for n in IMPROVE_GROUPS if n > max_groups]
+    if base.get("extended_grid"):
+        notes.append("La base ya usó la grilla extendida: no se repite.")
+    else:
+        plan.append(("grid", "Grilla extendida", "grid",
+                     {"grid": improve.union_grid(LAYOUT_GRID, EXTENDED_GRID)},
+                     ["Se amplía la grilla de armados (barras más gruesas y núcleos más largos)"], False))
+    plan.append((f"mua_{other_mua}", f"Mua: {MUA_LABEL[other_mua]}", "mua", {"mua_at": other_mua},
+                 [f"Criterio de Mua: {MUA_LABEL[mua_at]} → {MUA_LABEL[other_mua]}"], True))
+
+    def entry(id_: str, label: str, kind: str, d: dict, changes: list[str], decision: bool, mua: str, file: str) -> dict:
+        return {"id": id_, "mua_at": mua, "design_file": file, "label": label, "kind": kind, "changes": changes,
+                "requires_engineer_decision": decision, "decision": "mua_criterion" if decision else None,
+                "note": ("El criterio de Mua es decisión del ingeniero: PlacaIA muestra ambos y no elige."
+                         if decision else None),
+                **improve.summarise(d), "files": improve.files_of(d), "run_id": d.get("run_id"), "design": d}
+
+    baseline = entry(improve.BASELINE, "Diseño actual", "baseline", base, [], False, mua_at, str(base_file))
+    seen = {improve.signature(base)}
+    alternatives = []
+    for id_, label, kind, over, head, decision in plan:
+        try:
+            d = design(id_, **over)
+        except ValueError as e:
+            notes.append(f"{label}: no se pudo evaluar ({e}).")
+            continue
+        sig = improve.signature(d)
+        if not decision and sig in seen:
+            notes.append(f"{label}: el motor encontró el mismo armado que ya se tenía.")
+            continue
+        seen.add(sig)
+        changes = head + improve.describe_groups(base, d) + (improve.describe_shear(base, d) if kind == "mua" else [])
+        alternatives.append(entry(id_, label, kind, d, changes, decision, over.get("mua_at", mua_at),
+                                  str(root / id_ / "resultado_design.json")))
+    everything = [baseline, *alternatives]
+    for e in everything:
+        e["delta_steel_kg"] = round(e["steel_total_kg"] - baseline["steel_total_kg"], 3)
+        e["delta_max_demand_capacity"] = round(e["max_demand_capacity"] - baseline["max_demand_capacity"], 6)
+    ranking = improve.rank(everything)
+    for e in everything:
+        e["rank"] = ranking.index(e["id"]) + 1
+    suggested = next((e["id"] for e in sorted(alternatives, key=lambda e: e["rank"])
+                      if not e["requires_engineer_decision"] and improve.better_than(e, baseline)), None)
+    return {"pier": pier, "mua_at": mua_at, "max_groups": max_groups, "baseline": baseline,
+            "alternatives": alternatives, "ranking": ranking, "suggested": suggested, "notes": notes,
+            "section_change": _section_change(base, pier, r, mua_at)}
+
+
 def _classify_pier(model, pier: str, stories: list[str]) -> str | None:
     """None when the pier is an orthogonal wall the engine can design, else the reason it is skipped.
     Walls may start above the first story (podiums, transfer levels): the pier's own lowest story
@@ -1242,6 +1399,9 @@ def design_building(
         except (ValueError, RuntimeError) as e:
             skipped[pier] = str(e)
             continue
+        (Path(out_dir) / pier).mkdir(parents=True, exist_ok=True)  # full result: `placaia improve --baseline` reads it
+        (Path(out_dir) / pier / "resultado_design.json").write_text(
+            json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
         designed[pier] = {"complete": res["complete"], "found": res["found"], "run_id": res["run_id"],
                           "hm_m": res.get("hm_m"), "delta_u_cm": res.get("delta_u_cm"),
                           "seismic_case": res.get("seismic_case"), "stories": res.get("stories"),

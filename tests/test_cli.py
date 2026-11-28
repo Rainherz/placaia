@@ -198,3 +198,66 @@ def test_seismic_requires_the_regularity_choice():
         cli.main(["seismic", "--static", "SISMOX", "--dynamic", "SX"])
     with pytest.raises(SystemExit):
         cli.main(["seismic", "--static", "SISMOX", "--dynamic", "SX", "--regular", "maybe"])
+
+
+# --- placaia improve: alternatives of a designed pier (engine only, never applied) ---------------
+
+
+def _comparison(**over):
+    entry = {"id": "actual", "label": "Diseño actual", "kind": "baseline", "changes": [], "applicable": True,
+             "requires_engineer_decision": False, "decision": None, "note": None, "found": True, "complete": True,
+             "shear_ok": True, "steel_total_kg": 120.0, "max_demand_capacity": 0.8, "delta_steel_kg": 0.0,
+             "delta_max_demand_capacity": 0.0, "rank": 2, "files": {"sections": [], "dxf": [], "memoria": []},
+             "run_id": "r0", "design": {"pier": "P4", "groups": []}}
+    alt = {**entry, "id": "groups_3", "label": "3 grupos de pisos", "kind": "groups", "steel_total_kg": 100.0,
+           "delta_steel_kg": -20.0, "rank": 1, "changes": ["De 2 a 3 grupos de pisos"]}
+    doc = {"pier": "P4", "mua_at": "base", "max_groups": 2, "baseline": entry, "alternatives": [alt],
+           "ranking": ["groups_3", "actual"], "suggested": "groups_3", "notes": [], "section_change": None}
+    return {**doc, **over}
+
+
+def test_improve_json_forwards_the_design_options_and_writes_the_comparison(monkeypatch, tmp_path, capsys):
+    seen = {}
+
+    def fake(pier, out_dir, **kw):
+        seen.update(kw, pier=pier, out_dir=out_dir)
+        print("stray print inside the improvement")  # must go to stderr
+        return _comparison()
+
+    monkeypatch.setattr(srv, "improve_pier", fake)
+    code = cli.main(["improve", "--pier", "P4", "--out", str(tmp_path), "--r", "4.86", "--drift", "4.131",
+                     "--combos", "A,B", "--seismic", "SX", "--sign", "inverted", "--mua", "critical_max",
+                     "--max-groups", "2", "--baseline", str(tmp_path / "resultado_design.json"), "--json"])
+    res = _json_out(capsys)
+    assert code == 0 and res["suggested"] == "groups_3" and res["alternatives"][0]["id"] == "groups_3"
+    assert seen["pier"] == "P4" and seen["signs"] == ["inverted"] and seen["mua_at"] == "critical_max"
+    assert seen["combos"] == ["A", "B"] and seen["baseline_path"].endswith("resultado_design.json")
+    assert json.loads((tmp_path / "resultado_improve.json").read_text(encoding="utf-8"))["pier"] == "P4"
+
+
+def test_improve_without_baseline_designs_from_scratch_and_the_human_report_lists_the_ranking(monkeypatch, tmp_path, capsys):
+    seen = {}
+    monkeypatch.setattr(srv, "improve_pier", lambda pier, out_dir, **kw: seen.update(kw) or _comparison())
+    code = cli.main(["improve", "--pier", "P4", "--out", str(tmp_path), "--r", "4", "--drift", "3",
+                     "--combos", "A", "--seismic", "SX"])
+    out = capsys.readouterr().out
+    assert code == 0 and seen["baseline_path"] is None
+    assert "3 grupos de pisos" in out and "-20" in out and "SIN APROBAR" in out
+
+
+def test_improve_exits_1_when_even_the_best_option_is_incomplete(monkeypatch, tmp_path, capsys):
+    best = {**_comparison()["alternatives"][0], "complete": False}
+    monkeypatch.setattr(srv, "improve_pier", lambda pier, out_dir, **kw: _comparison(alternatives=[best]))
+    code = cli.main(["improve", "--pier", "P4", "--out", str(tmp_path), "--r", "4", "--drift", "3",
+                     "--combos", "A", "--seismic", "SX", "--json"])
+    assert code == 1 and _json_out(capsys)["pier"] == "P4"
+
+
+def test_improve_etabs_closed_is_a_json_error(monkeypatch, tmp_path, capsys):
+    def closed(pier, out_dir, **kw):
+        raise etabs_live.EtabsNotOpen("ETABS no está abierto (o no expone su API)")
+
+    monkeypatch.setattr(srv, "improve_pier", closed)
+    code = cli.main(["improve", "--pier", "P4", "--out", str(tmp_path), "--r", "4", "--drift", "3",
+                     "--combos", "A", "--seismic", "SX", "--json"])
+    assert code == 2 and _json_out(capsys)["kind"] == "etabs_not_open"

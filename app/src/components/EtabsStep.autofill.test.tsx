@@ -48,6 +48,7 @@ const engine = (over: Partial<EtabsEngine> = {}): EtabsEngine => ({
   status: vi.fn(async () => status),
   displacement: vi.fn(),
   design: vi.fn(async () => outcome()),
+  improve: vi.fn(),
   pickFolder: vi.fn(async () => "C:\\otra"),
   lastUsed: vi.fn(async () => null),
   saveLastUsed: vi.fn(async () => {}),

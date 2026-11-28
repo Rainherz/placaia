@@ -17,6 +17,7 @@ const engine = (): EtabsEngine => ({
   status: vi.fn(async () => status),
   displacement: vi.fn(),
   design: vi.fn(),
+  improve: vi.fn(),
   pickFolder: vi.fn(async () => "C:\\out"),
   lastUsed: vi.fn(async () => null),
   saveLastUsed: vi.fn(async () => {}),

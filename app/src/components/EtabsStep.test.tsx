@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EtabsStep, type EtabsEngine } from "./EtabsStep";
-import type { ApprovalRecord, AutocadOutcome, EtabsDesign, EtabsGroup, EtabsPier, EtabsStatus } from "../types";
+import { EtabsStep, type EtabsBridge, type EtabsEngine } from "./EtabsStep";
+import type { ApprovalRecord, AutocadOutcome, EtabsAlternative, EtabsDesign, EtabsGroup, EtabsImprovement, EtabsPier, EtabsStatus } from "../types";
 
 afterEach(cleanup);
 
@@ -42,12 +42,46 @@ const drawn = (over: Partial<AutocadOutcome> = {}): AutocadOutcome => ({
   message: "Dibujado en AutoCAD: 1 detalle.", ...over,
 });
 
+const alt = (over: Partial<EtabsAlternative> = {}): EtabsAlternative => ({
+  id: "actual", label: "Diseño actual", kind: "baseline", changes: [], requires_engineer_decision: false, decision: null, note: null,
+  mua_at: "base", found: true, complete: true, shear_ok: true, steel_total_kg: 1234.5, max_demand_capacity: 1.05,
+  delta_steel_kg: 0, delta_max_demand_capacity: 0, rank: 2,
+  files: { sections: ["C:\\out\\P1\\P1_N1-N2.json"], dxf: [], memoria: [] }, run_id: "r0", design: null,
+  design_file: "C:\\out\\P1\\resultado_design.json", ...over,
+});
+
+const improvedPier = pier({
+  steel_total_kg: 1100, groups: [
+    group({ stories: ["N1"], title: "N1", section: "C:\\out\\mejoras_P1\\groups_3\\P1_N1.json", steel: { total_kg: 700 }, layout: { core_bar: '1"', core_spacing: 10, core_length: 90, web_bar: '3/8"', web_spacing: 20 } }),
+    group({ stories: ["N2"], title: "N2", section: "C:\\out\\mejoras_P1\\groups_3\\P1_N2.json", steel: { total_kg: 400 } }),
+  ],
+});
+
+const improvement = (over: Partial<EtabsImprovement> = {}): EtabsImprovement => ({
+  pier: "P1", mua_at: "base", baseline: alt(), ranking: ["groups_3", "actual", "mua_critical_max"], suggested: "groups_3", notes: ["La grilla ya estaba extendida"],
+  alternatives: [
+    alt({ id: "groups_3", label: "3 grupos de pisos", kind: "groups", changes: ["De 1 a 2 grupos de pisos"], steel_total_kg: 1100, delta_steel_kg: -134.5,
+      max_demand_capacity: 0.97, delta_max_demand_capacity: -0.08, rank: 1, design: improvedPier, design_file: "C:\\out\\mejoras_P1\\groups_3\\resultado_design.json" }),
+    alt({ id: "mua_critical_max", label: "Mua: máximo en el piso base", kind: "mua", mua_at: "critical_max", changes: ["Criterio de Mua: base (lectura literal) → máximo en el piso base"],
+      requires_engineer_decision: true, decision: "mua_criterion", note: "El criterio de Mua es decisión del ingeniero: PlacaIA muestra ambos y no elige.",
+      steel_total_kg: 1300, delta_steel_kg: 65.5, shear_ok: false, complete: false, rank: 3, design: pier({ steel_total_kg: 1300 }),
+      design_file: "C:\\out\\mejoras_P1\\mua_critical_max\\resultado_design.json" }),
+  ],
+  section_change: {
+    found: true, step_cm: 5, max_extra_cm: 50, requires_engineer_decision: true, applied: false,
+    note: "Cambio estructural a considerar por el ingeniero: PlacaIA no lo aplica ni escribe nada en ETABS.",
+    groups: [{ stories: ["N1", "N2"], failing_stories: ["N1"], current_thickness_cm: 25, needed_thickness_cm: 30, found: true }],
+  },
+  ...over,
+});
+
 const engine = (over: Partial<EtabsEngine> = {}): EtabsEngine => ({
   cliInfo: vi.fn(async () => ({ program: "placaia", source: "path" as const })),
   setCli: vi.fn(async (p: string | null) => ({ program: p ?? "placaia", source: p ? ("setting" as const) : ("path" as const) })),
   status: vi.fn(async () => status),
   displacement: vi.fn(async (p: string) => ({ pier: p, hm_m: 24.3, two_stories_m: 6, top_elastic_displacement_cm: 1.2, seismic_case: "SX", per_case: { SX: 1.2, SY: 0.9 } })),
   design: vi.fn(async () => outcome()),
+  improve: vi.fn(async () => improvement()),
   pickFolder: vi.fn(async () => "C:\\out"),
   lastUsed: vi.fn(async () => null),
   saveLastUsed: vi.fn(async () => {}),
@@ -371,5 +405,172 @@ describe("EtabsStep", () => {
     const form = screen.getByRole("form", { name: /Aprobar y dibujar todas las de P1/ });
     expect(within(form).queryByRole("radio", { name: "Como ETABS" })).toBeNull();
     expect((within(form).getByRole("radio", { name: "Invertido" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  describe("Mejorar", () => {
+    const designed = async (eng = engine(), extra: { bridge?: { current: EtabsBridge | null }; onOpen?: () => void } = {}) => {
+      render(<EtabsStep desktop engine={eng} onOpen={extra.onOpen ?? vi.fn()} bridge={extra.bridge} />);
+      await readModel();
+      await fill();
+      fireEvent.click(designButton());
+      await screen.findByRole("table");
+      return eng;
+    };
+    const improve = async (name = "Mejorar P1") => {
+      fireEvent.click(screen.getByRole("button", { name }));
+      return screen.findByRole("region", { name: /Mejoras de P1/ });
+    };
+
+    it("asks the engine for alternatives of that wall with the engineer's own parameters and the earlier result as baseline", async () => {
+      const eng = await designed();
+      await improve();
+      expect(eng.improve).toHaveBeenCalledWith({
+        pier: "P1", r: 4.86, drift_factor: 4.131, combos: ["Comb1", "Comb2"], seismic: ["SX", "SY"],
+        signs: [], mua_at: "base", out_dir: "C:\\out", baseline: "C:\\out/P1/resultado_design.json",
+      });
+    });
+
+    it("a single-wall design keeps its resultado_design.json in the output folder itself", async () => {
+      const eng = engine();
+      render(<EtabsStep desktop engine={eng} onOpen={vi.fn()} />);
+      await readModel();
+      await fill();
+      fireEvent.change(screen.getByLabelText("Placa"), { target: { value: "P1" } });
+      fireEvent.click(designButton());
+      await screen.findByRole("table");
+      await improve();
+      expect(eng.improve).toHaveBeenCalledWith(expect.objectContaining({ pier: "P1", baseline: "C:\\out/resultado_design.json" }));
+    });
+
+    it("shows it running and blocks other work meanwhile", async () => {
+      let finish: (i: EtabsImprovement) => void = () => {};
+      await designed(engine({ improve: vi.fn(() => new Promise<EtabsImprovement>((res) => { finish = res; })) }));
+      fireEvent.click(screen.getByRole("button", { name: "Mejorar P1" }));
+      expect((await screen.findByRole("status")).textContent).toMatch(/Buscando mejoras de P1/);
+      expect((screen.getByRole("button", { name: "Mejorar P1" }) as HTMLButtonElement).disabled).toBe(true);
+      finish(improvement());
+      await screen.findByRole("region", { name: /Mejoras de P1/ });
+      expect(screen.queryByText(/Buscando mejoras/)).toBeNull();
+    });
+
+    it("compares the current design with every alternative: steel, deltas, D/C, shear, completeness and what changed", async () => {
+      await designed();
+      const card = await improve();
+      const rows = within(card).getAllByRole("row");
+      expect(rows).toHaveLength(4); // header + best + current + Mua
+      const best = rows[1].textContent ?? "";
+      expect(best).toContain("3 grupos de pisos");
+      expect(best).toMatch(/1[.,]?100/);
+      expect(best).toMatch(/[−-]134[.,]5/);
+      expect(best).toMatch(/0[.,]97/);
+      expect(best).toMatch(/[−-]0[.,]08/);
+      expect(best).toContain("De 1 a 2 grupos de pisos");
+      expect(best).toContain("Sugerida");
+      expect(rows[2].textContent).toContain("Diseño actual");
+      expect(rows[3].textContent).toMatch(/corte no cumple/i);
+      expect(within(card).getByText(/La grilla ya estaba extendida/)).toBeTruthy();
+    });
+
+    it("flags the Mua criterion as the engineer's decision and never suggests it", async () => {
+      await designed();
+      const card = await improve();
+      expect(within(card).getAllByText("requiere decisión del ingeniero").length).toBe(2); // Mua row + structural change
+      const rows = within(card).getAllByRole("row");
+      expect(within(rows[3]).getByText("requiere decisión del ingeniero")).toBeTruthy();
+      expect(within(rows[3]).queryByText("Sugerida")).toBeNull();
+      expect(within(rows[1]).queryByText("requiere decisión del ingeniero")).toBeNull();
+    });
+
+    it("shows the thickness the engine needs as a structural suggestion that cannot be applied", async () => {
+      await designed();
+      const card = await improve();
+      const box = within(card).getByRole("note", { name: "Cambio estructural sugerido" });
+      expect(box.textContent).toMatch(/N1-N2/);
+      expect(box.textContent).toMatch(/25 cm/);
+      expect(box.textContent).toMatch(/30 cm/);
+      expect(box.textContent).toMatch(/no lo aplica/i);
+      expect(within(box).queryByRole("button")).toBeNull();
+    });
+
+    it("says so when even the largest thickness tried does not carry the shear", async () => {
+      const sc = { ...improvement().section_change!, found: false, groups: [{ stories: ["N1"], failing_stories: ["N1"], current_thickness_cm: 25, needed_thickness_cm: null, found: false }] };
+      await designed(engine({ improve: vi.fn(async () => improvement({ section_change: sc })) }));
+      const card = await improve();
+      expect(within(card).getByRole("note", { name: "Cambio estructural sugerido" }).textContent).toMatch(/más de 75 cm/);
+    });
+
+    it("omits the structural suggestion when shear is within its maximum strength", async () => {
+      await designed(engine({ improve: vi.fn(async () => improvement({ section_change: null })) }));
+      const card = await improve();
+      expect(within(card).queryByRole("note", { name: "Cambio estructural sugerido" })).toBeNull();
+    });
+
+    it("uses an alternative: it replaces the row, its files open for review and the design stays unapproved", async () => {
+      const onOpen = vi.fn();
+      await designed(engine(), { onOpen });
+      const card = await improve();
+      expect(within(within(card).getAllByRole("row")[2]).queryByRole("button", { name: /Usar esta alternativa/ })).toBeNull(); // the current design
+      fireEvent.click(within(card).getByRole("button", { name: "Usar esta alternativa: 3 grupos de pisos" }));
+      const table = screen.getByRole("table", { name: /Resultados/ });
+      const body = within(table).getAllByRole("row").slice(1).map((r) => r.textContent ?? "");
+      expect(body).toHaveLength(2);
+      expect(body[0]).toContain('1"');
+      expect(body[0]).toMatch(/700/);
+      expect(screen.getByText(/acero total/).textContent).toMatch(/1[.,]?100/);
+      expect(screen.getByText(/SIN APROBAR/)).toBeTruthy();
+      expect(screen.getByText(/Alternativa en uso en P1: 3 grupos de pisos/)).toBeTruthy();
+      fireEvent.click(within(table).getByRole("button", { name: /Abrir N1 \(P1\)/ }));
+      expect(onOpen.mock.calls[0][0].section).toBe("C:\\out\\mejoras_P1\\groups_3\\P1_N1.json");
+    });
+
+    it("a Mua alternative needs an explicit click like any other, and the next improvement starts from what is in use", async () => {
+      const eng = engine();
+      await designed(eng);
+      const card = await improve();
+      fireEvent.click(within(card).getByRole("button", { name: "Usar esta alternativa: Mua: máximo en el piso base" }));
+      expect(eng.improve).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Mejorar P1" }));
+      await waitFor(() => expect(eng.improve).toHaveBeenCalledTimes(2));
+      expect(eng.improve).toHaveBeenLastCalledWith(expect.objectContaining({ mua_at: "critical_max", baseline: "C:\\out\\mejoras_P1\\mua_critical_max\\resultado_design.json" }));
+    });
+
+    it("an alternative the engine could not design cannot be used", async () => {
+      const bad = alt({ id: "grid", label: "Grilla extendida", kind: "grid", found: false, complete: false, rank: 3, design: null });
+      await designed(engine({ improve: vi.fn(async () => improvement({ alternatives: [bad], ranking: ["actual", "grid"], suggested: null })) }));
+      const card = await improve();
+      expect(within(card).queryByRole("button", { name: /Usar esta alternativa/ })).toBeNull();
+    });
+
+    it("reports a failed search and keeps the design", async () => {
+      await designed(engine({ improve: vi.fn(async () => { throw "ETABS no está abierto: abre el modelo en ETABS y vuelve a intentarlo."; }) }));
+      fireEvent.click(screen.getByRole("button", { name: "Mejorar P1" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("ETABS no está abierto");
+      expect(screen.getByRole("table", { name: /Resultados/ })).toBeTruthy();
+    });
+
+    it("can be closed", async () => {
+      await designed();
+      const card = await improve();
+      fireEvent.click(within(card).getByRole("button", { name: "Cerrar comparación" }));
+      expect(screen.queryByRole("region", { name: /Mejoras de P1/ })).toBeNull();
+    });
+
+    it("lets the assistant ask for the same improvement and shows its card", async () => {
+      const bridge: { current: EtabsBridge | null } = { current: null };
+      const eng = await designed(engine(), { bridge });
+      expect(bridge.current?.piers()).toEqual(["P1"]);
+      const result = await bridge.current!.improve("P1");
+      expect(result.suggested).toBe("groups_3");
+      expect(eng.improve).toHaveBeenCalledWith(expect.objectContaining({ pier: "P1" }));
+      expect(await screen.findByRole("region", { name: /Mejoras de P1/ })).toBeTruthy();
+      await expect(bridge.current!.improve("P9")).rejects.toThrow(/P9/);
+    });
+
+    it("has nothing to improve before a design exists", async () => {
+      const bridge: { current: EtabsBridge | null } = { current: null };
+      render(<EtabsStep desktop engine={engine()} onOpen={vi.fn()} bridge={bridge} />);
+      expect(bridge.current?.piers()).toEqual([]);
+      await expect(bridge.current!.improve("P1")).rejects.toThrow(/diseño desde ETABS/);
+    });
   });
 });

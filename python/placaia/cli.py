@@ -4,6 +4,7 @@ agent uses, so results, runs and files are identical.
     placaia check    --cdb P1A.CDB|seccion.json --etabs fuerzas.xlsx|.csv --pier P1a [--biaxial] [--dxf P1A.dxf]
     placaia design   --pier P1 --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY
     placaia building --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--piers P1,P3d]
+    placaia improve  --pier P4 --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--baseline resultado_design.json]
     placaia status       [--json]
     placaia displacement --pier P1 --cases SDX,SDY [--json]
     placaia seismic --static SISMOX,SISMOY --dynamic SX,SY --regular yes|no [--json]
@@ -11,7 +12,9 @@ agent uses, so results, runs and files are identical.
     placaia watch    --out carpeta --config cfg.json [--interval 10] [--jsonl]
     placaia model3d      --from carpeta [--ifc edificio.ifc] [--json]
 
-`design`, `building`, `status`, `displacement`, `seismic` and `watch` read the model open in ETABS (Windows, analysed).
+`design`, `building`, `improve`, `status`, `displacement`, `seismic` and `watch` read the model open in ETABS (Windows, analysed).
+`improve` compares the current design of a pier with engine-made alternatives (more story groups, extended grid,
+both Mua criteria, the web thickness a shear over Vn max would need); it never applies or approves anything.
 `model3d` reads the output folder of a design (no ETABS): the whole building placed in 3D, and its IFC4 for Revit.
 R, the design displacement factor, the combinations and the seismic cases are the engineer's.
 
@@ -86,6 +89,29 @@ def _print_groups(res: dict) -> None:
         if g["cores_failing_hx"]:
             print(f"    núcleos que no cumplen hx: {g['cores_failing_hx']}")
         print(f"    acero {g['steel']['total_kg']:.0f} kg · {g['dxf']}")
+
+
+def _print_improvement(res: dict) -> None:
+    """Human report of `improve`: the ranking with what changed, then the structural suggestion."""
+    by_id = {a["id"]: a for a in [res["baseline"], *res["alternatives"]]}
+    print(f"Placa {res['pier']}: {len(res['alternatives'])} alternativas frente al diseño actual")
+    for pos, i in enumerate(res["ranking"], 1):
+        a = by_id[i]
+        state = ("completo" if a["complete"] else "revisar") + (", corte OK" if a["shear_ok"] else ", corte NO")
+        flag = "  [requiere decisión del ingeniero]" if a["requires_engineer_decision"] else ""
+        print(f"  {pos}. {a['label']}: {a['steel_total_kg']:.0f} kg ({a['delta_steel_kg']:+.0f}) · "
+              f"D/C máx {a['max_demand_capacity']:.2f} ({a['delta_max_demand_capacity']:+.2f}) · {state}{flag}")
+        for c in a["changes"]:
+            print(f"       {c}")
+    for n in res["notes"]:
+        print(f"  Nota: {n}")
+    sc = res.get("section_change")
+    if sc:
+        for g in sc["groups"]:
+            need = f"{g['needed_thickness_cm']:g} cm" if g["found"] else f"más de {g['current_thickness_cm'] + sc['max_extra_cm']:g} cm"
+            print(f"  Cambio estructural sugerido ({g['stories'][0]}-{g['stories'][-1]}): espesor "
+                  f"{g['current_thickness_cm']:g} cm -> {need} (decisión del ingeniero; no se aplica)")
+    print("Todo SIN APROBAR: la decisión y la firma son del ingeniero.")
 
 
 def _error_kind(e: Exception) -> str:
@@ -278,6 +304,11 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--piers", type=_list, help="solo estos piers (por defecto, todos)")
     _design_args(b)
 
+    im = sub.add_parser("improve", help="alternativas para mejorar una placa ya diseñada (solo con el motor)")
+    im.add_argument("--pier", required=True)
+    im.add_argument("--baseline", type=Path, help="resultado_design.json previo de la misma placa (evita diseñarla de nuevo)")
+    _design_args(im)
+
     st = sub.add_parser("status", help="modelo abierto en ETABS: archivo, análisis, piers, pisos y combinaciones")
     _json_arg(st)
 
@@ -396,6 +427,31 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Placa {disp['pier']}: hm {disp['hm_m']:.2f} m · desplazamiento elástico "
               f"{disp['top_elastic_displacement_cm']:.3f} cm ({disp['seismic_case']})")
         return 0
+
+    if args.cmd == "improve":
+        def improve() -> dict:
+            res = srv.improve_pier(args.pier, str(args.out), r=args.r, drift_factor=args.drift, combos=args.combos,
+                                   seismic_cases=args.seismic, max_groups=args.max_groups, tie_bar=args.tie,
+                                   waste=args.waste, project=args.project, signs=args.sign, mua_at=args.mua,
+                                   baseline_path=str(args.baseline) if args.baseline else None)
+            Path(args.out).mkdir(parents=True, exist_ok=True)
+            (Path(args.out) / "resultado_improve.json").write_text(
+                json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
+            return res
+
+        def exit_code(res: dict) -> int:
+            best = next(a for a in [res["baseline"], *res["alternatives"]] if a["id"] == res["ranking"][0])
+            return 0 if best["complete"] else 1
+
+        if args.json:
+            def work_improve() -> tuple[dict, int]:
+                res = improve()
+                return res, exit_code(res)
+
+            return _run_json(work_improve)
+        res = improve()
+        _print_improvement(res)
+        return exit_code(res)
 
     common = dict(r=args.r, drift_factor=args.drift, combos=args.combos, seismic_cases=args.seismic,
                   max_groups=args.max_groups, tie_bar=args.tie, waste=args.waste, project=args.project,

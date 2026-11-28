@@ -36,7 +36,8 @@ pub fn run() {
             commands::live_stop,
             commands::live_running,
             commands::model3d_load,
-            commands::model3d_export_ifc
+            commands::model3d_export_ifc,
+            commands::etabs_improve
         ])
         .setup(|app| {
             use tauri::Manager;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
 import type { ModelData, ToolEvent, Turn } from "./assistant";
 import { ApprovalStep } from "./components/ApprovalStep";
@@ -7,7 +7,7 @@ import { AssistantPanel } from "./components/AssistantPanel";
 import { BiaxialPanel } from "./components/BiaxialPanel";
 import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
-import { EtabsStep, type EtabsEngine, type LiveEngine, type OpenTarget } from "./components/EtabsStep";
+import { EtabsStep, type EtabsBridge, type EtabsEngine, type LiveEngine, type OpenTarget } from "./components/EtabsStep";
 import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
 import { Model3DStep, type Model3DEngine, type OpenGroup } from "./components/Model3DStep";
@@ -45,6 +45,7 @@ const etabsEngine: EtabsEngine = {
   design: (request) => api.etabsDesign(request),
   lastUsed: (model) => api.etabsLastUsed(model),
   saveLastUsed: (model, used) => api.etabsSaveLastUsed(model, used),
+  improve: (request) => api.etabsImprove(request),
   pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
   approveGroups: (sign, request, sections) => api.approveGroups(sign, request, sections),
   autocadDraw: (items) => api.autocadDraw(items),
@@ -85,6 +86,7 @@ export default function App() {
   const [modelData, setModelData] = useState<ModelData>({});
   const [chat, setChat] = useState<Turn[]>([]);
   const [chatOpen, setChatOpen] = useState(readChatOpen);
+  const etabsBridge = useRef<EtabsBridge | null>(null); // lets the assistant ask for the improvement the "Mejorar" button runs
   const [approved, setApproved] = useState<ApprovalRecord | null>(null);
   const [history, setHistory] = useState<ApprovalRecord[]>([]);
   const toggleChat = () => setChatOpen((o) => {
@@ -211,7 +213,7 @@ export default function App() {
         client: createClient(apiKey),
         history: chat,
         question,
-        ctx: { project, sign, modelData, onTool, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary, biaxial: api.checkBiaxial } },
+        ctx: { project, sign, modelData, onTool, etabs: etabsBridge, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary, biaxial: api.checkBiaxial } },
       });
       setChat(r.history);
       return r.text;
@@ -256,7 +258,7 @@ export default function App() {
 
       {etabsSeen && (
         <div hidden={step !== "etabs"}>
-          <EtabsStep desktop={api.desktop} engine={etabsEngine} onOpen={openFromEtabs} live={api.desktop ? liveEngine : undefined} onDesigned={setDesignDir} />
+          <EtabsStep desktop={api.desktop} engine={etabsEngine} onOpen={openFromEtabs} live={api.desktop ? liveEngine : undefined} onDesigned={setDesignDir} bridge={etabsBridge} />
         </div>
       )}
 

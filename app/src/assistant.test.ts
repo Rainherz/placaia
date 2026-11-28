@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ask, buildTools, systemPrompt, type AssistantContext } from "./assistant";
-import type { Analysis, BiaxialReport, BiaxialRow, BiaxialSignResult, Project, SignRequest } from "./types";
+import type { Analysis, BiaxialReport, BiaxialRow, BiaxialSignResult, EtabsAlternative, EtabsImprovement, Project, SignRequest } from "./types";
 
 const project = {
   name: "P1a", pier: "P1a", piers: ["P1a"],
@@ -60,7 +60,7 @@ const run = async (c: AssistantContext, name: string, input: unknown) => {
 describe("assistant tools", () => {
   it("offers engine tools only, none to approve", () => {
     const names = buildTools(ctx()).map((t) => t.name);
-    expect(names).toEqual(["get_results", "check_alternative", "design_shear", "check_boundary_elements", "check_biaxial"]);
+    expect(names).toEqual(["get_results", "check_alternative", "design_shear", "check_boundary_elements", "check_biaxial", "improve_pier"]);
     expect(names.some((n) => /approv|aprob|firm/i.test(n))).toBe(false);
   });
 
@@ -162,6 +162,100 @@ describe("check_biaxial tool", () => {
   it("returns engine errors as text", async () => {
     const c = ctx({ engine: { ...ctx().engine, biaxial: vi.fn(async () => { throw "Primero abre la sección y la tabla de ETABS."; }) } });
     expect(await run(c, "check_biaxial", { sign: "both" })).toMatch(/^ERROR: Primero abre/);
+  });
+});
+
+const alt = (over: Partial<EtabsAlternative> = {}): EtabsAlternative => ({
+  id: "actual", label: "Diseño actual", kind: "baseline", changes: [], requires_engineer_decision: false, decision: null, note: null,
+  mua_at: "base", found: true, complete: true, shear_ok: true, steel_total_kg: 1234.567, max_demand_capacity: 1.0512,
+  delta_steel_kg: 0, delta_max_demand_capacity: 0, rank: 2,
+  files: { sections: ["C:\\obra\\P4_N1-N4.json"], dxf: ["C:\\obra\\P4.dxf"], memoria: ["C:\\obra\\memoria.xlsx"] }, run_id: "r0",
+  design: { pier: "P4", found: true, complete: true, hm_m: 24, delta_u_cm: 5, seismic_case: "SX", steel_total_kg: 1234.567, infeasible_stories: [], advice: null, groups: [] },
+  design_file: "C:\\obra\\resultado_design.json", ...over,
+});
+
+const improvement = (over: Partial<EtabsImprovement> = {}): EtabsImprovement => ({
+  pier: "P4", mua_at: "base", baseline: alt(), ranking: ["groups_3", "actual", "mua_critical_max"], suggested: "groups_3", notes: [],
+  alternatives: [
+    alt({ id: "groups_3", label: "3 grupos de pisos", kind: "groups", changes: ["De 2 a 3 grupos de pisos"], steel_total_kg: 1100.04, delta_steel_kg: -134.527,
+      max_demand_capacity: 0.9712, delta_max_demand_capacity: -0.0799, rank: 1 }),
+    alt({ id: "mua_critical_max", label: "Mua: máximo en el piso base", kind: "mua", mua_at: "critical_max", requires_engineer_decision: true, decision: "mua_criterion",
+      note: "El criterio de Mua es decisión del ingeniero.", steel_total_kg: 1300, delta_steel_kg: 65.4, shear_ok: false, complete: false, rank: 3 }),
+  ],
+  section_change: {
+    found: true, step_cm: 5, max_extra_cm: 50, requires_engineer_decision: true, applied: false, note: "Cambio estructural a considerar por el ingeniero.",
+    groups: [{ stories: ["N1", "N2"], failing_stories: ["N1"], current_thickness_cm: 25, needed_thickness_cm: 30, found: true }],
+  },
+  ...over,
+});
+
+describe("improve_pier tool", () => {
+  const withEtabs = (improve = vi.fn(async (_pier: string) => improvement()), piers = ["P4", "P5"]) =>
+    ctx({ etabs: { current: { piers: () => piers, improve } } });
+
+  it("asks the app for the improvement of that wall and returns only the compact comparison", async () => {
+    const improve = vi.fn(async (_pier: string) => improvement());
+    const c = withEtabs(improve);
+    const out = JSON.parse(await run(c, "improve_pier", { pier: "P4" }));
+    expect(improve).toHaveBeenCalledWith("P4");
+    expect(out.pier).toBe("P4");
+    expect(out.suggested).toBe("groups_3");
+    expect(out.applied).toBe(false);
+    expect(out.options.map((o: { id: string }) => o.id)).toEqual(["groups_3", "actual", "mua_critical_max"]);
+    expect(out.options[0]).toMatchObject({ label: "3 grupos de pisos", rank: 1, steel_kg: 1100, delta_steel_kg: -134.5, max_dc: 0.97, delta_dc: -0.08, shear_ok: true, complete: true });
+    expect(out.options[0].changes).toEqual(["De 2 a 3 grupos de pisos"]);
+    // no raw designs, geometry, bars or file paths go to the model
+    const text = JSON.stringify(out);
+    expect(text).not.toMatch(/\.json|\.dxf|\.xlsx|layout|"design"|"files"/);
+    expect(out.options.every((o: Record<string, unknown>) => !("design" in o) && !("files" in o))).toBe(true);
+    expect(c.onTool).toHaveBeenCalledWith(expect.objectContaining({ name: "improve_pier", ok: true, summary: expect.stringMatching(/P4.*3 grupos de pisos.*134[.,]5/) }));
+  });
+
+  it("marks what only the engineer can decide and never recommends it", async () => {
+    const out = JSON.parse(await run(withEtabs(), "improve_pier", { pier: "P4" }));
+    const mua = out.options.find((o: { id: string }) => o.id === "mua_critical_max");
+    expect(mua.requires_engineer_decision).toBe(true);
+    expect(out.decisions_for_the_engineer).toEqual(expect.arrayContaining([expect.stringMatching(/Mua/), expect.stringMatching(/espesor/i)]));
+    expect(out.structural_change).toMatchObject({ requires_engineer_decision: true, applied: false, groups: [{ stories: ["N1", "N2"], current_thickness_cm: 25, needed_thickness_cm: 30 }] });
+    expect(out.note).toMatch(/no se aplica|nada se aplica/i);
+  });
+
+  it("keeps a suggestion null when only decisions of the engineer are better", async () => {
+    const out = JSON.parse(await run(withEtabs(vi.fn(async () => improvement({ suggested: null, section_change: null }))), "improve_pier", { pier: "P4" }));
+    expect(out.suggested).toBeNull();
+    expect(out.structural_change).toBeNull();
+  });
+
+  it("explains there is no ETABS design instead of inventing one", async () => {
+    const out = await run(ctx(), "improve_pier", { pier: "P4" });
+    expect(out).toMatch(/^ERROR: .*diseño desde ETABS/);
+  });
+
+  it("returns the app's error text so the model can explain it", async () => {
+    const c = withEtabs(vi.fn(async () => { throw new Error("La placa P9 no está en el diseño actual (placas: P4, P5)."); }));
+    expect(await run(c, "improve_pier", { pier: "P9" })).toMatch(/^ERROR: La placa P9 no está/);
+    expect(c.onTool).toHaveBeenCalledWith(expect.objectContaining({ name: "improve_pier", ok: false }));
+  });
+
+  it("asks for a wall name rather than guessing it", async () => {
+    const improve = vi.fn(async (_pier: string) => improvement());
+    expect(await run(withEtabs(improve), "improve_pier", { pier: "  " })).toMatch(/^ERROR: .*placa/i);
+    expect(improve).not.toHaveBeenCalled();
+  });
+
+  it("is declared with the wall name as its only input so 'mejora la P4' maps to it", () => {
+    const tool = buildTools(withEtabs()).find((t) => t.name === "improve_pier")! as unknown as { input_schema: unknown; description: string };
+    const schema = JSON.stringify(tool.input_schema);
+    expect(schema).toMatch(/"pier"/);
+    expect(tool.description).toMatch(/Mua/);
+    expect(tool.description).toMatch(/no aplica|nunca aplica/i);
+  });
+
+  it("is explained in the system prompt, with the engineer keeping the decisions", () => {
+    const s = systemPrompt(project, "inverted", {});
+    expect(s).toMatch(/improve_pier/);
+    expect(s).toMatch(/mejor[aá]/i);
+    expect(s).toMatch(/Mua.*decisi[oó]n del ingeniero|decisi[oó]n del ingeniero.*Mua/i);
   });
 });
 

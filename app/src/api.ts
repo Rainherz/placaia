@@ -3,7 +3,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { stampEvent, type LaunchInfo, type LiveEvent, type LiveRequest } from "./live";
 import type { BuildingModel, IfcExport } from "./model3d/types";
-import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
 
 export const desktop = isTauri();
 
@@ -176,6 +176,12 @@ export async function liveListen(onEvent: (event: LiveEvent) => void): Promise<(
   return listen<LiveEvent>("live-event", (e) => {
     if (typeof e.payload?.event === "string") onEvent(stampEvent(e.payload));
   });
+}
+
+/** Alternatives to a designed wall, evaluated by the engine (minutes). Nothing is applied or approved. */
+export async function etabsImprove(request: EtabsImproveRequest): Promise<EtabsImprovement> {
+  needDesktop();
+  return invoke<EtabsImprovement>("etabs_improve", { request });
 }
 
 /** Ask for the output folder. Returns the path, or null if the engineer cancelled. */
