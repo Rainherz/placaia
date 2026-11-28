@@ -1,0 +1,41 @@
+{
+ "format": "placaia-section/1",
+ "source": {
+  "etabs_model": "Edificio.EDB",
+  "pier": "P1",
+  "story": "N1",
+  "stories": ["N1", "N2"],
+  "axis_angle": 90.0,
+  "panels": 2,
+  "layout": {
+   "core_bar": "5/8\"",
+   "core_length": 60.0,
+   "core_spacing": 15.0,
+   "web_bar": "3/8\"",
+   "web_spacing": 20.0,
+   "cover": 6.0
+  }
+ },
+ "material": {"fc": 350.0, "fy": 4200.0},
+ "polygon": [[0.0, 0.0], [30.0, 0.0], [30.0, 300.0], [0.0, 300.0]],
+ "rects": [{"x": 0.0, "y": 0.0, "w": 30.0, "h": 300.0}],
+ "bars": [
+  {"x": 6.0, "y": 6.0, "area": 1.99, "designation": "5/8\""},
+  {"x": 24.0, "y": 6.0, "area": 1.99, "designation": "5/8\""},
+  {"x": 6.0, "y": 150.0, "area": 0.71, "designation": "3/8\""},
+  {"x": 24.0, "y": 150.0, "area": 0.71, "designation": "3/8\""},
+  {"x": 6.0, "y": 294.0, "area": 1.99, "designation": "5/8\""},
+  {"x": 24.0, "y": 294.0, "area": 1.99, "designation": "5/8\""}
+ ],
+ "web": 30.0,
+ "cores": [
+  {"x": 0.0, "y": 0.0, "w": 30.0, "h": 60.0},
+  {"x": 0.0, "y": 240.0, "w": 30.0, "h": 60.0}
+ ],
+ "forces": [
+ {"story": "N1", "pier": "P1", "combo": "Comb1", "location": "Bottom", "p": -50.0, "v2": 5.0, "v3": 0.0, "t": 0.0, "m2": 0.0, "m3": 20.0},
+ {"story": "N1", "pier": "P1", "combo": "Comb1", "location": "Top", "p": -45.0, "v2": 5.0, "v3": 0.0, "t": 0.0, "m2": 0.0, "m3": -12.5},
+ {"story": "N2", "pier": "P1", "combo": "Comb1", "location": "Bottom", "p": -40.0, "v2": 4.0, "v3": 0.0, "t": 0.0, "m2": 0.0, "m3": 15.0}
+ ],
+ "forces_source": {"file": "forces.csv", "combos": ["Comb1"]}
+}

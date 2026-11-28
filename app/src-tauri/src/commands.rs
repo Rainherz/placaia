@@ -6,7 +6,10 @@ use placa_core::check::SignConvention;
 use tauri::State;
 
 use crate::audit::ApprovalRecord;
-use crate::service::{self, Analysis, ApprovalRequest, BoundaryParams, Project, WallShear, WallShearParams};
+use crate::autocad;
+use crate::etabs;
+use crate::live;
+use crate::service::{self, Analysis, ApprovalRequest, BiaxialReport, BoundaryParams, Project, SignRequest, WallShear, WallShearParams};
 use placa_core::boundary::EndCheck;
 
 #[derive(Default)]
@@ -19,10 +22,10 @@ pub struct Db(pub Mutex<rusqlite::Connection>);
 pub fn open_project(
     state: State<'_, AppState>,
     cdb_path: String,
-    etabs_path: String,
+    etabs_path: Option<String>,
     pier: Option<String>,
 ) -> Result<Project, String> {
-    let project = service::load_project(&cdb_path, &etabs_path, pier.as_deref())?;
+    let project = service::load_project(&cdb_path, etabs_path.as_deref(), pier.as_deref())?;
     *state.0.lock().map_err(|e| e.to_string())? = Some(project.clone());
     Ok(project)
 }
@@ -50,6 +53,11 @@ pub fn boundary(state: State<'_, AppState>, sign: SignConvention, params: Bounda
 }
 
 #[tauri::command]
+pub fn check_biaxial(state: State<'_, AppState>, sign: SignRequest) -> Result<BiaxialReport, String> {
+    with_project(&state, |p| Ok(service::biaxial(p, sign)))
+}
+
+#[tauri::command]
 pub fn export_dxf(state: State<'_, AppState>, path: String) -> Result<(), String> {
     with_project(&state, |p| service::export_dxf(p, &path))
 }
@@ -74,8 +82,198 @@ pub fn approve(
     with_project(&state, |p| service::approve(&conn, p, sign, &request))
 }
 
+/// One signature over several story groups of a pier ("Aprobar y dibujar todas"): each group is
+/// re-verified by the engine and recorded as its own approval, all or none.
+#[tauri::command]
+pub fn approve_groups(
+    db: State<'_, Db>,
+    sign: SignConvention,
+    request: ApprovalRequest,
+    sections: Vec<String>,
+) -> Result<Vec<ApprovalRecord>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    service::approve_groups(&conn, &sections, sign, &request)
+}
+
 #[tauri::command]
 pub fn list_approvals(db: State<'_, Db>) -> Result<Vec<ApprovalRecord>, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     crate::audit::list(&conn, 50).map_err(|e| e.to_string())
+}
+
+// ---- "Desde ETABS": the PlacaIA command line, run as a child process ----------------------------
+
+fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    use tauri::Manager;
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+/// The slow calls block on a child process, so they run on the blocking pool, never on the UI thread.
+async fn off_ui<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("La tarea de ETABS se interrumpió: {e}"))?
+}
+
+#[tauri::command]
+pub fn etabs_cli_info(app: tauri::AppHandle) -> Result<etabs::CliInfo, String> {
+    Ok(etabs::current_cli(&data_dir(&app)?))
+}
+
+/// Save the path of `placaia` (blank clears it). The PLACAIA_CLI variable still wins over it.
+#[tauri::command]
+pub fn etabs_cli_set(app: tauri::AppHandle, path: Option<String>) -> Result<etabs::CliInfo, String> {
+    let dir = data_dir(&app)?;
+    if let Some(p) = path.as_deref() {
+        etabs::validate_cli_path(p)?;
+    }
+    etabs::write_setting(&dir, path.as_deref())?;
+    Ok(etabs::current_cli(&dir))
+}
+
+#[tauri::command]
+pub async fn etabs_status(app: tauri::AppHandle) -> Result<etabs::EtabsStatus, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::status(&cli.program)).await
+}
+
+#[tauri::command]
+pub async fn etabs_displacement(app: tauri::AppHandle, pier: String, cases: Vec<String>) -> Result<etabs::EtabsDisplacement, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::displacement(&cli.program, &pier, &cases)).await
+}
+
+#[tauri::command]
+pub async fn etabs_design(app: tauri::AppHandle, request: etabs::DesignRequest) -> Result<etabs::DesignOutcome, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::design(&cli.program, &request)).await
+}
+
+fn with_project_mut<T>(state: &State<'_, AppState>, f: impl FnOnce(&mut Project) -> Result<T, String>) -> Result<T, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    f(guard.as_mut().ok_or("Primero abre la sección y la tabla de ETABS.")?)
+}
+
+#[tauri::command]
+pub fn propose_redesign(state: State<'_, AppState>, db: State<'_, Db>, sign: SignConvention) -> Result<crate::audit::Revision, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    with_project(&state, |p| service::propose_redesign(&conn, p, sign))
+}
+
+#[tauri::command]
+pub fn apply_revision(state: State<'_, AppState>, db: State<'_, Db>, id: i64) -> Result<Project, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    with_project_mut(&state, |p| service::apply_revision(&conn, p, id).map(|_| p.clone()))
+}
+
+#[tauri::command]
+pub fn revert_revision(state: State<'_, AppState>, db: State<'_, Db>, id: i64) -> Result<Project, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    with_project_mut(&state, |p| service::revert_revision(&conn, p, id).map(|_| p.clone()))
+}
+
+#[tauri::command]
+pub fn list_revisions(state: State<'_, AppState>, db: State<'_, Db>) -> Result<Vec<crate::audit::Revision>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    with_project(&state, |p| crate::audit::list_revisions(&conn, &p.name, 30).map_err(|e| e.to_string()))
+}
+
+/// R and the δu factor the engineer last designed this model with, to offer them back (to confirm).
+#[tauri::command]
+pub fn etabs_last_used_get(app: tauri::AppHandle, model: String) -> Result<Option<etabs::LastUsed>, String> {
+    Ok(etabs::read_last_used(&data_dir(&app)?, &model))
+}
+
+#[tauri::command]
+pub fn etabs_last_used_set(app: tauri::AppHandle, model: String, used: etabs::LastUsed) -> Result<(), String> {
+    etabs::write_last_used(&data_dir(&app)?, &model, &used)
+}
+
+// ---- "Modo en vivo": `placaia watch --jsonl` as a long-lived child, its lines relayed as events ----
+
+/// The running live watcher, if any. At most one: starting again replaces it.
+#[derive(Default)]
+pub struct LiveState(pub Mutex<Option<live::Supervisor>>);
+
+/// Name of the webview event that carries one watcher event (a JSON object with an `event` field).
+pub const LIVE_EVENT: &str = "live-event";
+
+pub fn stop_live(state: &LiveState) {
+    if let Some(sup) = state.0.lock().ok().and_then(|mut s| s.take()) {
+        sup.stop();
+    }
+}
+
+/// Start (or restart with new values) the live watcher with the engineer's current form values.
+#[tauri::command]
+pub async fn live_start(app: tauri::AppHandle, request: live::LiveRequest) -> Result<live::LaunchInfo, String> {
+    use tauri::{Emitter, Manager};
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    let spec = off_ui(move || live::prepare(&request)).await?;
+    let state = app.state::<LiveState>();
+    stop_live(&state);
+    let emitter = app.clone();
+    let sink: live::Sink = std::sync::Arc::new(move |event| {
+        let _ = emitter.emit(LIVE_EVENT, event);
+    });
+    let supervisor = live::Supervisor::start(cli.program, spec.args.clone(), live::RestartPolicy::default(), sink);
+    *state.0.lock().map_err(|e| e.to_string())? = Some(supervisor);
+    Ok(live::LaunchInfo { out_dir: spec.out_dir, config_path: spec.config_path })
+}
+
+#[tauri::command]
+pub fn live_stop(state: State<'_, LiveState>) {
+    stop_live(&state);
+}
+
+#[tauri::command]
+pub fn live_running(state: State<'_, LiveState>) -> bool {
+    state.0.lock().map(|s| s.as_ref().is_some_and(live::Supervisor::is_running)).unwrap_or(false)
+}
+
+/// Send approved groups to the open AutoCAD (a DXF when it is closed). The signature of every group is
+/// checked here and again by the command line before anything is drawn.
+#[tauri::command]
+pub async fn autocad_draw(
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+    items: Vec<autocad::DrawItem>,
+) -> Result<autocad::DrawOutcome, String> {
+    let signed = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        items
+            .into_iter()
+            .map(|i| {
+                let record = crate::audit::get(&conn, i.approval_id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("No existe la aprobación {}: no se dibuja.", i.approval_id))?;
+                Ok((record, i.section))
+            })
+            .collect::<Result<Vec<_>, String>>()?
+    };
+    let dir = data_dir(&app)?;
+    let cli = etabs::current_cli(&dir);
+    off_ui(move || autocad::draw(&cli.program, &dir, &signed)).await
+}
+
+/// The designed building placed in 3D, read from a design output folder (no ETABS needed).
+#[tauri::command]
+pub async fn model3d_load(app: tauri::AppHandle, dir: String) -> Result<serde_json::Value, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::model3d(&cli.program, &dir)).await
+}
+
+/// One IFC4 file for the whole building, for Revit.
+#[tauri::command]
+pub async fn model3d_export_ifc(app: tauri::AppHandle, dir: String, out: String) -> Result<etabs::IfcExport, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::model3d_ifc(&cli.program, &dir, &out)).await
+}
+
+/// Alternatives to a designed pier, evaluated by the engine. Slow (minutes): off the UI thread. Nothing is
+/// applied to ETABS or approved.
+#[tauri::command]
+pub async fn etabs_improve(app: tauri::AppHandle, request: etabs::ImproveRequest) -> Result<etabs::ImproveOutcome, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::improve(&cli.program, &request)).await
 }

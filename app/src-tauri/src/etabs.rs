@@ -1,0 +1,1174 @@
+//! "Desde ETABS": runs the PlacaIA command line (`placaia status|displacement|design|building --json`)
+//! as a child process and parses its JSON. The app never talks to ETABS and never computes: the
+//! Python adapter reads the open model and the engine designs; this module only launches it and
+//! reports what it printed. Free of Tauri types so it is testable with a fake CLI (no ETABS).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Environment variable that overrides every other way of locating the CLI.
+pub const CLI_ENV: &str = "PLACAIA_CLI";
+const SETTINGS_FILE: &str = "settings.json";
+const SETTING_KEY: &str = "placaia_cli";
+const LAST_USED_KEY: &str = "etabs_last_used";
+const DEFAULT_PROGRAM: &str = "placaia";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliSource {
+    Env,
+    Setting,
+    Path,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CliInfo {
+    pub program: String,
+    pub source: CliSource,
+}
+
+/// Where the CLI is: the environment variable, else the setting saved in the app data folder,
+/// else `placaia` on PATH. Blank values count as absent.
+/// The CLI setting must name the `placaia` program, never a model file: ETABS models are opened in
+/// ETABS itself and the CLI reads whichever model is open there.
+pub fn validate_cli_path(path: &str) -> Result<(), String> {
+    let lower = path.trim().to_lowercase();
+    if [".edb", ".e2k", ".$et", ".json", ".xlsx", ".csv"].iter().any(|ext| lower.ends_with(ext)) {
+        return Err(format!(
+            r"«{}» es un archivo de datos, no el programa placaia. Abra el modelo en ETABS e indique aquí la ruta de placaia.exe (por ejemplo D:\proyectos\placaia\.venv\Scripts\placaia.exe).",
+            path.trim()
+        ));
+    }
+    Ok(())
+}
+
+pub fn resolve_cli(env: Option<&str>, setting: Option<&str>) -> CliInfo {
+    let clean = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    if let Some(program) = clean(env) {
+        return CliInfo { program, source: CliSource::Env };
+    }
+    if let Some(program) = clean(setting).filter(|p| validate_cli_path(p).is_ok()) {
+        return CliInfo { program, source: CliSource::Setting };
+    }
+    CliInfo { program: DEFAULT_PROGRAM.into(), source: CliSource::Path }
+}
+
+/// The CLI to run now, reading the environment and the setting stored in `data_dir`.
+pub fn current_cli(data_dir: &Path) -> CliInfo {
+    resolve_cli(std::env::var(CLI_ENV).ok().as_deref(), read_setting(data_dir).as_deref())
+}
+
+fn read_setting(data_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(data_dir.join(SETTINGS_FILE)).ok()?;
+    let doc: Value = serde_json::from_str(&text).ok()?;
+    doc.get(SETTING_KEY)?.as_str().map(str::to_string)
+}
+
+/// Read the settings file, change it and write it back; keys the closure does not touch are kept.
+fn update_settings(data_dir: &Path, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
+    let path = data_dir.join(SETTINGS_FILE);
+    let mut doc: serde_json::Map<String, Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    edit(&mut doc);
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("No se pudo guardar la configuración: {e}"))?;
+    let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("No se pudo guardar la configuración: {e}"))
+}
+
+/// Save (or clear, with `None`/blank) the CLI path. Other keys of the settings file are kept.
+pub fn write_setting(data_dir: &Path, program: Option<&str>) -> Result<(), String> {
+    update_settings(data_dir, |doc| {
+        match program.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p) => doc.insert(SETTING_KEY.into(), Value::String(p.into())),
+            None => doc.remove(SETTING_KEY),
+        };
+    })
+}
+
+// ---- last used values -------------------------------------------------------------------------
+
+/// What the engineer last designed a model with. R and the δu factor cannot be derived from the model,
+/// so the app offers these back, marked "confirmar": they are suggestions, never silent defaults.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastUsed {
+    pub r: Option<f64>,
+    pub drift_factor: Option<f64>,
+}
+
+/// One model file, however Windows spells its path (case, slash direction).
+fn model_key(model: &str) -> String {
+    model.trim().replace('\\', "/").to_lowercase()
+}
+
+pub fn read_last_used(data_dir: &Path, model: &str) -> Option<LastUsed> {
+    if model.trim().is_empty() {
+        return None;
+    }
+    let text = std::fs::read_to_string(data_dir.join(SETTINGS_FILE)).ok()?;
+    let doc: Value = serde_json::from_str(&text).ok()?;
+    let entry = doc.get(LAST_USED_KEY)?.get(model_key(model))?;
+    serde_json::from_value(entry.clone()).ok()
+}
+
+pub fn write_last_used(data_dir: &Path, model: &str, used: &LastUsed) -> Result<(), String> {
+    if model.trim().is_empty() {
+        return Err("El modelo no tiene archivo: no hay dónde recordar los valores.".into());
+    }
+    if used.r.is_none() && used.drift_factor.is_none() {
+        return Err("No hay valores que recordar.".into());
+    }
+    if used.r.is_some_and(|r| !r.is_finite() || r < 1.0) || used.drift_factor.is_some_and(|f| !f.is_finite() || f <= 0.0) {
+        return Err("R debe ser al menos 1 y el factor de δu mayor que 0.".into());
+    }
+    let value = serde_json::to_value(used).map_err(|e| e.to_string())?;
+    update_settings(data_dir, |doc| {
+        let entry = doc.entry(LAST_USED_KEY).or_insert_with(|| Value::Object(Default::default()));
+        if !entry.is_object() {
+            *entry = Value::Object(Default::default());
+        }
+        if let Some(models) = entry.as_object_mut() {
+            models.insert(model_key(model), value);
+        }
+    })
+}
+
+// ---- running the CLI -------------------------------------------------------------------------
+
+fn error_for(kind: &str, message: &str) -> String {
+    match kind {
+        "etabs_not_open" => "ETABS no está abierto: abre el modelo en ETABS y vuelve a intentarlo.".into(),
+        "approval_refused" => format!("AutoCAD: aprobación no válida. {message}"),
+        "not_analysed" => "El modelo abierto no tiene resultados: ejecuta el análisis en ETABS y vuelve a intentarlo.".into(),
+        _ => format!("placaia: {message}"),
+    }
+}
+
+pub(crate) fn not_found(program: &str) -> String {
+    format!(
+        "No se encontró el programa «{program}». Instala la herramienta de línea de comandos de PlacaIA \
+         (el paquete Python placaia) o indica su ruta en «Ruta de placaia» o en la variable PLACAIA_CLI."
+    )
+}
+
+/// The JSON document on stdout. The CLI promises one document; if something stray got in front of it
+/// the last non-empty line is tried as well.
+fn parse_stdout(stdout: &str) -> Option<Value> {
+    let text = stdout.trim();
+    serde_json::from_str(text)
+        .ok()
+        .or_else(|| text.lines().rev().find(|l| !l.trim().is_empty()).and_then(|l| serde_json::from_str(l.trim()).ok()))
+}
+
+fn stderr_tail(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    lines[lines.len().saturating_sub(3)..].join(" | ")
+}
+
+/// Run `program args…`. Exit 0 (complete) and 1 (designed, incomplete) return the JSON; exit 2 and
+/// anything unreadable become a Spanish error.
+pub(crate) fn run_cli(program: &str, args: &[String]) -> Result<Value, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashing over the app
+    }
+    let out = cmd.output().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => not_found(program),
+        _ => format!("No se pudo ejecutar «{program}»: {e}"),
+    })?;
+    let code = out.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    match parse_stdout(&stdout) {
+        Some(doc) => {
+            if let Some(message) = doc.get("error").and_then(Value::as_str) {
+                let kind = doc.get("kind").and_then(Value::as_str).unwrap_or("error");
+                return Err(error_for(kind, message));
+            }
+            if code == 0 || code == 1 {
+                Ok(doc)
+            } else {
+                Err(format!("placaia terminó con error (código {code}). {}", stderr_tail(&stderr)))
+            }
+        }
+        None => {
+            let tail = stderr_tail(&stderr);
+            Err(format!(
+                "placaia terminó con error (código {code}) y no devolvió datos legibles.{}",
+                if tail.is_empty() { String::new() } else { format!(" {tail}") }
+            ))
+        }
+    }
+}
+
+/// placaia's JSON may carry explicit nulls where a list, map, flag or number is expected;
+/// `#[serde(default)]` only covers absent keys, so read null as the default too.
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(doc: Value) -> Result<T, String> {
+    serde_json::from_value(doc).map_err(|e| format!("La respuesta de placaia no tiene el formato esperado: {e}"))
+}
+
+// ---- status ----------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EtabsStatus {
+    pub model: String,
+    pub version: Option<String>,
+    pub analysed: bool,
+    pub piers: Vec<String>,
+    /// Top-down, as ETABS lists them.
+    pub stories: Vec<String>,
+    pub combos: Vec<String>,
+    /// Hints read from the model; absent when the installed `placaia` predates them.
+    pub suggested: Option<Suggested>,
+}
+
+/// Read-only proposals the form is pre-filled with. The engineer confirms or changes every one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Suggested {
+    pub combos: Vec<SuggestedCombo>,
+    pub seismic_cases: Vec<SeismicCase>,
+    pub piers: Vec<SuggestedPier>,
+    /// A folder next to the model file for the results.
+    pub out_dir: Option<String>,
+    /// What could not be read from the model.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SuggestedCombo {
+    pub name: String,
+    pub selected: bool,
+    /// seismic | gravity | service | envelope | other
+    pub kind: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SeismicCase {
+    pub name: String,
+    pub direction: Option<String>,
+    pub spectrum: Option<Spectrum>,
+}
+
+/// The spectrum behind a response-spectrum case. `peak`/`plateau_g` exist only for user-defined functions.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spectrum {
+    pub function: String,
+    pub peak: Option<f64>,
+    pub scale_factor: Option<f64>,
+    /// Plateau Sa in g (peak × scale factor), for the engineer to compare with ZUCS/R.
+    pub plateau_g: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SuggestedPier {
+    pub pier: String,
+    pub from_story: String,
+    pub to_story: String,
+    pub stories: usize,
+}
+
+pub fn status(cli: &str) -> Result<EtabsStatus, String> {
+    parse(run_cli(cli, &["status".into(), "--json".into()])?)
+}
+
+// ---- displacement ----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EtabsDisplacement {
+    pub pier: String,
+    pub hm_m: f64,
+    pub two_stories_m: f64,
+    /// Elastic top displacement (cm) of the governing case: δu is this times the engineer's factor.
+    pub top_elastic_displacement_cm: f64,
+    pub seismic_case: String,
+    pub per_case: BTreeMap<String, f64>,
+}
+
+fn check_names(what: &str, names: &[String]) -> Result<(), String> {
+    if names.is_empty() {
+        return Err(format!("Elige al menos {what}."));
+    }
+    if names.iter().any(|n| n.trim().is_empty() || n.contains(',')) {
+        return Err(format!("Los nombres de {what} no pueden estar vacíos ni llevar comas."));
+    }
+    Ok(())
+}
+
+pub fn displacement(cli: &str, pier: &str, cases: &[String]) -> Result<EtabsDisplacement, String> {
+    if pier.trim().is_empty() {
+        return Err("Elige la placa.".into());
+    }
+    check_names("un caso sísmico", cases)?;
+    let args = vec!["displacement".into(), format!("--pier={pier}"), format!("--cases={}", cases.join(",")), "--json".into()];
+    parse(run_cli(cli, &args)?)
+}
+
+// ---- design ----------------------------------------------------------------------------------
+
+/// What the engineer chose in "Desde ETABS". R, the δu factor, the combinations and the seismic
+/// cases are theirs: nothing here has a default.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DesignRequest {
+    /// One pier, or `None` for every wall of the model.
+    pub pier: Option<String>,
+    pub r: f64,
+    pub drift_factor: f64,
+    pub combos: Vec<String>,
+    pub seismic: Vec<String>,
+    /// Confirmed sign conventions; empty designs for both.
+    #[serde(default)]
+    pub signs: Vec<String>,
+    /// `base` (default) or `critical_max`.
+    pub mua_at: Option<String>,
+    pub out_dir: String,
+}
+
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    #[serde(deserialize_with = "null_default")]
+    pub core_bar: String,
+    #[serde(deserialize_with = "null_default")]
+    pub core_spacing: f64,
+    #[serde(deserialize_with = "null_default")]
+    pub core_length: f64,
+    #[serde(deserialize_with = "null_default")]
+    pub web_bar: String,
+    #[serde(deserialize_with = "null_default")]
+    pub web_spacing: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShearStory {
+    #[serde(deserialize_with = "null_default")]
+    pub story: String,
+    #[serde(deserialize_with = "null_default")]
+    pub bar: String,
+    #[serde(deserialize_with = "null_default")]
+    pub spacing: f64,
+    #[serde(deserialize_with = "null_default")]
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Steel {
+    #[serde(deserialize_with = "null_default")]
+    pub total_kg: f64,
+}
+
+/// One story group of a pier: the layout the engine found (or why it found none) and its checks.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GroupOutcome {
+    #[serde(deserialize_with = "null_default")]
+    pub stories: Vec<String>,
+    pub title: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub found: bool,
+    pub reason: Option<String>,
+    pub layout: Option<Layout>,
+    #[serde(deserialize_with = "null_default")]
+    pub max_demand_capacity: BTreeMap<String, f64>,
+    #[serde(deserialize_with = "null_default")]
+    pub biaxial_demand_capacity: BTreeMap<String, f64>,
+    #[serde(deserialize_with = "null_default")]
+    pub flexure_ok: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub biaxial_ok: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub shear: Vec<ShearStory>,
+    #[serde(deserialize_with = "null_default")]
+    pub shear_ok: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub boundary_needed_cm: f64,
+    #[serde(deserialize_with = "null_default")]
+    pub cores_failing_hx: Vec<Value>,
+    pub steel: Option<Steel>,
+    /// PlacaIA section file of the group: what "Abrir" loads.
+    pub section: Option<String>,
+    pub dxf: Option<String>,
+    pub memoria: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PierOutcome {
+    #[serde(deserialize_with = "null_default")]
+    pub pier: String,
+    #[serde(deserialize_with = "null_default")]
+    pub found: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub complete: bool,
+    pub hm_m: Option<f64>,
+    pub delta_u_cm: Option<f64>,
+    pub seismic_case: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub steel_total_kg: f64,
+    #[serde(deserialize_with = "null_default")]
+    pub infeasible_stories: Vec<String>,
+    pub advice: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub groups: Vec<GroupOutcome>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DesignOutcome {
+    pub out_dir: String,
+    pub piers: Vec<PierOutcome>,
+    /// Piers the building run left out (columns, non-orthogonal walls) with the reason.
+    pub skipped: BTreeMap<String, String>,
+    pub takeoff: Option<String>,
+    pub steel_total_kg: f64,
+    pub complete: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct BuildingDoc {
+    #[serde(deserialize_with = "null_default")]
+    designed: BTreeMap<String, PierOutcome>,
+    #[serde(deserialize_with = "null_default")]
+    skipped: BTreeMap<String, String>,
+    takeoff: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    steel_total_kg: f64,
+    #[serde(deserialize_with = "null_default")]
+    complete: bool,
+}
+
+pub(crate) fn validate(req: &DesignRequest) -> Result<(), String> {
+    if !(req.r.is_finite() && req.r >= 1.0) {
+        return Err("R debe ser al menos 1.".into());
+    }
+    if !(req.drift_factor.is_finite() && req.drift_factor > 0.0) {
+        return Err("El factor de δu debe ser positivo.".into());
+    }
+    check_names("una combinación de diseño", &req.combos)?;
+    check_names("un caso sísmico", &req.seismic)?;
+    if let Some(s) = req.signs.iter().find(|s| !matches!(s.as_str(), "as_exported" | "inverted")) {
+        return Err(format!("Signo desconocido: {s}."));
+    }
+    if let Some(m) = req.mua_at.as_deref()
+        && !matches!(m, "base" | "critical_max")
+    {
+        return Err(format!("Criterio de Mua desconocido: {m}."));
+    }
+    if req.out_dir.trim().is_empty() {
+        return Err("Elige la carpeta de salida.".into());
+    }
+    Ok(())
+}
+
+fn pier_of(req: &DesignRequest) -> Option<&str> {
+    req.pier.as_deref().map(str::trim).filter(|p| !p.is_empty())
+}
+
+/// `placaia design --pier P …` for one wall, `placaia building …` for all of them.
+fn design_args(req: &DesignRequest) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    match pier_of(req) {
+        Some(p) => {
+            args.push("design".into());
+            args.push(format!("--pier={p}"));
+        }
+        None => args.push("building".into()),
+    }
+    args.push(format!("--out={}", req.out_dir.trim()));
+    args.push(format!("--r={}", req.r));
+    args.push(format!("--drift={}", req.drift_factor));
+    args.push(format!("--combos={}", req.combos.join(",")));
+    args.push(format!("--seismic={}", req.seismic.join(",")));
+    for s in &req.signs {
+        args.push(format!("--sign={s}"));
+    }
+    if let Some(m) = req.mua_at.as_deref() {
+        args.push(format!("--mua={m}"));
+    }
+    args.push("--json".into());
+    args
+}
+
+/// Design one pier or the whole building with the open ETABS model. Slow (minutes): call off the UI thread.
+pub fn design(cli: &str, req: &DesignRequest) -> Result<DesignOutcome, String> {
+    validate(req)?;
+    let doc = run_cli(cli, &design_args(req))?;
+    let out_dir = req.out_dir.trim().to_string();
+    if pier_of(req).is_some() {
+        let mut pier: PierOutcome = parse(doc)?;
+        if pier.pier.is_empty() {
+            pier.pier = pier_of(req).unwrap_or_default().to_string();
+        }
+        let (steel, complete) = (pier.steel_total_kg, pier.complete);
+        return Ok(DesignOutcome { out_dir, piers: vec![pier], skipped: BTreeMap::new(), takeoff: None, steel_total_kg: steel, complete });
+    }
+    let b: BuildingDoc = parse(doc)?;
+    let piers = b.designed.into_iter().map(|(name, mut p)| {
+        p.pier = name;
+        p
+    });
+    Ok(DesignOutcome {
+        out_dir,
+        piers: piers.collect(),
+        skipped: b.skipped,
+        takeoff: b.takeoff,
+        steel_total_kg: b.steel_total_kg,
+        complete: b.complete,
+    })
+}
+
+
+// ---- 3D model ----------------------------------------------------------------------------------
+
+/// `format` of the document `placaia model3d --json` prints.
+pub const MODEL3D_FORMAT: &str = "placaia-model3d/1";
+
+/// The whole designed building placed in 3D, read from a design output folder (`placaia model3d --from DIR`).
+/// It needs no ETABS: the command line only reads the result and section files. The document goes to the
+/// webview as it is; the app draws it and computes nothing.
+pub fn model3d(cli: &str, dir: &str) -> Result<Value, String> {
+    if dir.trim().is_empty() {
+        return Err("Elige la carpeta de salida del diseño.".into());
+    }
+    let doc = run_cli(cli, &["model3d".into(), format!("--from={}", dir.trim()), "--json".into()])?;
+    if doc.get("format").and_then(Value::as_str) != Some(MODEL3D_FORMAT) {
+        return Err(format!("La respuesta de placaia no es un modelo 3D del formato esperado ({MODEL3D_FORMAT})."));
+    }
+    Ok(doc)
+}
+
+/// What `placaia model3d --ifc` wrote.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IfcExport {
+    pub path: String,
+    pub storeys: u32,
+    pub walls: u32,
+    pub bars: u32,
+}
+
+/// One IFC4 file for the whole building (Revit opens it). Walls the engineer has not approved are marked as such inside.
+pub fn model3d_ifc(cli: &str, dir: &str, out: &str) -> Result<IfcExport, String> {
+    if dir.trim().is_empty() {
+        return Err("Elige la carpeta de salida del diseño.".into());
+    }
+    if !out.trim().to_lowercase().ends_with(".ifc") {
+        return Err("El archivo de salida debe terminar en .ifc.".into());
+    }
+    let args = vec!["model3d".into(), format!("--from={}", dir.trim()), format!("--ifc={}", out.trim()), "--json".into()];
+    let mut doc = run_cli(cli, &args)?;
+    let ifc = doc.get_mut("ifc").map(Value::take).filter(|v| !v.is_null()).ok_or("placaia no informó del archivo IFC escrito.")?;
+    parse(ifc)
+}
+
+// ---- improve ---------------------------------------------------------------------------------
+
+/// `placaia improve` for one wall: the design parameters the engineer already chose, plus the
+/// `resultado_design.json` of that design when it is known (it saves designing the wall again).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ImproveRequest {
+    #[serde(flatten)]
+    pub design: DesignRequest,
+    pub baseline: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlternativeFiles {
+    pub sections: Vec<String>,
+    pub dxf: Vec<String>,
+    pub memoria: Vec<String>,
+}
+
+/// One way of designing the pier (or the current design), as the engine evaluated it. The ranking,
+/// the deltas and the flags come from the CLI; nothing is computed here.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Alternative {
+    pub id: String,
+    pub label: String,
+    /// `baseline`, `groups`, `grid` or `mua`.
+    pub kind: String,
+    pub changes: Vec<String>,
+    /// Mua criterion and section changes are the engineer's call: shown, never suggested.
+    pub requires_engineer_decision: bool,
+    pub decision: Option<String>,
+    pub note: Option<String>,
+    pub found: bool,
+    pub complete: bool,
+    pub shear_ok: bool,
+    pub steel_total_kg: f64,
+    pub max_demand_capacity: f64,
+    pub delta_steel_kg: f64,
+    pub delta_max_demand_capacity: f64,
+    pub rank: u32,
+    pub files: AlternativeFiles,
+    pub run_id: Option<String>,
+    /// Mua criterion this design used (`base` or `critical_max`).
+    pub mua_at: Option<String>,
+    /// `resultado_design.json` of this design: the baseline of a later improvement.
+    pub design_file: Option<String>,
+    /// The full pier outcome (groups and their files): what replaces the row when it is used.
+    pub design: Option<PierOutcome>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThicknessGroup {
+    pub stories: Vec<String>,
+    pub failing_stories: Vec<String>,
+    pub current_thickness_cm: f64,
+    /// `None` when even the largest step tried does not carry the shear.
+    pub needed_thickness_cm: Option<f64>,
+    pub found: bool,
+}
+
+/// Web thickness the engine's shear design accepts where Vn max is exceeded. A suggestion about the
+/// model: never applied, never written to ETABS.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SectionChange {
+    pub found: bool,
+    pub groups: Vec<ThicknessGroup>,
+    pub step_cm: f64,
+    pub max_extra_cm: f64,
+    pub requires_engineer_decision: bool,
+    pub applied: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImproveOutcome {
+    pub pier: String,
+    pub mua_at: String,
+    pub baseline: Alternative,
+    pub alternatives: Vec<Alternative>,
+    /// Ids, best first (the current design included).
+    pub ranking: Vec<String>,
+    pub suggested: Option<String>,
+    pub notes: Vec<String>,
+    pub section_change: Option<SectionChange>,
+}
+
+/// `placaia improve --pier P …`. Slow (it designs the wall several times): call off the UI thread.
+pub fn improve(cli: &str, req: &ImproveRequest) -> Result<ImproveOutcome, String> {
+    validate(&req.design)?;
+    let pier = pier_of(&req.design).ok_or("Elige la placa que quieres mejorar.")?;
+    let mut args: Vec<String> = vec!["improve".into(), format!("--pier={pier}")];
+    args.extend(design_args(&req.design).into_iter().skip(2)); // keep --out … --json, drop `design --pier=`
+    if let Some(b) = req.baseline.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        args.insert(args.len() - 1, format!("--baseline={b}")); // before --json
+    }
+    parse(run_cli(cli, &args)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::FakeCli;
+
+    fn request(pier: Option<&str>) -> DesignRequest {
+        DesignRequest {
+            pier: pier.map(str::to_string),
+            r: 4.86,
+            drift_factor: 4.131,
+            combos: vec!["Comb1".into(), "Comb2".into()],
+            seismic: vec!["SX".into(), "SY".into()],
+            signs: vec![],
+            mua_at: None,
+            out_dir: "salida".into(),
+        }
+    }
+
+    const STATUS: &str = r#"{"model":"edificio.EDB","version":"22.1","units":12,"analysed":true,
+        "piers":["P1","P2"],"stories":["N3","N2","N1"],"combos":["Comb1","Comb2"]}"#;
+
+    const GROUP: &str = r#"{"stories":["N1","N2"],"title":"N1-N2","found":true,
+        "layout":{"core_bar":"3/4\"","core_spacing":10.0,"core_length":60.0,"web_bar":"1/2\"","web_spacing":20.0},
+        "max_demand_capacity":{"as_exported":0.81,"inverted":0.77},
+        "biaxial_demand_capacity":{"as_exported":0.9,"inverted":0.85},
+        "flexure_ok":true,"biaxial_ok":true,"shear_ok":true,"boundary_needed_cm":45.0,
+        "shear":[{"story":"N1","bar":"3/8\"","spacing":15.0,"ok":true,"vu":30.0}],
+        "cores_failing_hx":[],"steel":{"total_kg":1234.5,"net_kg":1200.0},
+        "section":"C:/out/P1/P1_N1-N2.json","dxf":"C:/out/P1/P1_N1-N2.dxf","memoria":"C:/out/P1/memoria.xlsx"}"#;
+
+    #[test]
+    fn the_cli_comes_from_the_env_then_the_saved_setting_then_the_path() {
+        assert_eq!(resolve_cli(Some("C:/x/placaia.exe"), Some("D:/y")), CliInfo { program: "C:/x/placaia.exe".into(), source: CliSource::Env });
+        assert_eq!(resolve_cli(None, Some(" D:/y/placaia.exe ")), CliInfo { program: "D:/y/placaia.exe".into(), source: CliSource::Setting });
+        assert_eq!(resolve_cli(Some("  "), None), CliInfo { program: "placaia".into(), source: CliSource::Path });
+        assert_eq!(resolve_cli(None, Some("")).source, CliSource::Path);
+    }
+
+    #[test]
+    fn the_setting_is_stored_in_the_data_folder_and_can_be_cleared() {
+        let dir = std::env::temp_dir().join(format!("placaia_etabs_{}_settings", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read_setting(&dir), None);
+        write_setting(&dir, Some("C:/herramientas/placaia.exe")).unwrap();
+        assert_eq!(read_setting(&dir).as_deref(), Some("C:/herramientas/placaia.exe"));
+        std::fs::write(dir.join(SETTINGS_FILE), r#"{"placaia_cli":"a","otra":1}"#).unwrap();
+        write_setting(&dir, None).unwrap();
+        assert_eq!(read_setting(&dir), None);
+        assert!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap().contains("\"otra\""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_parses_the_model_summary() {
+        let cli = FakeCli::ok("status", STATUS);
+        let s = status(&cli.program).unwrap();
+        assert_eq!((s.model.as_str(), s.analysed), ("edificio.EDB", true));
+        assert_eq!(s.piers, ["P1", "P2"]);
+        assert_eq!(s.stories, ["N3", "N2", "N1"]);
+        assert_eq!(s.combos, ["Comb1", "Comb2"]);
+        assert!(cli.calls().contains("status --json"), "{}", cli.calls());
+    }
+
+    const SUGGESTED_STATUS: &str = r#"{"model":"C:/obras/edificio.EDB","version":"22.1","analysed":true,
+        "piers":["P1"],"stories":["N2","N1"],"combos":["Comb1","Comb2"],
+        "suggested":{"combos":[{"name":"Comb1","selected":true,"kind":"gravity","reason":"Gravedad mayorada (factor máximo 1.7)."},
+                               {"name":"ENV","selected":false,"kind":"envelope","reason":"Envolvente."}],
+                     "seismic_cases":[{"name":"SX","direction":"X","spectrum":{"function":"ESPEC","peak":0.1125,"scale_factor":1.81,"plateau_g":2.0e-5}},
+                                      {"name":"SY","direction":null,"spectrum":null}],
+                     "piers":[{"pier":"P1","from_story":"N1","to_story":"N2","stories":2}],
+                     "out_dir":"C:/obras/PlacaIA","warnings":["aviso"]}}"#;
+
+    #[test]
+    fn status_carries_the_suggestions_read_from_the_model() {
+        let cli = FakeCli::ok("suggested", &SUGGESTED_STATUS.replace('\n', " "));
+        let sg = status(&cli.program).unwrap().suggested.expect("suggested block");
+        assert_eq!(sg.combos.len(), 2);
+        assert!(sg.combos[0].selected && sg.combos[0].kind == "gravity" && !sg.combos[1].selected);
+        assert_eq!(sg.seismic_cases[0].direction.as_deref(), Some("X"));
+        let sp = sg.seismic_cases[0].spectrum.as_ref().unwrap();
+        assert_eq!((sp.function.as_str(), sp.peak), ("ESPEC", Some(0.1125)));
+        assert!(sg.seismic_cases[1].spectrum.is_none());
+        assert_eq!((sg.piers[0].from_story.as_str(), sg.piers[0].stories), ("N1", 2));
+        assert_eq!(sg.out_dir.as_deref(), Some("C:/obras/PlacaIA"));
+        assert_eq!(sg.warnings, ["aviso"]);
+    }
+
+    #[test]
+    fn a_status_from_an_older_cli_has_no_suggestions() {
+        let cli = FakeCli::ok("old_status", STATUS);
+        assert!(status(&cli.program).unwrap().suggested.is_none());
+    }
+
+    #[test]
+    fn last_used_values_are_kept_per_model_file_next_to_the_cli_setting() {
+        let dir = std::env::temp_dir().join(format!("placaia_etabs_{}_lastused", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read_last_used(&dir, "C:/obras/a.EDB"), None);
+        write_setting(&dir, Some("C:/herramientas/placaia.exe")).unwrap();
+        write_last_used(&dir, "C:/obras/a.EDB", &LastUsed { r: Some(4.86), drift_factor: Some(4.131) }).unwrap();
+        write_last_used(&dir, "C:/obras/b.EDB", &LastUsed { r: Some(6.0), drift_factor: None }).unwrap();
+        // The same file spelled differently (case, slashes) is the same model.
+        assert_eq!(read_last_used(&dir, r"c:\OBRAS\a.edb"),Some(LastUsed { r: Some(4.86), drift_factor: Some(4.131) }));
+        assert_eq!(read_last_used(&dir, "C:/obras/b.EDB").unwrap().r, Some(6.0));
+        assert_eq!(read_last_used(&dir, "C:/obras/c.EDB"), None);
+        assert_eq!(read_setting(&dir).as_deref(), Some("C:/herramientas/placaia.exe"), "the CLI setting survives");
+        write_setting(&dir, None).unwrap();
+        assert!(read_last_used(&dir, "C:/obras/a.EDB").is_some(), "clearing the CLI keeps the last-used values");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_used_ignores_a_blank_model_and_values_that_cannot_be_a_design() {
+        let dir = std::env::temp_dir().join(format!("placaia_etabs_{}_lastused_bad", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(write_last_used(&dir, "  ", &LastUsed { r: Some(4.0), drift_factor: None }).is_err());
+        assert!(write_last_used(&dir, "a.EDB", &LastUsed { r: Some(0.0), drift_factor: Some(-1.0) }).is_err());
+        assert_eq!(read_last_used(&dir, "a.EDB"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_cli_is_explained_in_spanish() {
+        let e = status("placaia-que-no-existe-en-este-equipo").unwrap_err();
+        assert!(e.contains("No se encontró") && e.contains("PLACAIA_CLI"), "{e}");
+    }
+
+    #[test]
+    fn etabs_closed_and_not_analysed_have_their_own_messages() {
+        let closed = FakeCli::new("closed", r#"{"error":"ETABS no está abierto","kind":"etabs_not_open"}"#, "placaia: ETABS", 2);
+        assert!(status(&closed.program).unwrap_err().contains("ETABS no está abierto: abre el modelo"));
+        let locked = FakeCli::new("locked", r#"{"error":"x","kind":"not_analysed"}"#, "", 2);
+        assert!(status(&locked.program).unwrap_err().contains("ejecuta el análisis"));
+        let other = FakeCli::new("other", r#"{"error":"el pier PZ no tiene muros","kind":"error"}"#, "", 2);
+        assert_eq!(status(&other.program).unwrap_err(), "placaia: el pier PZ no tiene muros");
+    }
+
+    #[test]
+    fn unreadable_output_reports_the_exit_code_and_the_end_of_stderr() {
+        let cli = FakeCli::new("crash", "Traceback...", "line1\nImportError: no comtypes\n", 3);
+        let e = status(&cli.program).unwrap_err();
+        assert!(e.contains("código 3") && e.contains("ImportError: no comtypes"), "{e}");
+    }
+
+    #[test]
+    fn stray_lines_before_the_json_do_not_break_parsing() {
+        let cli = FakeCli::ok("stray", &format!("aviso de una librería\n{}", STATUS.replace('\n', " ")));
+        assert_eq!(status(&cli.program).unwrap().model, "edificio.EDB");
+    }
+
+    #[test]
+    fn displacement_asks_for_the_cases_and_parses_hm_and_the_elastic_top_displacement() {
+        let cli = FakeCli::ok(
+            "disp",
+            r#"{"pier":"P1","hm_m":24.3,"stories_m":{"N1":[0,3]},"two_stories_m":6.0,
+                "top_elastic_displacement_cm":1.234,"seismic_case":"SX","per_case":{"SX":1.234,"SY":0.9}}"#,
+        );
+        let d = displacement(&cli.program, "P1", &["SX".into(), "SY".into()]).unwrap();
+        assert_eq!((d.hm_m, d.top_elastic_displacement_cm, d.seismic_case.as_str()), (24.3, 1.234, "SX"));
+        assert_eq!(d.per_case["SY"], 0.9);
+        let calls = cli.calls();
+        assert!(calls.contains("displacement") && calls.contains("--pier=P1") && calls.contains("--cases=SX,SY") && calls.contains("--json"), "{calls}");
+        assert!(displacement(&cli.program, "P1", &[]).unwrap_err().contains("caso sísmico"));
+        assert!(displacement(&cli.program, " ", &["SX".into()]).is_err());
+    }
+
+    #[test]
+    fn one_pier_runs_design_and_is_normalised_like_a_building_pier() {
+        let doc = format!(
+            r#"{{"pier":"P1","hm_m":24.3,"delta_u_cm":5.1,"seismic_case":"SX","found":true,"complete":true,
+                "steel_total_kg":1234.5,"groups":[{GROUP}]}}"#
+        );
+        let cli = FakeCli::ok("one", &doc);
+        let mut req = request(Some("P1"));
+        req.signs = vec!["inverted".into()];
+        req.mua_at = Some("critical_max".into());
+        let out = design(&cli.program, &req).unwrap();
+        let calls = cli.calls();
+        for want in ["design", "--pier=P1", "--out=salida", "--r=4.86", "--drift=4.131", "--combos=Comb1,Comb2", "--seismic=SX,SY", "--sign=inverted", "--mua=critical_max", "--json"] {
+            assert!(calls.contains(want), "falta {want} en {calls}");
+        }
+        assert!(!calls.contains("building"));
+        assert_eq!((out.out_dir.as_str(), out.complete, out.steel_total_kg), ("salida", true, 1234.5));
+        let p = &out.piers[0];
+        assert_eq!((p.pier.as_str(), p.hm_m, p.delta_u_cm), ("P1", Some(24.3), Some(5.1)));
+        let g = &p.groups[0];
+        assert_eq!(g.section.as_deref(), Some("C:/out/P1/P1_N1-N2.json"));
+        assert_eq!(g.layout.as_ref().unwrap().core_bar, "3/4\"");
+        assert_eq!(g.biaxial_demand_capacity["inverted"], 0.85);
+        assert_eq!((g.shear[0].spacing, g.steel.as_ref().unwrap().total_kg), (15.0, 1234.5));
+    }
+
+    #[test]
+    fn explicit_nulls_from_placaia_do_not_break_parsing() {
+        // What design_building emitted for a pier that designed fine (infeasible_stories: null),
+        // a failed group (nulls for its checks) and an unbounded biaxial ratio (null).
+        let doc = r#"{"designed":{"P1":{"found":true,"complete":false,"steel_total_kg":10.0,"infeasible_stories":null,
+            "advice":null,"groups":[
+              {"stories":["N1"],"found":false,"reason":"sin armado","max_demand_capacity":null,"flexure_ok":null,
+               "biaxial_demand_capacity":null,"biaxial_ok":null,"shear":null,"shear_ok":null,"cores_failing_hx":null,
+               "boundary_needed_cm":null},
+              {"stories":["N2"],"found":true,"max_demand_capacity":{"as_exported":0.8},
+               "biaxial_demand_capacity":{"as_exported":999.0},"flexure_ok":true,"biaxial_ok":false}]}},
+            "skipped":null,"takeoff":null,"steel_total_kg":10.0,"complete":false}"#;
+        let b: BuildingDoc = parse(serde_json::from_str(doc).unwrap()).unwrap();
+        let p = &b.designed["P1"];
+        assert!(p.infeasible_stories.is_empty());
+        let failed = &p.groups[0];
+        assert!(failed.max_demand_capacity.is_empty() && failed.shear.is_empty() && !failed.flexure_ok);
+        assert_eq!(p.groups[1].biaxial_demand_capacity["as_exported"], 999.0, "unbounded ratio arrives as DC_CAP");
+        assert_eq!(p.groups[1].max_demand_capacity["as_exported"], 0.8);
+        assert!(b.skipped.is_empty());
+    }
+
+    #[test]
+    fn all_piers_run_building_and_each_pier_is_named_from_the_map() {
+        let doc = format!(
+            r#"{{"model":"edificio.EDB","designed":{{"P2":{{"complete":false,"found":false,"hm_m":24.3,"delta_u_cm":5.1,
+                "steel_total_kg":0.0,"infeasible_stories":["N2"],"groups":[{{"stories":["N2"],"found":false,"reason":"sin armado","boundary_needed_cm":80.0}}]}},
+                "P1":{{"complete":true,"found":true,"hm_m":24.3,"delta_u_cm":5.1,"steel_total_kg":1234.5,"groups":[{GROUP}]}}}},
+                "skipped":{{"C1":"no es un muro"}},"takeoff":"C:/out/metrado.xlsx","steel_total_kg":1234.5,"complete":false}}"#
+        );
+        let cli = FakeCli::new("all", &doc, "", 1); // designed but incomplete: still a result
+        let out = design(&cli.program, &request(None)).unwrap();
+        let calls = cli.calls();
+        assert!(calls.contains("building") && !calls.contains("--pier") && !calls.contains("--sign") && !calls.contains("--mua"), "{calls}");
+        assert_eq!(out.piers.iter().map(|p| p.pier.as_str()).collect::<Vec<_>>(), ["P1", "P2"]);
+        assert!(!out.complete);
+        assert_eq!(out.skipped["C1"], "no es un muro");
+        assert_eq!(out.takeoff.as_deref(), Some("C:/out/metrado.xlsx"));
+        let bad = &out.piers[1].groups[0];
+        assert!(!bad.found && bad.reason.as_deref() == Some("sin armado") && bad.section.is_none());
+        assert_eq!(out.piers[1].infeasible_stories, ["N2"]);
+    }
+
+    /// The shape `design_building` really prints: groups without a design carry null for every list,
+    /// map and flag the engine did not fill, designed piers carry `infeasible_stories: []` or null,
+    /// and piers the run skipped are only a reason string.
+    const REAL_BUILDING: &str = r#"{"model":"edificio.EDB","designed":{
+        "P1":{"complete":false,"found":false,"run_id":7,"hm_m":24.3,"delta_u_cm":5.1,"seismic_case":"SX",
+          "steel_total_kg":1234.5,"infeasible_stories":null,"groups":[
+            {"title":null,"stories":["N1"],"found":false,"reason":"sin armado","layout":null,
+             "max_demand_capacity":null,"biaxial_demand_capacity":null,"flexure_ok":null,"biaxial_ok":null,
+             "shear":null,"shear_ok":null,"cores_failing_hx":null,"cores_needing_closer_bars":null,
+             "boundary_needed_cm":null,"core_details":null,"web_layouts_rejected":null,"steel":null,
+             "section":null,"dxf":null,"memoria":null},
+            {"title":"PLACA P1 (2do @ 3er NIVEL)","stories":["N2","N3"],"found":true,"reason":null,
+             "layout":{"core_bar":"3/4\"","core_spacing":10.0,"core_length":60.0,"web_bar":"3/8\"","web_spacing":20.0,
+                       "core_layers":2,"cover":6.0},
+             "max_demand_capacity":{"as_exported":0.8},"biaxial_demand_capacity":{"as_exported":999.0},
+             "flexure_ok":true,"biaxial_ok":false,"biaxial_out_of_range":true,
+             "shear":[{"story":"N2","bar":"3/8\"","spacing":20.0,"ok":true,"vu":30.0}],"shear_ok":false,
+             "shear_note":"sin base","cores_failing_hx":[],"cores_needing_closer_bars":[],"boundary_needed_cm":40.0,
+             "core_details":[{"core":0,"detail":"special","s":10.0}],"web_layouts_rejected":0,
+             "steel":{"total_kg":1234.5,"net_kg":1200.0},"section":"C:/o/s.json","dxf":"C:/o/d.dxf","memoria":"C:/o/m.xlsx"}]},
+        "P2":{"complete":true,"found":true,"run_id":8,"hm_m":24.3,"delta_u_cm":5.1,"seismic_case":"SX",
+          "steel_total_kg":10.0,"infeasible_stories":[],"groups":[]}},
+        "skipped":{"C1":"el pier C1 no tiene muros","PZ":"no es ortogonal"},"takeoff":"C:/o/metrado.xlsx",
+        "steel_total_kg":1244.5,"complete":false}"#;
+
+    #[test]
+    fn a_building_with_nulls_for_lists_maps_and_flags_still_parses() {
+        let cli = FakeCli::new("real", REAL_BUILDING, "", 1);
+        let out = design(&cli.program, &request(None)).unwrap();
+        assert_eq!(out.piers.len(), 2);
+        let p1 = &out.piers[0];
+        assert!(p1.infeasible_stories.is_empty());
+        let bad = &p1.groups[0];
+        assert!(!bad.found && bad.max_demand_capacity.is_empty() && bad.shear.is_empty() && bad.layout.is_none());
+        assert!(!bad.flexure_ok && !bad.shear_ok && bad.boundary_needed_cm == 0.0 && bad.cores_failing_hx.is_empty());
+        let good = &p1.groups[1];
+        assert!(good.found && !good.biaxial_ok && good.biaxial_demand_capacity["as_exported"] == 999.0);
+        assert_eq!(good.layout.as_ref().unwrap().core_length, 60.0);
+        assert_eq!(out.skipped.len(), 2);
+        assert_eq!(out.takeoff.as_deref(), Some("C:/o/metrado.xlsx"));
+    }
+
+    #[test]
+    fn one_pier_document_with_nulls_parses_too() {
+        let doc = r#"{"pier":"P1","found":false,"complete":false,"hm_m":null,"delta_u_cm":null,"steel_total_kg":0.0,
+            "infeasible_stories":null,"advice":null,"groups":null}"#;
+        let cli = FakeCli::new("onenull", doc, "", 1);
+        let out = design(&cli.program, &request(Some("P1"))).unwrap();
+        assert!(out.piers[0].groups.is_empty() && out.piers[0].infeasible_stories.is_empty());
+    }
+
+    #[test]
+    fn the_request_is_checked_before_launching_anything() {
+        let cli = FakeCli::ok("never", "{}");
+        let bad = |edit: fn(&mut DesignRequest)| {
+            let mut r = request(Some("P1"));
+            edit(&mut r);
+            design(&cli.program, &r).unwrap_err()
+        };
+        assert!(bad(|r| r.r = 0.5).contains("R debe"));
+        assert!(bad(|r| r.drift_factor = 0.0).contains("factor"));
+        assert!(bad(|r| r.combos.clear()).contains("combinación"));
+        assert!(bad(|r| r.seismic = vec!["SX,SY".into()]).contains("comas"));
+        assert!(bad(|r| r.signs = vec!["raro".into()]).contains("Signo"));
+        assert!(bad(|r| r.mua_at = Some("otro".into())).contains("Mua"));
+        assert!(bad(|r| r.out_dir = "  ".into()).contains("carpeta"));
+        assert_eq!(cli.calls(), "", "the CLI must not run for an invalid request");
+    }
+
+    const ALTERNATIVE_BASE: &str = r#""changes":[],"requires_engineer_decision":false,"decision":null,"note":null,
+        "found":true,"complete":true,"shear_ok":true,"max_demand_capacity":0.8,"delta_max_demand_capacity":0.0,
+        "files":{"sections":["C:/o/a.json"],"dxf":["C:/o/a.dxf"],"memoria":["C:/o/a.xlsx"]},"run_id":"r1",
+        "mua_at":"base","design_file":"C:/o/mejoras_P4/a/resultado_design.json""#;
+
+    fn improvement_doc() -> String {
+        let design = format!(
+            r#"{{"pier":"P4","found":true,"complete":true,"hm_m":24.3,"delta_u_cm":5.1,"steel_total_kg":100.0,"groups":[{GROUP}]}}"#
+        );
+        format!(
+            r#"{{"pier":"P4","mua_at":"base","max_groups":2,
+            "baseline":{{"id":"actual","label":"Diseño actual","kind":"baseline","steel_total_kg":120.0,"delta_steel_kg":0.0,"rank":2,{ALTERNATIVE_BASE},
+                "design":{{"pier":"P4","found":true,"complete":true,"steel_total_kg":120.0,"groups":[]}}}},
+            "alternatives":[
+              {{"id":"groups_3","label":"3 grupos de pisos","kind":"groups","steel_total_kg":100.0,"delta_steel_kg":-20.0,"rank":1,{ALTERNATIVE_BASE},
+                "design":{design}}},
+              {{"id":"mua_critical_max","label":"Mua: máximo en el piso base","kind":"mua","steel_total_kg":125.0,"delta_steel_kg":5.0,"rank":3,
+                "changes":["Criterio de Mua: base a máximo"],"requires_engineer_decision":true,"decision":"mua_criterion",
+                "note":"El criterio de Mua es decisión del ingeniero","found":true,"complete":true,"shear_ok":true,
+                "max_demand_capacity":0.8,"delta_max_demand_capacity":0.0,"files":{{"sections":[],"dxf":[],"memoria":[]}},"run_id":"r2","design":null}}],
+            "ranking":["groups_3","actual","mua_critical_max"],"suggested":"groups_3","notes":["La grilla ya estaba extendida"],
+            "section_change":{{"kind":"section_change","decision":"section_change","found":true,"step_cm":5,"max_extra_cm":50,
+              "groups":[{{"stories":["N1","N2"],"failing_stories":["N1"],"current_thickness_cm":25.0,"needed_thickness_cm":30.0,"found":true}}],
+              "requires_engineer_decision":true,"applied":false,"note":"Cambio estructural"}}}}"#
+        )
+        .replace('\n', " ")
+    }
+
+    fn improve_request(pier: &str) -> ImproveRequest {
+        ImproveRequest { design: request(Some(pier)), baseline: None }
+    }
+
+    #[test]
+    fn improving_a_pier_runs_improve_with_the_engineers_parameters_and_parses_the_comparison() {
+        let cli = FakeCli::ok("improve", &improvement_doc());
+        let mut req = improve_request("P4");
+        req.design.signs = vec!["inverted".into()];
+        req.design.mua_at = Some("critical_max".into());
+        req.baseline = Some("C:/o/resultado_design.json".into());
+        let out = improve(&cli.program, &req).unwrap();
+        let calls = cli.calls();
+        for want in ["improve", "--pier=P4", "--out=salida", "--r=4.86", "--drift=4.131", "--combos=Comb1,Comb2", "--seismic=SX,SY", "--sign=inverted", "--mua=critical_max", "--baseline=C:/o/resultado_design.json", "--json"] {
+            assert!(calls.contains(want), "falta {want} en {calls}");
+        }
+        assert_eq!((out.pier.as_str(), out.suggested.as_deref()), ("P4", Some("groups_3")));
+        assert_eq!(out.ranking, ["groups_3", "actual", "mua_critical_max"]);
+        assert_eq!((out.baseline.id.as_str(), out.baseline.steel_total_kg, out.baseline.rank), ("actual", 120.0, 2));
+        let best = &out.alternatives[0];
+        assert_eq!((best.delta_steel_kg, best.requires_engineer_decision), (-20.0, false));
+        let design = best.design.as_ref().unwrap();
+        assert_eq!(design.groups[0].section.as_deref(), Some("C:/out/P1/P1_N1-N2.json"));
+        assert_eq!(best.files.sections, ["C:/o/a.json"]);
+        assert_eq!((best.mua_at.as_deref(), best.design_file.as_deref()), (Some("base"), Some("C:/o/mejoras_P4/a/resultado_design.json")));
+        let mua = &out.alternatives[1];
+        assert!(mua.requires_engineer_decision && mua.design.is_none());
+        assert_eq!(mua.decision.as_deref(), Some("mua_criterion"));
+        let sc = out.section_change.unwrap();
+        assert!(sc.requires_engineer_decision && !sc.applied);
+        assert_eq!((sc.groups[0].current_thickness_cm, sc.groups[0].needed_thickness_cm), (25.0, Some(30.0)));
+        assert_eq!(out.notes.len(), 1);
+    }
+
+    #[test]
+    fn improving_without_a_baseline_does_not_pass_one_and_accepts_an_incomplete_best_option() {
+        let cli = FakeCli::new("improve1", &improvement_doc(), "", 1); // exit 1: designed but incomplete is still a result
+        let out = improve(&cli.program, &improve_request("P4")).unwrap();
+        let calls = cli.calls();
+        assert!(!calls.contains("--baseline") && !calls.contains("--sign") && !calls.contains("--mua"), "{calls}");
+        assert_eq!(out.alternatives.len(), 2);
+    }
+
+    #[test]
+    fn improving_needs_one_pier_and_a_valid_request_before_launching_anything() {
+        let cli = FakeCli::ok("improve_never", "{}");
+        let mut all = improve_request("P4");
+        all.design.pier = None;
+        assert!(improve(&cli.program, &all).unwrap_err().contains("placa"));
+        assert!(improve(&cli.program, &improve_request("  ")).unwrap_err().contains("placa"));
+        let mut bad = improve_request("P4");
+        bad.design.r = 0.2;
+        assert!(improve(&cli.program, &bad).unwrap_err().contains("R debe"));
+        assert_eq!(cli.calls(), "", "the CLI must not run for an invalid request");
+    }
+
+    #[test]
+    fn improving_reports_etabs_closed_in_spanish() {
+        let closed = FakeCli::new("improve_closed", r#"{"error":"x","kind":"etabs_not_open"}"#, "", 2);
+        assert!(improve(&closed.program, &improve_request("P4")).unwrap_err().contains("ETABS no está abierto"));
+    }
+
+    #[test]
+    fn the_improve_request_from_the_webview_flattens_the_design_fields() {
+        let with: ImproveRequest = serde_json::from_str(
+            r#"{"pier":"P4","r":4.86,"drift_factor":4.131,"combos":["A"],"seismic":["SX"],"mua_at":null,"out_dir":"C:/o","baseline":"C:/o/resultado_design.json"}"#,
+        )
+        .unwrap();
+        assert_eq!((with.design.pier.as_deref(), with.baseline.as_deref()), (Some("P4"), Some("C:/o/resultado_design.json")));
+        let without: ImproveRequest = serde_json::from_str(
+            r#"{"pier":"P4","r":4.86,"drift_factor":4.131,"combos":["A"],"seismic":["SX"],"mua_at":null,"out_dir":"C:/o"}"#,
+        )
+        .unwrap();
+        assert!(without.baseline.is_none());
+    }
+
+    #[test]
+    fn model3d_reads_the_design_folder_and_hands_the_document_over_untouched() {
+        let cli = FakeCli::ok("m3d", r#"{"format":"placaia-model3d/1","stories":[],"piers":[{"pier":"P1","groups":[]}],"summary":{"groups":0}}"#);
+        let doc = model3d(&cli.program, " C:/out ").unwrap();
+        assert_eq!(doc["piers"][0]["pier"], "P1");
+        let calls = cli.calls();
+        assert!(calls.contains("model3d") && calls.contains("--from=C:/out") && calls.contains("--json") && !calls.contains("--ifc"), "{calls}");
+    }
+
+    #[test]
+    fn model3d_refuses_a_blank_folder_and_a_document_of_another_format() {
+        let cli = FakeCli::ok("m3d_bad", r#"{"format":"otro/9"}"#);
+        assert!(model3d(&cli.program, "  ").unwrap_err().contains("carpeta"));
+        assert_eq!(cli.calls(), "", "the CLI must not run without a folder");
+        assert!(model3d(&cli.program, "C:/out").unwrap_err().contains("placaia-model3d/1"));
+    }
+
+    #[test]
+    fn model3d_reports_a_folder_without_results_as_the_cli_says_it() {
+        let cli = FakeCli::new("m3d_err", r#"{"error":"no hay archivos resultado_*.json en C:/x","kind":"error"}"#, "", 2);
+        assert_eq!(model3d(&cli.program, "C:/x").unwrap_err(), "placaia: no hay archivos resultado_*.json en C:/x");
+    }
+
+    #[test]
+    fn model3d_ifc_asks_for_the_file_and_parses_what_was_written() {
+        let cli = FakeCli::ok("m3d_ifc", r#"{"format":"placaia-model3d/1","ifc":{"path":"C:/out/e.ifc","storeys":3,"walls":5,"bars":224}}"#);
+        let r = model3d_ifc(&cli.program, "C:/out", "C:/out/e.ifc").unwrap();
+        assert_eq!((r.path.as_str(), r.storeys, r.walls, r.bars), ("C:/out/e.ifc", 3, 5, 224));
+        let calls = cli.calls();
+        assert!(calls.contains("--from=C:/out") && calls.contains("--ifc=C:/out/e.ifc") && calls.contains("--json"), "{calls}");
+    }
+
+    #[test]
+    fn model3d_ifc_checks_the_target_before_launching_and_needs_the_report_back() {
+        let cli = FakeCli::ok("m3d_ifc_bad", r#"{"format":"placaia-model3d/1"}"#);
+        assert!(model3d_ifc(&cli.program, "C:/out", "C:/out/e.txt").unwrap_err().contains(".ifc"));
+        assert!(model3d_ifc(&cli.program, "", "C:/out/e.ifc").unwrap_err().contains("carpeta"));
+        assert_eq!(cli.calls(), "");
+        assert!(model3d_ifc(&cli.program, "C:/out", "C:/out/E.IFC").unwrap_err().contains("IFC"));
+    }
+
+    #[test]
+    fn request_json_from_the_webview_deserialises_with_optional_fields_missing() {
+        let r: DesignRequest = serde_json::from_str(
+            r#"{"pier":null,"r":4.86,"drift_factor":4.131,"combos":["A"],"seismic":["SX"],"mua_at":null,"out_dir":"C:/o"}"#,
+        )
+        .unwrap();
+        assert!(r.pier.is_none() && r.signs.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod cli_path_tests {
+    use super::validate_cli_path;
+
+    #[test]
+    fn a_model_file_is_not_accepted_as_the_cli() {
+        let err = validate_cli_path(r"D:\datos\EDIF FINAL-MODIFICADO.EDB").unwrap_err();
+        assert!(err.contains("Abra el modelo en ETABS"));
+        assert!(validate_cli_path(r"D:\proyectos\placaia\.venv\Scripts\placaia.exe").is_ok());
+        assert!(validate_cli_path("placaia").is_ok());
+    }
+
+    #[test]
+    fn a_saved_model_path_falls_back_to_the_cli_on_path() {
+        let info = super::resolve_cli(None, Some(r"D:\datos\EDIF.EDB"));
+        assert_eq!(info.program, "placaia");
+    }
+}

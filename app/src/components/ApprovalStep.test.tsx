@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApprovalStep } from "./ApprovalStep";
-import type { ApprovalRecord, Project, Summary } from "../types";
+import type { ApprovalRecord, AutocadOutcome, Project, Summary } from "../types";
 
 afterEach(cleanup);
 
@@ -54,5 +54,116 @@ describe("ApprovalStep", () => {
     render(<ApprovalStep {...base} locked summary={summary(true)} onApprove={vi.fn()} />);
     expect(screen.getByText(/app de escritorio/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Aprobar y registrar" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("names the ETABS model and story group when the section comes from ETABS", () => {
+    const section_source = { etabs_model: "Edificio.EDB", pier: "P1", story: "N1", stories: ["N1", "N2"], axis_angle: 90, panels: 2, layout: null };
+    render(<ApprovalStep {...base} project={{ ...project, section_source } as Project} summary={summary(true)} onApprove={vi.fn()} />);
+    expect(screen.getByText(/Edificio\.EDB · pisos N1, N2/)).toBeTruthy();
+  });
+
+  it("has no origin line for CSiCOL sections", () => {
+    render(<ApprovalStep {...base} summary={summary(true)} onApprove={vi.fn()} />);
+    expect(screen.queryByText(/Modelo ETABS/)).toBeNull();
+  });
+
+  // ---- sending the signed approval to AutoCAD ----
+
+  const drawn = (over: Partial<AutocadOutcome> = {}): AutocadOutcome => ({
+    mode: "autocad", drawn: 1, autocad_open: true, drawing: "C:\planos\e.dwg", dxf: null, warning: null, details: [],
+    message: "Dibujado en AutoCAD: 1 detalle.", ...over,
+  });
+
+  const sign = (name = "Ing. Ana Quispe", cip = "123456") => {
+    fireEvent.change(screen.getByLabelText(/Ingeniero responsable/), { target: { value: name } });
+    fireEvent.click(screen.getByLabelText(/Revisé la convención de signo/));
+    if (cip) fireEvent.change(screen.getByLabelText(/^CIP/), { target: { value: cip } });
+  };
+  const submit = () => screen.getByRole("button", { name: /^Aprobar y/ }) as HTMLButtonElement;
+
+  it("draws in AutoCAD right after the engineer signs, with the recorded approval", async () => {
+    const calls: string[] = [];
+    const onApprove = vi.fn(async () => { calls.push("approve"); return record; });
+    const onDraw = vi.fn(async () => { calls.push("draw"); return drawn(); });
+    render(<ApprovalStep {...base} summary={summary(true)} onApprove={onApprove} onDraw={onDraw} />);
+    expect(submit().textContent).toBe("Aprobar y dibujar en AutoCAD");
+    sign();
+    fireEvent.click(submit());
+    expect(await screen.findByText("Dibujado en AutoCAD: 1 detalle.")).toBeTruthy();
+    expect(calls).toEqual(["approve", "draw"]);
+    expect(onDraw).toHaveBeenCalledWith(record);
+  });
+
+  it("shows progress while AutoCAD draws", async () => {
+    let finish: (o: AutocadOutcome) => void = () => {};
+    const onDraw = vi.fn(() => new Promise<AutocadOutcome>((r) => { finish = r; }));
+    render(<ApprovalStep {...base} summary={summary(true)} onApprove={vi.fn(async () => record)} onDraw={onDraw} />);
+    sign();
+    fireEvent.click(submit());
+    expect((await screen.findByRole("status")).textContent).toMatch(/Dibujando el detalle en AutoCAD/);
+    finish(drawn());
+    expect(await screen.findByText("Dibujado en AutoCAD: 1 detalle.")).toBeTruthy();
+  });
+
+  it("reports the DXF fallback when AutoCAD is not open", async () => {
+    const msg = "AutoCAD no está abierto: se generó DXF en C:\o\detalles_7.dxf (1 detalle).";
+    const onDraw = vi.fn(async () => drawn({ mode: "dxf", autocad_open: false, drawing: null, dxf: "C:\o\detalles_7.dxf", message: msg }));
+    render(<ApprovalStep {...base} summary={summary(true)} onApprove={vi.fn(async () => record)} onDraw={onDraw} />);
+    sign();
+    fireEvent.click(submit());
+    expect(await screen.findByText(msg)).toBeTruthy();
+  });
+
+  it("will not sign-and-draw without the CIP, since the drawing needs it", () => {
+    const onDraw = vi.fn(async () => drawn());
+    render(<ApprovalStep {...base} summary={summary(true)} onApprove={vi.fn(async () => record)} onDraw={onDraw} />);
+    sign("Ing. Ana Quispe", "");
+    expect(screen.getByLabelText(/^CIP$/)).toBeTruthy();
+    expect(submit().disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText(/^CIP/), { target: { value: "   " } });
+    expect(submit().disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText(/^CIP/), { target: { value: "123456" } });
+    expect(submit().disabled).toBe(false);
+  });
+
+  it("can approve without drawing, and then the CIP is optional again", async () => {
+    const onApprove = vi.fn(async () => record);
+    const onDraw = vi.fn(async () => drawn());
+    render(<ApprovalStep {...base} summary={summary(true)} onApprove={onApprove} onDraw={onDraw} />);
+    fireEvent.click(screen.getByLabelText(/Dibujar el detalle en AutoCAD al aprobar/));
+    sign("Ing. Ana Quispe", "");
+    expect(submit().textContent).toBe("Aprobar y registrar");
+    fireEvent.click(submit());
+    await waitFor(() => expect(onApprove).toHaveBeenCalled());
+    expect(onDraw).not.toHaveBeenCalled();
+  });
+
+  it("never draws when the approval was not recorded", async () => {
+    const onApprove = vi.fn(async () => { throw new Error("No se puede aprobar: 2 de 90 combinaciones quedan fuera del diagrama."); });
+    const onDraw = vi.fn(async () => drawn());
+    render(<ApprovalStep {...base} summary={summary(true)} onApprove={onApprove} onDraw={onDraw} />);
+    sign();
+    fireEvent.click(submit());
+    expect((await screen.findByRole("alert")).textContent).toMatch(/No se puede aprobar/);
+    expect(onDraw).not.toHaveBeenCalled();
+  });
+
+  it("keeps the approval and offers a retry when drawing fails", async () => {
+    const onDraw = vi.fn()
+      .mockRejectedValueOnce(new Error("AutoCAD: aprobación no válida. la sección cambió"))
+      .mockResolvedValueOnce(drawn());
+    render(<ApprovalStep {...base} summary={summary(true)} approved={record} onApprove={vi.fn()} onDraw={onDraw} />);
+    fireEvent.click(screen.getByRole("button", { name: "Dibujar en AutoCAD" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/aprobación no válida/);
+    fireEvent.click(screen.getByRole("button", { name: "Reintentar" }));
+    expect(await screen.findByText("Dibujado en AutoCAD: 1 detalle.")).toBeTruthy();
+    expect(onDraw).toHaveBeenCalledTimes(2);
+    expect(onDraw).toHaveBeenLastCalledWith(record);
+  });
+
+  it("does not offer to draw an approval that has no CIP", () => {
+    const onDraw = vi.fn(async () => drawn());
+    render(<ApprovalStep {...base} summary={summary(true)} approved={{ ...record, cip: null }} onApprove={vi.fn()} onDraw={onDraw} />);
+    expect((screen.getByRole("button", { name: "Dibujar en AutoCAD" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

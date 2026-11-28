@@ -3,6 +3,7 @@
 pub mod cdb;
 pub mod dxf;
 pub mod etabs;
+pub mod etabs_section;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -12,6 +13,9 @@ pub enum Error {
     Format(String),
     #[error("spreadsheet: {0}")]
     Sheet(String),
+    /// PlacaIA section file problems; the message is already user-facing (Spanish).
+    #[error("{0}")]
+    Section(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

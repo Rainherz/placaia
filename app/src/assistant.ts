@@ -3,7 +3,10 @@
 // engineer's inputs in the app, never from the model.
 import Anthropic from "@anthropic-ai/sdk";
 import { betaTool } from "@anthropic-ai/sdk/helpers/beta/json-schema";
-import { dcOf, type Analysis, type BoundaryParams, type EndCheck, type Project, type ShearParams, type Sign, type WallShear } from "./types";
+import type { EtabsBridge } from "./components/EtabsStep";
+import {
+  dcOf, type Analysis, type BiaxialReport, type BoundaryParams, type EndCheck, type EtabsImprovement, type Project, type ShearParams, type Sign, type SignRequest, type WallShear,
+} from "./types";
 
 export const MODEL = "claude-opus-5";
 
@@ -14,6 +17,7 @@ export interface Engine {
   alternative: (sign: Sign, replace: Record<string, string>) => Promise<Analysis>;
   shear: (sign: Sign, p: ShearParams) => Promise<WallShear>;
   boundary: (sign: Sign, p: BoundaryParams) => Promise<EndCheck[]>;
+  biaxial: (sign: SignRequest) => Promise<BiaxialReport>;
 }
 
 export interface ToolEvent { name: string; input: unknown; ok: boolean; summary: string }
@@ -24,11 +28,41 @@ export interface AssistantContext {
   modelData: ModelData;
   engine: Engine;
   onTool: (e: ToolEvent) => void;
+  /** The design made from the open ETABS model (the "Desde ETABS" step), when there is one. */
+  etabs?: { current: EtabsBridge | null };
 }
 
 export type Turn = { role: "user" | "assistant"; content: string };
 
 const SIGN_TEXT: Record<Sign, string> = { as_exported: "como ETABS", inverted: "invertido" };
+const SIGN_TITLE: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
+const SIGN_REQUESTS: SignRequest[] = ["as_exported", "inverted", "both"];
+
+const round = (v: number, digits: number) => Math.round(v * 10 ** digits) / 10 ** digits;
+const dcText = (v: number | null) => (v === null ? "sin capacidad" : `D/C ${v.toFixed(2)}`);
+
+/** Compact biaxial report for the model: verdicts, the governing rows and the articles with their
+ * verification state. No capacities, raw moments or geometry leave the app. */
+function biaxial(r: BiaxialReport) {
+  return {
+    signs: r.signs.map((s) => ({
+      sign: s.sign,
+      passes: s.passes,
+      combinations: s.combinations,
+      failures: s.failures,
+      max_demand_capacity: s.max_demand_capacity === null ? null : round(s.max_demand_capacity, 2),
+      governing: s.governing.map((g) => ({
+        story: g.story, combo: g.combo, location: g.location, pu_t: round(g.pu, 1),
+        dc: g.demand_capacity === null ? null : round(g.demand_capacity, 2), passes: g.inside,
+      })),
+      ...(s.max_demand_capacity === null
+        ? { note: "Pu fuera del rango de diseño en alguna combinación: no hay capacidad y cuenta como no cumple." }
+        : {}),
+    })),
+    articles: r.articles.map((a) => ({ code: a.code, verified: a.verified, reference: a.reference })),
+    unverified_articles: r.articles.filter((a) => !a.verified).length,
+  };
+}
 
 function flexure(a: Analysis) {
   const worst = [...a.checks]
@@ -43,6 +77,40 @@ function flexure(a: Analysis) {
     steel_area_cm2: Math.round(a.summary.steel_area * 10) / 10,
     rho: Math.round(a.summary.rho * 10000) / 10000,
     worst,
+  };
+}
+
+/** Compact comparison of an improvement for the model: figures, what changed and what is the engineer's call.
+ * No raw designs, layouts, geometry or file paths leave the app, and nothing here applies anything. */
+function improvement(r: EtabsImprovement) {
+  const all = [r.baseline, ...r.alternatives];
+  const options = r.ranking.flatMap((id) => {
+    const a = all.find((x) => x.id === id);
+    return a ? [{
+      id: a.id, label: a.label, current: a.kind === "baseline", rank: a.rank,
+      steel_kg: round(a.steel_total_kg, 0), delta_steel_kg: round(a.delta_steel_kg, 1),
+      max_dc: round(a.max_demand_capacity, 2), delta_dc: round(a.delta_max_demand_capacity, 2),
+      shear_ok: a.shear_ok, complete: a.complete, changes: a.changes,
+      requires_engineer_decision: a.requires_engineer_decision,
+    }] : [];
+  });
+  const sc = r.section_change;
+  const decisions = [
+    ...(r.alternatives.some((a) => a.decision === "mua_criterion") ? ["Criterio de Mua (base o máximo en el piso base): lo elige el ingeniero; se muestran ambos."] : []),
+    ...(sc ? ["Cambio de espesor del alma: es un cambio estructural del modelo que decide el ingeniero."] : []),
+  ];
+  return {
+    pier: r.pier,
+    options,
+    suggested: r.suggested,
+    decisions_for_the_engineer: decisions,
+    structural_change: sc ? {
+      found: sc.found, requires_engineer_decision: sc.requires_engineer_decision, applied: false,
+      groups: sc.groups.map((g) => ({ stories: g.stories, failing_stories: g.failing_stories, current_thickness_cm: g.current_thickness_cm, needed_thickness_cm: g.needed_thickness_cm })),
+    } : null,
+    notes: r.notes,
+    applied: false,
+    note: "Nada se aplica: el ingeniero revisa la comparación en «Desde ETABS», usa la alternativa que decida y firma la aprobación.",
   };
 }
 
@@ -139,6 +207,57 @@ export function buildTools(ctx: AssistantContext) {
         return { data: ends, summary: `${input.story}: ${needs} de ${ends.length} extremos necesitan elemento de borde` };
       }),
     }),
+    betaTool({
+      name: "check_biaxial",
+      description: "Verificación biaxial de flexocompresión (E.060 10.2) con el motor: eje neutro en cualquier dirección, D/C de cada combinación con su Pu. Devuelve por signo si cumple, D/C máximo y las 5 combinaciones más exigidas, más los artículos aplicados con su estado de verificación. sign=\"both\" evalúa las dos convenciones de signo y las reporta lado a lado; úsalo si el ingeniero no ha confirmado la convención. Si omites sign se usa el signo que eligió el ingeniero en la app.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          sign: {
+            type: "string",
+            enum: SIGN_REQUESTS,
+            description: "as_exported = momentos como ETABS; inverted = signo invertido; both = ambos lado a lado.",
+          },
+        },
+        additionalProperties: false,
+      },
+      run: (input) => guarded(ctx, "check_biaxial", input, async () => {
+        const sign: SignRequest = input.sign ?? ctx.sign; // never a sign the model picked on its own
+        if (!SIGN_REQUESTS.includes(sign)) throw new Error(`Signo no válido: ${String(sign)}. Usa as_exported, inverted o both.`);
+        const r = await ctx.engine.biaxial(sign);
+        const data = biaxial(r);
+        const parts = r.signs.map((s) => {
+          const v = s.max_demand_capacity === null ? `no cumple, ${dcText(null)}` : verdict(s.passes, s.max_demand_capacity);
+          return `${SIGN_TITLE[s.sign]} ${v}`;
+        });
+        const flag = data.unverified_articles > 0 ? ` · ${data.unverified_articles} artículos sin verificar` : "";
+        return { data, summary: `Biaxial: ${parts.join(" · ")}${flag}` };
+      }),
+    }),
+    betaTool({
+      name: "improve_pier",
+      description: "Busca con el motor cómo mejorar una placa ya diseñada desde ETABS: más grupos de pisos, grilla extendida de armados y ambos criterios de Mua lado a lado, además del espesor que haría falta si el corte supera la resistencia máxima. Devuelve solo la comparación compacta (acero, D/C, corte, qué cambia) ordenada por el motor. El criterio de Mua y el cambio de espesor los decide el ingeniero: preséntalos, nunca los recomiendes. Nunca aplica nada ni escribe en ETABS; tarda varios minutos.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          pier: { type: "string", description: "Nombre de la placa tal como aparece en el diseño desde ETABS, por ejemplo P4." },
+        },
+        required: ["pier"],
+        additionalProperties: false,
+      },
+      run: (input) => guarded(ctx, "improve_pier", input, async () => {
+        const pier = String(input.pier ?? "").trim();
+        if (!pier) throw new Error("Falta el nombre de la placa que se quiere mejorar: pregúntaselo al ingeniero; no lo supongas.");
+        const bridge = ctx.etabs?.current;
+        if (!bridge) throw new Error("No hay un diseño desde ETABS en esta sesión: el ingeniero debe diseñar la placa primero en «Desde ETABS».");
+        const data = improvement(await bridge.improve(pier));
+        const best = data.options.find((o) => o.id === data.suggested);
+        const summary = best
+          ? `${pier}: ${best.label}, ${best.delta_steel_kg > 0 ? "+" : ""}${best.delta_steel_kg} kg, D/C máx ${best.max_dc.toFixed(2)}`
+          : `${pier}: ${data.options.length - 1} alternativas, ninguna sugerida sin decisión del ingeniero`;
+        return { data, summary };
+      }),
+    }),
   ];
 }
 
@@ -154,6 +273,11 @@ export function systemPrompt(project: Project, sign: Sign, data: ModelData) {
     "- No puedes aprobar ni firmar un diseño. La aprobación es decisión del ingeniero responsable.",
     "- La convención de signo de M, hm y δu los define el ingeniero desde su modelo. No los supongas; si faltan, pídelos.",
     "- Cuando propongas un armado alternativo, verifícalo antes con check_alternative y di si cumple y cuánto acero ahorra o agrega.",
+    "- La verificación biaxial está disponible con check_biaxial (sign: as_exported, inverted o both); úsala siempre que el ingeniero pida biaxial.",
+    "- Mientras el ingeniero no haya confirmado la convención de signo, puedes evaluar ambos signos con sign=both y reportarlos lado a lado; nunca elijas uno por tu cuenta.",
+    "- Si el ingeniero pide mejorar una placa del diseño desde ETABS (por ejemplo «mejora la P4»), usa improve_pier con el nombre de la placa y resume la comparación: acero, D/C y corte frente al diseño actual. Es una búsqueda lenta.",
+    "- El criterio de Mua y el cambio de espesor son decisión del ingeniero: preséntalos con sus cifras, nunca los recomiendes ni digas que se aplicaron. Nada se aplica por tu cuenta.",
+    "- Todo número que cites sale solo de las herramientas. Los artículos de norma con verified=false se reportan como sin verificar.",
     "- Si una herramienta devuelve ERROR, explica qué falta o qué está mal.",
     "",
     `Placa ${project.name}: f'c ${project.wall.material.fc} kg/cm², fy ${project.wall.material.fy} kg/cm², ${layout}.`,

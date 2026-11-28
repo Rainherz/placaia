@@ -1,15 +1,21 @@
 // Backend access. The desktop app calls the Rust commands. The bundled P1A example (also used in a
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Analysis, ApprovalRecord, ApprovalRequest, BoundaryParams, EndCheck, Project, ShearParams, Sign, WallShear } from "./types";
+import { stampEvent, type LaunchInfo, type LiveEvent, type LiveRequest } from "./live";
+import type { BuildingModel, IfcExport } from "./model3d/types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear , Revision } from "./types";
 
 export const desktop = isTauri();
 
-type PerSign = { analysis: Analysis; shear: WallShear; boundary: EndCheck[] };
-type Demo = { project: Project; example: { shear: ShearParams; boundary: BoundaryParams }; signs: Record<Sign, PerSign> };
+type PerSign = {
+  analysis: Analysis; shear: WallShear; boundary: EndCheck[];
+  redesign: { revision: Revision; analysis_after: Analysis };
+};
+type Demo = { project: Project; example: { shear: ShearParams; boundary: BoundaryParams }; biaxial: BiaxialReport; signs: Record<Sign, PerSign> };
 
 let demo: Promise<Demo> | null = null;
 let usingDemo = false;
+let demoApplied: Sign | null = null; // demo: sign whose engine revision is applied
 const loadDemo = () =>
   (demo ??= fetch(`${import.meta.env.BASE_URL}demo/p1a.json`).then((r) => {
     if (!r.ok) throw new Error("No se encontraron los archivos de ejemplo.");
@@ -25,7 +31,8 @@ export async function pickFile(title: string, extensions: string[]): Promise<str
   return typeof path === "string" ? path : null;
 }
 
-export async function openProject(cdbPath: string, etabsPath: string, pier?: string): Promise<Project> {
+/** `etabsPath` may be null when the section is a PlacaIA .json that carries its own forces. */
+export async function openProject(cdbPath: string, etabsPath: string | null, pier?: string): Promise<Project> {
   const project = await invoke<Project>("open_project", { cdbPath, etabsPath, pier: pier ?? null });
   usingDemo = false;
   return project;
@@ -34,6 +41,7 @@ export async function openProject(cdbPath: string, etabsPath: string, pier?: str
 export async function openDemo(): Promise<Project> {
   const project = (await loadDemo()).project;
   usingDemo = true;
+  demoApplied = null;
   return project;
 }
 
@@ -43,7 +51,10 @@ export async function exampleInputs(): Promise<Demo["example"] | null> {
 }
 
 export async function analyze(sign: Sign): Promise<Analysis> {
-  if (demoMode()) return (await loadDemo()).signs[sign].analysis;
+  if (demoMode()) {
+    const d = (await loadDemo()).signs[sign];
+    return demoApplied === sign ? d.redesign.analysis_after : d.analysis;
+  }
   return invoke<Analysis>("analyze", { sign });
 }
 
@@ -63,6 +74,15 @@ export async function boundary(sign: Sign, params: BoundaryParams): Promise<EndC
   return invoke<EndCheck[]>("boundary", { sign, params });
 }
 
+/** Biaxial check; "both" evaluates the two sign conventions and reports them side by side. */
+export async function checkBiaxial(sign: SignRequest): Promise<BiaxialReport> {
+  if (demoMode()) {
+    const { biaxial } = await loadDemo();
+    return { ...biaxial, signs: biaxial.signs.filter((s) => sign === "both" || s.sign === sign) };
+  }
+  return invoke<BiaxialReport>("check_biaxial", { sign });
+}
+
 /** Ask where to save and write the DXF. Returns the path, or null if the engineer cancelled. */
 export async function exportDxf(name: string): Promise<string | null> {
   const { save } = await import("@tauri-apps/plugin-dialog");
@@ -78,7 +98,150 @@ export async function approve(sign: Sign, request: ApprovalRequest): Promise<App
   return invoke<ApprovalRecord>("approve", { sign, request });
 }
 
+/** One signature over several story groups; each group is re-verified and recorded as its own approval. */
+export async function approveGroups(sign: Sign, request: ApprovalRequest, sections: string[]): Promise<ApprovalRecord[]> {
+  needDesktop(APPROVE_DESKTOP);
+  return invoke<ApprovalRecord[]>("approve_groups", { sign, request, sections });
+}
+
+/** Send approved groups to the open AutoCAD (a DXF when it is closed). Never draws without a signature. */
+export async function autocadDraw(items: AutocadItem[]): Promise<AutocadOutcome> {
+  needDesktop(AUTOCAD_DESKTOP);
+  return invoke<AutocadOutcome>("autocad_draw", { items });
+}
+
 export async function listApprovals(): Promise<ApprovalRecord[]> {
   if (demoMode()) return [];
   return invoke<ApprovalRecord[]>("list_approvals");
+}
+
+// ---- "Desde ETABS": the backend runs the PlacaIA command line against the model open in ETABS ----
+
+const NEEDS_DESKTOP = "Leer ETABS está disponible en la app de escritorio, con ETABS abierto en este equipo.";
+const APPROVE_DESKTOP = "La aprobación se registra en la app de escritorio.";
+const AUTOCAD_DESKTOP = "Dibujar en AutoCAD está disponible en la app de escritorio, con AutoCAD abierto en este equipo.";
+function needDesktop(message: string = NEEDS_DESKTOP): void { if (!desktop) throw new Error(message); }
+
+/** Where the `placaia` command line is looked for (env PLACAIA_CLI, saved setting, or PATH). */
+export async function etabsCliInfo(): Promise<CliInfo> {
+  needDesktop();
+  return invoke<CliInfo>("etabs_cli_info");
+}
+
+/** Save the path of the command line; blank clears it. */
+export async function etabsCliSet(path: string | null): Promise<CliInfo> {
+  needDesktop();
+  return invoke<CliInfo>("etabs_cli_set", { path });
+}
+
+/** Model open in ETABS: file, analysed?, piers, stories and combinations. */
+export async function etabsStatus(): Promise<EtabsStatus> {
+  needDesktop();
+  return invoke<EtabsStatus>("etabs_status");
+}
+
+/** R and the δu factor last used with this model file (null if never designed). */
+export async function etabsLastUsed(model: string): Promise<LastUsed | null> {
+  needDesktop();
+  return invoke<LastUsed | null>("etabs_last_used_get", { model });
+}
+
+/** Remember R and the δu factor of a design for next time. */
+export async function etabsSaveLastUsed(model: string, used: LastUsed): Promise<void> {
+  needDesktop();
+  return invoke<void>("etabs_last_used_set", { model, used });
+}
+
+/** hm and elastic top displacement of one wall for the seismic cases the engineer names. */
+export async function etabsDisplacement(pier: string, cases: string[]): Promise<EtabsDisplacement> {
+  needDesktop();
+  return invoke<EtabsDisplacement>("etabs_displacement", { pier, cases });
+}
+
+/** Design one wall (or all of them) with the open model. Takes minutes; the UI shows it running. */
+export async function etabsDesign(request: EtabsDesignRequest): Promise<EtabsDesign> {
+  needDesktop();
+  return invoke<EtabsDesign>("etabs_design", { request });
+}
+
+// ---- "Modo en vivo": `placaia watch` as a long-lived child; its lines arrive as "live-event" ----
+
+/** Start (or restart with the form's current values) the live watcher. It only reads ETABS. */
+export async function liveStart(request: LiveRequest): Promise<LaunchInfo> {
+  needDesktop();
+  return invoke<LaunchInfo>("live_start", { request });
+}
+
+export async function liveStop(): Promise<void> {
+  needDesktop();
+  await invoke("live_stop");
+}
+
+/** Subscribe to the watcher's events; resolves to the function that unsubscribes. */
+export async function liveListen(onEvent: (event: LiveEvent) => void): Promise<() => void> {
+  needDesktop();
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<LiveEvent>("live-event", (e) => {
+    if (typeof e.payload?.event === "string") onEvent(stampEvent(e.payload));
+  });
+}
+
+/** Alternatives to a designed wall, evaluated by the engine (minutes). Nothing is applied or approved. */
+export async function etabsImprove(request: EtabsImproveRequest): Promise<EtabsImprovement> {
+  needDesktop();
+  return invoke<EtabsImprovement>("etabs_improve", { request });
+}
+
+/** Ask for the output folder. Returns the path, or null if the engineer cancelled. */
+export async function pickFolder(title: string): Promise<string | null> {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const path = await open({ title, directory: true, multiple: false });
+  return typeof path === "string" ? path : null;
+}
+
+/** Engine proposal: correct where loads stick out, lighten where there is margin (stored as a revision). */
+export async function proposeRedesign(sign: Sign): Promise<Revision> {
+  if (demoMode()) return { ...(await loadDemo()).signs[sign].redesign.revision, applied: demoApplied === sign };
+  return invoke<Revision>("propose_redesign", { sign });
+}
+
+/** Use the revision's layout; returns the project with it. */
+export async function applyRevision(id: number, sign: Sign): Promise<Project> {
+  if (demoMode()) {
+    const d = await loadDemo();
+    demoApplied = sign;
+    const rev = d.signs[sign].redesign.revision;
+    return { ...d.project, wall: { ...d.project.wall, section: rev.section_after }, revision: id };
+  }
+  return invoke<Project>("apply_revision", { id });
+}
+
+/** Go back to the layout the revision started from. */
+export async function revertRevision(id: number): Promise<Project> {
+  if (demoMode()) {
+    demoApplied = null;
+    return (await loadDemo()).project;
+  }
+  return invoke<Project>("revert_revision", { id });
+}
+
+// ---- "Modelo 3D": the command line assembles the building from a design output folder (no ETABS needed) ----
+
+/** The whole designed building placed in 3D, read from the output folder of a design. */
+export async function model3dLoad(dir: string): Promise<BuildingModel> {
+  needDesktop();
+  return invoke<BuildingModel>("model3d_load", { dir });
+}
+
+/** Write one IFC4 file for the whole building (Revit opens it). */
+export async function model3dExportIfc(dir: string, out: string): Promise<IfcExport> {
+  needDesktop();
+  return invoke<IfcExport>("model3d_export_ifc", { dir, out });
+}
+
+/** Ask where to save a file. Returns the path, or null if the engineer cancelled. */
+export async function pickSavePath(title: string, defaultPath: string, label: string, extensions: string[]): Promise<string | null> {
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const path = await save({ title, defaultPath, filters: [{ name: label, extensions }] });
+  return path ?? null;
 }

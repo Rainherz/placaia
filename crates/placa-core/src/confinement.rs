@@ -1,4 +1,5 @@
 //! Transverse reinforcement of boundary elements (E.060 21.9.7.6 / 21.6.4), per office template.
+//! Ends where no special boundary element is needed follow the ordinary-ties rule of E.060 21.9.7.6.
 
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +55,12 @@ pub fn design_confinement(i: &ConfinementInput) -> ConfinementResult {
     let s = (s_max / 2.5).floor() * 2.5;
     let (bc, hc) = (i.b - 2.0 * i.cover_to_tie, i.h - 2.0 * i.cover_to_tie);
     let ag_ach = (i.b * i.h) / (bc * hc);
-    let ash = |dim: f64| (0.3 * (ag_ach - 1.0) * fc / fy * s * dim, 0.09 * s * dim * fc / fy);
+    let ash = |dim: f64| {
+        (
+            0.3 * (ag_ach - 1.0) * fc / fy * s * dim,
+            0.09 * s * dim * fc / fy,
+        )
+    };
     let (across_b, across_h) = (ash(bc), ash(hc));
     let legs = |a: (f64, f64)| ((a.0.max(a.1) / i.tie_area) - 1e-9).ceil().max(2.0) as u32;
     ConfinementResult {
@@ -67,5 +73,105 @@ pub fn design_confinement(i: &ConfinementInput) -> ConfinementResult {
         ash_across_h: across_h,
         legs_across_b: legs(across_b),
         legs_across_h: legs(across_h),
+    }
+}
+
+/// Transverse reinforcement an end of the wall gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EndDetail {
+    /// Special boundary element: hoops and crossties with Ash and hx limits.
+    #[default]
+    Special,
+    /// No special boundary element needed, but the end steel is heavy: ordinary ties.
+    Ordinary,
+    /// No special boundary element needed and a light end: only the horizontal web bars.
+    None,
+}
+
+/// Largest tie spacing at an end without a special boundary element (cm), E.060 21.9.7.6.
+pub const ORDINARY_TIE_SPACING_MAX: f64 = 20.0;
+
+/// Longitudinal ratio at the wall end above which ordinary ties are required when no special
+/// boundary element is: 2.8/fy with fy in MPa, E.060 21.9.7.6 (fy comes in kg/cm²).
+pub fn rho_limit_ordinary(mat: &Material) -> f64 {
+    2.8 / (mat.fy * crate::web::MPA_PER_KGCM2)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct EndDetailResult {
+    pub detail: EndDetail,
+    /// Longitudinal ratio at the end and the limit it is compared with.
+    pub rho_end: f64,
+    pub rho_limit: f64,
+    /// Tie spacing limit (cm) when the detail is `Ordinary`.
+    pub tie_spacing_max: Option<f64>,
+}
+
+/// Detail of one wall end, E.060 21.9.7.6. Where a special boundary element is needed it is
+/// designed with `design_confinement`; otherwise a longitudinal ratio at the end above 2.8/fy
+/// asks for ordinary ties at no more than 20 cm, and a lighter end gets no confinement beyond
+/// the horizontal web bars.
+pub fn end_detail(needs_special: bool, rho_end: f64, mat: &Material) -> EndDetailResult {
+    let rho_limit = rho_limit_ordinary(mat);
+    let detail = if needs_special {
+        EndDetail::Special
+    } else if rho_end > rho_limit {
+        EndDetail::Ordinary
+    } else {
+        EndDetail::None
+    };
+    EndDetailResult {
+        detail,
+        rho_end,
+        rho_limit,
+        tie_spacing_max: (detail == EndDetail::Ordinary).then_some(ORDINARY_TIE_SPACING_MAX),
+    }
+}
+
+#[cfg(test)]
+mod end_detail_tests {
+    use super::*;
+
+    const MAT: Material = Material {
+        fc: 210.0,
+        fy: 4200.0,
+    };
+
+    #[test]
+    fn limit_is_2_8_over_fy_in_mpa() {
+        // E.060 21.9.7.6: fy 4200 kg/cm² = 411.88 MPa -> 2.8 / 411.88 = 0.0067981
+        assert!((rho_limit_ordinary(&MAT) - 0.0067981).abs() < 1e-6);
+    }
+
+    #[test]
+    fn needed_boundary_element_stays_special_whatever_the_ratio() {
+        // E.060 21.9.7.6: the rule only applies where no special boundary element is needed.
+        for rho in [0.0, 0.0068, 0.03] {
+            let r = end_detail(true, rho, &MAT);
+            assert_eq!((r.detail, r.tie_spacing_max), (EndDetail::Special, None));
+        }
+    }
+
+    #[test]
+    fn heavy_end_without_boundary_element_gets_ordinary_ties_at_20_cm() {
+        // 6 bars 5/8" (11.94 cm²) in the 30 cm end zone of a 35 cm wall: rho = 0.01137 > 0.0068
+        let rho = 11.94 / (35.0 * 30.0);
+        let r = end_detail(false, rho, &MAT);
+        assert_eq!(r.detail, EndDetail::Ordinary);
+        assert_eq!(r.tie_spacing_max, Some(20.0));
+    }
+
+    #[test]
+    fn light_end_without_boundary_element_gets_no_confinement() {
+        // 4 bars 1/2" (5.16 cm²) in the same zone: rho = 0.00491 <= 0.0068
+        let r = end_detail(false, 5.16 / (35.0 * 30.0), &MAT);
+        assert_eq!((r.detail, r.tie_spacing_max), (EndDetail::None, None));
+    }
+
+    #[test]
+    fn a_ratio_equal_to_the_limit_does_not_exceed_it() {
+        let r = end_detail(false, rho_limit_ordinary(&MAT), &MAT);
+        assert_eq!(r.detail, EndDetail::None);
     }
 }

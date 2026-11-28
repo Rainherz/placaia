@@ -16,7 +16,8 @@ def test_tool_catalogue_has_no_approval_tool():
     names = {t.name for t in asyncio.run(srv.mcp.list_tools())}
     assert names == {
         "read_wall", "check_wall", "design_shear", "check_boundary_elements", "design_confinement",
-        "export_dxf", "export_ifc",
+        "export_dxf", "export_ifc", "etabs_status", "etabs_export_pier_forces", "etabs_build_section", "etabs_wall_displacement", "etabs_check_seismic", "autocad_draw_detail",
+        "optimize_layout", "group_pier_stories", "export_memoria", "design_pier", "design_building", "check_wall_biaxial", "etabs_create_model", "improve_pier",
     }
     assert not any("approv" in n or "aprob" in n for n in names)
 

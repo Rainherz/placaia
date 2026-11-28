@@ -1,27 +1,36 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
 import type { ModelData, ToolEvent, Turn } from "./assistant";
 import { ApprovalStep } from "./components/ApprovalStep";
 import { AssistantDrawer } from "./components/AssistantDrawer";
 import { AssistantPanel } from "./components/AssistantPanel";
+import { BiaxialPanel } from "./components/BiaxialPanel";
 import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
+import { EtabsStep, type EtabsBridge, type EtabsEngine, type LiveEngine, type OpenTarget } from "./components/EtabsStep";
 import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
+import { Model3DStep, type Model3DEngine, type OpenGroup } from "./components/Model3DStep";
+import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
+import { RedesignPanel } from "./components/RedesignPanel";
 import { SectionView } from "./components/SectionView";
+import { StoryElevation } from "./components/StoryElevation";
+import { Wall3D } from "./components/Wall3D";
 import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
 import { TitleBlock } from "./components/TitleBlock";
-import type { Analysis, ApprovalRecord, ApprovalRequest, Axis, BoundaryParams, Project, ShearParams, Sign } from "./types";
+import { dcOf, type Revision, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
-type Check = "flexure" | "shear" | "boundary";
+type Check = "flexure" | "biaxial" | "shear" | "boundary" | "redesign";
 const CHECKS: { id: Check; label: string }[] = [
   { id: "flexure", label: "Flexocompresión" },
+  { id: "biaxial", label: "Biaxial" },
   { id: "shear", label: "Corte" },
   { id: "boundary", label: "Elementos de borde" },
+  { id: "redesign", label: "Optimizar armado" },
 ];
 
 const KEY_STORE = "placaia.anthropic-key";
@@ -31,6 +40,36 @@ const readKey = () => { try { return localStorage.getItem(KEY_STORE) ?? ""; } ca
 const writeKey = (k: string) => { try { if (k) localStorage.setItem(KEY_STORE, k); else localStorage.removeItem(KEY_STORE); } catch { /* private mode */ } };
 
 
+// Looked up at call time: the backend functions only exist in the desktop app.
+const etabsEngine: EtabsEngine = {
+  cliInfo: () => api.etabsCliInfo(),
+  setCli: (path) => api.etabsCliSet(path),
+  status: () => api.etabsStatus(),
+  displacement: (pier, cases) => api.etabsDisplacement(pier, cases),
+  design: (request) => api.etabsDesign(request),
+  lastUsed: (model) => api.etabsLastUsed(model),
+  saveLastUsed: (model, used) => api.etabsSaveLastUsed(model, used),
+  improve: (request) => api.etabsImprove(request),
+  pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
+  approveGroups: (sign, request, sections) => api.approveGroups(sign, request, sections),
+  autocadDraw: (items) => api.autocadDraw(items),
+};
+
+const liveEngine: LiveEngine = {
+  listen: (onEvent) => api.liveListen(onEvent),
+  start: (request) => api.liveStart(request),
+  stop: () => api.liveStop(),
+};
+
+const model3dEngine: Model3DEngine = {
+  load: (dir) => api.model3dLoad(dir),
+  exportIfc: (dir, out) => api.model3dExportIfc(dir, out),
+  pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
+  pickIfcPath: (name) => api.pickSavePath("Guardar IFC del edificio", name, "IFC", ["ifc"]),
+};
+
+const HINT_NOTE = "Valores del diseño desde ETABS: hm del modelo y δu = factor × desplazamiento elástico. Puedes editarlos.";
+
 export default function App() {
   const [step, setStep] = useState<StepId>("files");
   const [files, setFiles] = useState<Files>({ cdb: null, etabs: null });
@@ -39,14 +78,23 @@ export default function App() {
   const [sign, setSign] = useState<Sign | null>(null); // confirmed; drives the analysis
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [axis, setAxis] = useState<Axis>("strong");
+  const [picked, setPicked] = useState<number | null>(null); // combination shown in section and chart
+  const [view3d, setView3d] = useState(false);
+  const [proposal, setProposal] = useState<Revision | null>(null);
+  const [redesignBusy, setRedesignBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<Check>("flexure");
+  const [etabsSeen, setEtabsSeen] = useState(false); // the ETABS step keeps its form and results once visited
+  const [model3dSeen, setModel3dSeen] = useState(false); // so does the 3D model (camera, selection, cut)
+  const [designDir, setDesignDir] = useState<string | null>(null); // output folder of the last design in this session
+  const [hint, setHint] = useState<DesignHint | null>(null);
   const [example, setExample] = useState<{ shear: ShearParams; boundary: BoundaryParams } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState(readKey);
   const [modelData, setModelData] = useState<ModelData>({});
   const [chat, setChat] = useState<Turn[]>([]);
   const [chatOpen, setChatOpen] = useState(readChatOpen);
+  const etabsBridge = useRef<EtabsBridge | null>(null); // lets the assistant ask for the improvement the "Mejorar" button runs
   const [approved, setApproved] = useState<ApprovalRecord | null>(null);
   const [history, setHistory] = useState<ApprovalRecord[]>([]);
   const toggleChat = () => setChatOpen((o) => {
@@ -55,7 +103,7 @@ export default function App() {
   });
 
   const reachable = useMemo(() => {
-    const s = new Set<StepId>(["files"]);
+    const s = new Set<StepId>(["etabs", "files", "model3d"]);
     if (project) s.add("sign");
     if (project && sign) s.add("results");
     if (project && sign && analysis) s.add("approval");
@@ -63,15 +111,18 @@ export default function App() {
   }, [project, sign, analysis]);
 
   // A new project invalidates the confirmed sign and the verdict.
-  const adopt = (p: Project) => {
+  const adopt = (p: Project, designed: DesignHint | null = null) => {
     setProject(p);
+    setHint(designed);
     setSign(null);
     setChoice(null);
     setAnalysis(null);
+    setPicked(null);
     setError(null);
     setCheck("flexure");
     setModelData({});
     setChat([]);
+    setProposal(null);
     setApproved(null);
     api.exampleInputs().then((ex) => {
       setExample(ex);
@@ -82,7 +133,8 @@ export default function App() {
   const fail = (e: unknown) => setError(String(e));
 
   const loadFiles = async (f: Files, pier?: string) => {
-    if (!f.cdb || !f.etabs) return;
+    // A PlacaIA .json may carry its own forces, so it opens alone; a .CDB always needs the table.
+    if (!f.cdb || (!f.etabs && !isPlacaiaSection(f.cdb))) return;
     try {
       adopt(await api.openProject(f.cdb, f.etabs, pier));
     } catch (e) {
@@ -91,11 +143,49 @@ export default function App() {
     }
   };
 
+  const go = (s: StepId) => {
+    if (s === "etabs") setEtabsSeen(true);
+    if (s === "model3d") setModel3dSeen(true);
+    setStep(s);
+  };
+
+  // A group designed from ETABS opens like any section file; its hm and δu pre-fill the shear and boundary panels.
+  const openFromEtabs = async ({ section, pier, request }: OpenTarget) => {
+    try {
+      const p = await api.openProject(section, null);
+      setFiles({ cdb: section, etabs: null });
+      const designed = pier.hm_m !== null && pier.delta_u_cm !== null ? { hm: pier.hm_m, delta_u: pier.delta_u_cm, r: request.r } : null;
+      adopt(p, designed);
+      setStep("sign");
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  // A wall group picked in the 3D model opens like a group from the ETABS step.
+  const openFromModel = async ({ section, group }: OpenGroup) => {
+    try {
+      const p = await api.openProject(section, null);
+      setFiles({ cdb: section, etabs: null });
+      const designed = group.hm_m !== null && group.delta_u_cm !== null ? { hm: group.hm_m, delta_u: group.delta_u_cm, r: null } : null;
+      adopt(p, designed);
+      setStep("sign");
+    } catch (e) {
+      fail(e);
+    }
+  };
+
   const pick = async (kind: keyof Files) => {
     const path = kind === "cdb"
-      ? await api.pickFile("Sección de CSiCOL", ["CDB", "cdb"])
-      : await api.pickFile("Fuerzas de pier de ETABS", ["xlsx", "xls", "csv"]);
+      ? await api.pickFile(SECTION_LABEL, SECTION_EXTENSIONS)
+      : await api.pickFile(FORCES_LABEL, FORCES_EXTENSIONS);
     if (!path) return;
+    if (kind === "cdb" ? !isSectionFile(path) : !isForcesFile(path)) {
+      setError(kind === "cdb"
+        ? "La sección debe ser un archivo .CDB de CSiCOL o un .json de PlacaIA desde ETABS."
+        : "Las fuerzas deben estar en un archivo .xlsx, .xls o .csv exportado de ETABS.");
+      return;
+    }
     const next = { ...files, [kind]: path };
     setFiles(next);
     await loadFiles(next);
@@ -108,6 +198,9 @@ export default function App() {
 
   const stories = useMemo(() => [...new Set(project?.forces.map((f) => f.story) ?? [])].sort(), [project]);
   const demo = example !== null;
+  const firstStory = stories[0] ?? "";
+  const hintShear: ShearParams | null = hint ? { story: firstStory, hm: hint.hm, r: hint.r ?? 6, bar: '3/8"', layers: 2 } : null;
+  const hintBoundary: BoundaryParams | null = hint ? { story: firstStory, location: "Bottom", delta_u: hint.delta_u, hm: hint.hm } : null;
 
   const exportDxf = async () => {
     if (!project) return;
@@ -130,7 +223,7 @@ export default function App() {
         client: createClient(apiKey),
         history: chat,
         question,
-        ctx: { project, sign, modelData, onTool, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary } },
+        ctx: { project, sign, modelData, onTool, etabs: etabsBridge, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary, biaxial: api.checkBiaxial } },
       });
       setChat(r.history);
       return r.text;
@@ -140,7 +233,21 @@ export default function App() {
   };
 
   // The conversation and any approval belong to one sign convention; changing it starts over.
-  useEffect(() => { setChat([]); setApproved(null); }, [sign]);
+  useEffect(() => { setChat([]); setApproved(null); setProposal(null); }, [sign]);
+
+  // Engine layout revisions: propose, apply (the project takes the new bars) or go back.
+  const redesignStep = async (work: () => Promise<void>) => {
+    setRedesignBusy(true);
+    try { await work(); } catch (e) { fail(e); } finally { setRedesignBusy(false); }
+  };
+  const propose = () => redesignStep(async () => setProposal(await api.proposeRedesign(sign!)));
+  const swapLayout = (apply: boolean) => (id: number) => redesignStep(async () => {
+    const p = apply ? await api.applyRevision(id, sign!) : await api.revertRevision(id);
+    setProject(p);
+    setPicked(null);
+    setAnalysis(await api.analyze(sign!));
+    setProposal((r) => (r ? { ...r, applied: apply } : r));
+  });
 
   useEffect(() => {
     if (step === "approval") api.listApprovals().then(setHistory, fail);
@@ -153,6 +260,9 @@ export default function App() {
     return record;
   };
 
+  // The signed approval and the exact section file it covers go to AutoCAD; the backend checks both again.
+  const drawApproved = (record: ApprovalRecord) => api.autocadDraw([{ approval_id: record.id, section: files.cdb! }]);
+
   useEffect(() => {
     if ((step !== "results" && step !== "approval") || !sign) return;
     let live = true;
@@ -160,15 +270,34 @@ export default function App() {
     return () => { live = false; };
   }, [step, sign]);
 
+  // Shown combination: the one picked, else the governing one (largest D/C) so the view is never empty.
+  const governing = analysis
+    ? analysis.checks.reduce((best, c, i, all) => (dcOf(c) > dcOf(all[best]) ? i : best), 0)
+    : null;
+  const shownIndex = analysis && picked !== null && picked < analysis.checks.length ? picked : governing;
+  const current = analysis && shownIndex !== null ? analysis.checks[shownIndex] : null;
+
   return (
     <div className={`sheet${step === "results" ? " sheet-fit" : ""}`}>
       <header className="toolbar">
         <div className="brand">Placa<span>IA</span></div>
-        <Stepper current={step} reachable={reachable} onGo={setStep} />
+        <Stepper current={step} reachable={reachable} onGo={go} />
       </header>
 
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="notice" role="status">{notice}</p>}
+
+      {etabsSeen && (
+        <div hidden={step !== "etabs"}>
+          <EtabsStep desktop={api.desktop} engine={etabsEngine} onOpen={openFromEtabs} live={api.desktop ? liveEngine : undefined} onDesigned={setDesignDir} bridge={etabsBridge} />
+        </div>
+      )}
+
+      {model3dSeen && (
+        <div hidden={step !== "model3d"}>
+          <Model3DStep desktop={api.desktop} engine={model3dEngine} folder={designDir} onOpen={openFromModel} />
+        </div>
+      )}
 
       {step === "files" && (
         <FilesStep
@@ -202,6 +331,7 @@ export default function App() {
           approved={approved}
           locked={demo}
           onApprove={approve}
+          onDraw={api.desktop && !demo && files.cdb ? drawApproved : undefined}
         />
       )}
 
@@ -209,12 +339,16 @@ export default function App() {
         <div className="workspace" data-chat={chatOpen ? "open" : "closed"}>
           <main className="board">
             {analysis && (
-              <TitleBlock name={project.name} summary={analysis.summary} sign={sign} fc={project.wall.material.fc} approved={approved} />
+              <TitleBlock name={project.name} summary={analysis.summary} sign={sign} fc={project.wall.material.fc} approved={approved} origin={project.section_source} />
             )}
 
             <section className="panel panel-section">
               <div className="panel-head">
-                <h2>Sección <small>planta · cm</small></h2>
+                <h2>Sección <small>{view3d ? "3D · un piso" : "planta · cm"}</small></h2>
+                <div className="segmented small" role="group" aria-label="Vista de la sección">
+                  <button aria-pressed={!view3d} onClick={() => setView3d(false)}>Planta</button>
+                  <button aria-pressed={view3d} onClick={() => setView3d(true)}>3D</button>
+                </div>
                 <span className="sign-chip">
                   Signo de M: <b>{SIGN_LABEL[sign]}</b>
                   <button className="link" onClick={() => setStep("sign")}>Cambiar signo</button>
@@ -225,7 +359,14 @@ export default function App() {
                   )}
                 </span>
               </div>
-              <SectionView wall={project.wall} />
+              <div className="section-row">
+              {analysis && <StoryElevation rows={analysis.checks} selected={shownIndex} onSelect={setPicked} />}
+              {view3d ? <Wall3D wall={project.wall} state={current?.state ?? null} /> : <SectionView
+                wall={project.wall}
+                state={current?.state ?? null}
+                label={current ? `${current.story} · ${current.combo} · ${current.location === "Bottom" ? "base" : "tope"} · Pu ${Math.round(current.pu)} t` : undefined}
+              />}
+              </div>
             </section>
 
             <section className="panel panel-chart">
@@ -236,7 +377,7 @@ export default function App() {
                   <button aria-pressed={axis === "weak"} onClick={() => setAxis("weak")}>90° · M2</button>
                 </div>
               </div>
-              {analysis && <InteractionChart diagram={analysis[axis]} rows={analysis.checks} axis={axis} />}
+              {analysis && <InteractionChart diagram={analysis[axis]} rows={analysis.checks} axis={axis} selected={shownIndex} onSelect={setPicked} />}
               <p className="chart-key">
                 <span className="k k-design" />Diseño φPn–φMn
                 <span className="k k-nominal" />Nominal
@@ -254,19 +395,40 @@ export default function App() {
               {check === "flexure" && (
                 <>
                   <h2>Combinaciones <small>{project.forces.length} de ETABS</small></h2>
-                  {analysis && <CombosTable rows={analysis.checks} />}
+                  {analysis && <CombosTable rows={analysis.checks} selected={shownIndex} onSelect={setPicked} />}
+                </>
+              )}
+              {check === "biaxial" && (
+                <>
+                  <h2>Flexocompresión biaxial <small>E.060 10.2 · φ</small></h2>
+                  <BiaxialPanel key={project.name} sign={sign} onRun={api.checkBiaxial} />
                 </>
               )}
               {check === "shear" && (
                 <>
                   <h2>Corte en el plano <small>E.060 · φ 0.85</small></h2>
-                  <ShearPanel key={`${sign}-${demo}`} stories={stories} initial={example?.shear ?? null} locked={demo} onRun={runShear} />
+                  <ShearPanel key={`${sign}-${demo}`} stories={stories} initial={example?.shear ?? hintShear} locked={demo} note={example ? undefined : hint ? HINT_NOTE : undefined} onRun={runShear} />
+                </>
+              )}
+              {check === "redesign" && (
+                <>
+                  <h2>Optimizar armado <small>versión antes y después</small></h2>
+                  <RedesignPanel
+                    wall={project.wall}
+                    title={`Placa ${project.name}`}
+                    subtitle={`(${stories[0] ?? ""} @ ${stories[stories.length - 1] ?? ""} Nivel)`}
+                    proposal={proposal}
+                    busy={redesignBusy}
+                    onPropose={propose}
+                    onApply={swapLayout(true)}
+                    onRevert={swapLayout(false)}
+                  />
                 </>
               )}
               {check === "boundary" && (
                 <>
                   <h2>Elementos de borde <small>E.060 21.9.7</small></h2>
-                  <BoundaryPanel key={`${sign}-${demo}`} stories={stories} fc={project.wall.material.fc} initial={example?.boundary ?? null} locked={demo} onRun={runBoundary} />
+                  <BoundaryPanel key={`${sign}-${demo}`} stories={stories} fc={project.wall.material.fc} initial={example?.boundary ?? hintBoundary} locked={demo} note={example ? undefined : hint ? HINT_NOTE : undefined} onRun={runBoundary} />
                 </>
               )}
             </section>

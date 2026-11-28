@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/placa-core", "crates/placa-io", "crates/placa-py", "app/src-tauri"]
+members = ["crates/placa-core", "crates/placa-io", "crates/placa-opt", "crates/placa-py", "app/src-tauri"]
 
 [workspace.package]
 edition = "2024"

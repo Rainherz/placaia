@@ -6,3 +6,6 @@ __pycache__/
 node_modules/
 dist/
 app/src-tauri/gen/
+
+# Built Python extension (maturin develop)
+python/placaia/_core.*

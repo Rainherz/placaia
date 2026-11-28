@@ -105,4 +105,15 @@ describe("TitleBlock", () => {
     render(<TitleBlock name="P1a" summary={summary({ passes: true, failures: 0, max_demand_capacity: 0.81 })} sign="inverted" fc={350} />);
     expect(screen.getByText("CUMPLE")).toBeTruthy();
   });
+
+  it("names the ETABS model and story group of a section built from ETABS", () => {
+    const origin = { etabs_model: "Edificio.EDB", pier: "P1", story: "N1", stories: ["N1", "N2"], axis_angle: 90, panels: 2, layout: null };
+    render(<TitleBlock name="P1" summary={summary()} sign="inverted" fc={350} origin={origin} />);
+    expect(screen.getByText("Edificio.EDB · pisos N1, N2")).toBeTruthy();
+  });
+
+  it("has no origin cell for CSiCOL sections", () => {
+    render(<TitleBlock name="P1a" summary={summary()} sign="inverted" fc={350} />);
+    expect(screen.queryByText("Modelo")).toBeNull();
+  });
 });
