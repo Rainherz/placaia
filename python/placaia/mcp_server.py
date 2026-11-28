@@ -510,7 +510,7 @@ def etabs_create_model(
     """Create a NEW ETABS model from a structural proposal (placaia-proposal/1) and optionally
     analyse it. It replaces the model open in ETABS (save that one first). Writing into ETABS
     needs the engineer who accepts the proposal: approved_by and cip must not be empty.
-    seismic = {"z","u","s","tp","tl","r","short_period"} builds the E.030 spectrum with the engine
+    seismic = {"z","u","s","tp","tl","r","short_period"} (all required) builds the E.030 spectrum with the engine
     and SDX/SDY cases; live_mass_fraction and combinations ({"Comb1": {"Dead": 1.4, "CM": 1.4,
     "CV": 1.7}, ...}) are the engineer's. Never invent them: ask."""
     if not approved_by.strip() or not cip.strip():
@@ -520,8 +520,11 @@ def etabs_create_model(
     created = etabs_model.build(model, proposal)
     articles = []
     if seismic:
+        if "short_period" not in seismic:
+            raise ValueError("indica seismic.short_period: si el espectro usa C = 1 + 7.5·T/Tp bajo 0.2·Tp "
+                             "(como los archivos de la oficina) o la meseta C = 2.5; es decisión del ingeniero")
         spec = core.spectrum(seismic["z"], seismic["u"], seismic["s"], seismic["tp"], seismic["tl"], seismic["r"],
-                             t_max=6.0, dt=0.02, short_period=bool(seismic.get("short_period", True)))
+                             t_max=6.0, dt=0.02, short_period=bool(seismic["short_period"]))
         etabs_model.add_seismic(model, [(p["t"], p["sa"]) for p in spec["points"]])
         articles = spec["articles"]
     if live_mass_fraction is not None:

@@ -79,8 +79,13 @@ def test_create_model_tool_requires_the_engineer_and_uses_the_engine_spectrum(tm
         srv.etabs_create_model(str(path), str(tmp_path / "m.EDB"), approved_by="", cip="")
     log = []
     monkeypatch.setattr(etabs_live, "connect", lambda: Api(log))
+    factors = {"z": 0.35, "u": 1.0, "s": 1.15, "tp": 0.6, "tl": 2.0, "r": 6.0}
+    # Review of #1 (#9): the short-period branch is the engineer's call, never a silent default.
+    with pytest.raises(ValueError, match="short_period"):
+        srv.etabs_create_model(str(path), str(tmp_path / "m.EDB"), approved_by="Ing. Prueba", cip="12345",
+                               seismic=factors)
     res = srv.etabs_create_model(str(path), str(tmp_path / "m.EDB"), approved_by="Ing. Prueba", cip="12345",
-                                 seismic={"z": 0.35, "u": 1.0, "s": 1.15, "tp": 0.6, "tl": 2.0, "r": 6.0})
+                                 seismic={**factors, "short_period": True})
     assert res["analysed"] and res["seismic"] and res["piers"] == ["PX1"] and res["run_id"]
     assert all(not a["verified"] for a in res["articles"])
     rs = [a for c, a in log if c == "LoadCases.ResponseSpectrum.SetLoads"]
