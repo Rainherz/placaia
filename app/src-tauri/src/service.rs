@@ -276,6 +276,24 @@ pub fn apply_revision(conn: &rusqlite::Connection, project: &mut Project, id: i6
     swap_layout(conn, project, id, true)
 }
 
+/// When a wall is opened again: re-apply the layouts the engineer accepted for it (same section
+/// file and sign), following the chain of accepted revisions. Returns the last one, if any.
+pub fn restore_applied(conn: &rusqlite::Connection, project: &mut Project, sign: SignConvention) -> Result<Option<audit::Revision>, String> {
+    let sign = match sign { SignConvention::AsExported => "as_exported", SignConvention::Inverted => "inverted" };
+    let revs = audit::list_revisions(conn, &project.name, 200).map_err(|e| e.to_string())?;
+    let mut last = None;
+    for _ in 0..revs.len() {
+        let current = serde_json::to_value(&project.wall.section).map_err(|e| e.to_string())?;
+        let Some(r) = revs.iter().find(|r| {
+            r.applied && r.sign == sign && r.cdb_sha256 == project.sources.cdb.sha256 && r.section_before == current
+        }) else { break };
+        project.wall.section = serde_json::from_value(r.section_after.clone()).map_err(|e| e.to_string())?;
+        project.revision = Some(r.id);
+        last = Some(r.clone());
+    }
+    Ok(last)
+}
+
 /// Go back to the layout the revision started from.
 pub fn revert_revision(conn: &rusqlite::Connection, project: &mut Project, id: i64) -> Result<(), String> {
     swap_layout(conn, project, id, false)
@@ -637,6 +655,26 @@ mod tests {
         assert_eq!(r.cdb, p.sources.cdb);
         assert_eq!(r.hm, Some(37.25));
         assert_eq!(crate::audit::list(&conn, 10).unwrap(), vec![r]);
+    }
+
+    #[test]
+    fn an_accepted_layout_comes_back_when_the_wall_is_opened_again() {
+        let conn = crate::audit::open_in_memory().unwrap();
+        let s = SignConvention::AsExported;
+        let mut p = p1a();
+        let prop = propose_redesign(&conn, &p, s, &placa_core::redesign::RedesignOptions::default()).unwrap();
+        apply_revision(&conn, &mut p, prop.revision.id).unwrap();
+
+        let mut reopened = p1a(); // read from the files again
+        let back = restore_applied(&conn, &mut reopened, s).unwrap().expect("the accepted revision");
+        assert_eq!(back.id, prop.revision.id);
+        assert_eq!(reopened.revision, Some(prop.revision.id));
+        assert_eq!(serde_json::to_value(&reopened.wall.section).unwrap(), back.section_after);
+
+        // only for the sign it was made with, and not once undone
+        assert!(restore_applied(&conn, &mut p1a(), SignConvention::Inverted).unwrap().is_none());
+        revert_revision(&conn, &mut p, prop.revision.id).unwrap();
+        assert!(restore_applied(&conn, &mut p1a(), s).unwrap().is_none());
     }
 
     #[test]

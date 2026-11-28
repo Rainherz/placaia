@@ -3,7 +3,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { stampEvent, type LaunchInfo, type LiveEvent, type LiveRequest } from "./live";
 import type { BuildingModel, IfcExport } from "./model3d/types";
-import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear, Proposal, RedesignOptions, Zone } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear, Proposal, RedesignOptions, Revision, Zone } from "./types";
 
 export const desktop = isTauri();
 
@@ -239,6 +239,13 @@ export async function applyRevision(id: number, sign: Sign): Promise<Project> {
     return { ...d.project, wall: { ...d.project.wall, section: p.revision.section_after }, revision: id };
   }
   return invoke<Project>("apply_revision", { id });
+}
+
+/** Layout accepted earlier for this wall and sign, re-applied when the wall is opened again. */
+export async function restoreRevision(sign: Sign): Promise<{ project: Project; revision: Revision } | null> {
+  if (demoMode()) return null; // the demo keeps nothing between sessions
+  const r = await invoke<[Project, Revision] | null>("restore_revision", { sign });
+  return r && { project: r[0], revision: r[1] };
 }
 
 /** Go back to the layout the revision started from. */

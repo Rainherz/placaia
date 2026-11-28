@@ -172,6 +172,17 @@ pub fn apply_revision(state: State<'_, AppState>, db: State<'_, Db>, id: i64) ->
     with_project_mut(&state, |p| service::apply_revision(&conn, p, id).map(|_| p.clone()))
 }
 
+/// Layout the engineer accepted earlier for this wall and sign, re-applied (None: none).
+#[tauri::command]
+pub fn restore_revision(
+    state: State<'_, AppState>,
+    db: State<'_, Db>,
+    sign: SignConvention,
+) -> Result<Option<(Project, crate::audit::Revision)>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    with_project_mut(&state, |p| Ok(service::restore_applied(&conn, p, sign)?.map(|r| (p.clone(), r))))
+}
+
 #[tauri::command]
 pub fn revert_revision(state: State<'_, AppState>, db: State<'_, Db>, id: i64) -> Result<Project, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;

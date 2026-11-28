@@ -322,7 +322,16 @@ export default function App() {
   useEffect(() => {
     if ((step !== "results" && step !== "approval") || !sign) return;
     let live = true;
-    api.analyze(sign).then((a) => live && setAnalysis(a), fail);
+    (async () => {
+      // a layout accepted in an earlier session comes back with the wall
+      const restored = await api.restoreRevision(sign).catch(() => null); // best effort: never blocks the analysis
+      if (!live) return;
+      if (restored) setProject(restored.project);
+      const a = await api.analyze(sign);
+      if (!live) return;
+      setAnalysis(a);
+      if (restored) setProposal({ revision: restored.revision, analysis_after: a });
+    })().catch(fail);
     return () => { live = false; };
   }, [step, sign]);
 
