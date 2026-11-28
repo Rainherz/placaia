@@ -14,7 +14,7 @@ from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 
-from . import core, csicol, dxf, etabs, ifc
+from . import acad_live, approvals, core, csicol, dxf, etabs, etabs_live, etabs_section, ifc, memoria, opt, runs
 from .model import REBAR, Wall
 
 Sign = Literal["as_exported", "inverted"]
@@ -30,8 +30,20 @@ mcp = MCPServer(
 )
 
 
+def _articles(*modules: str):
+    """Articles applied by a tool, read from the engine's registry (never written here)."""
+    return lambda _result: [a for m in modules for a in core.articles(m)]
+
+
+NORM = "E060_2009"
+STEEL_KG_PER_CM2_M = 0.785  # 7850 kg/m3 x 1 cm2 x 1 m
+
+
 @lru_cache(maxsize=16)
 def _wall(cdb_path: str) -> Wall:
+    """Section from a CSiCOL .CDB or from a PlacaIA section file (.json) built from ETABS."""
+    if cdb_path.lower().endswith(".json"):
+        return etabs_section.load(cdb_path)
     return csicol.read_cdb(cdb_path)
 
 
@@ -64,17 +76,24 @@ def read_wall(cdb_path: str) -> dict:
 
 
 @mcp.tool()
+@runs.traced("check_wall", norm=NORM, articles=_articles("interaction", "section"), files=("cdb_path", "etabs_path"))
 def check_wall(
     cdb_path: str,
     etabs_path: str,
     pier: str | None = None,
     sign: Sign = "as_exported",
     replace_diameters: dict[str, str] | None = None,
+    stories: list[str] | None = None,
 ) -> dict:
-    """Check every ETABS pier-force combination against the E.060 P-M diagrams (both axes).
-    replace_diameters swaps bar sizes to test an alternative, e.g. {'1"': '3/4"'}."""
+    """Check the ETABS pier-force combinations of `stories` against the E.060 P-M diagrams (both
+    axes). A section built from ETABS covers only its own group of stories, which is the default;
+    for a .CDB the default is every story in the file. replace_diameters swaps bar sizes to test an
+    alternative, e.g. {'1"': '3/4"'}."""
     wall = _load(cdb_path, replace_diameters)
-    forces = list(_forces(etabs_path, pier))
+    stories = _stories(cdb_path, stories)
+    forces = [f for f in _forces(etabs_path, pier) if stories is None or f["story"] in stories]
+    if not forces:
+        raise ValueError(f"no hay combinaciones para los pisos {stories}")
     r = core.verify(wall, forces, sign=sign)
     failures = []
     for c in r["checks"]:
@@ -92,10 +111,22 @@ def check_wall(
         "steel_area_cm2": round(wall.steel_area, 2),
         "rho": wall.steel_area / wall.concrete_area,
         "sign": sign,
+        "stories": sorted({f["story"] for f in forces}),
     }
 
 
+def _stories(cdb_path: str, requested: list[str] | None) -> list[str] | None:
+    """Stories to check: those requested, limited to the group an ETABS-built section covers."""
+    covered = etabs_section.stories(cdb_path) if cdb_path.lower().endswith(".json") else None
+    if requested is None:
+        return covered
+    if covered is not None and (outside := sorted(set(requested) - set(covered))):
+        raise ValueError(f"la sección {Path(cdb_path).name} vale para {covered}, no para {outside}")
+    return list(requested)
+
+
 @mcp.tool()
+@runs.traced("design_shear", norm=NORM, articles=_articles("shear"), files=("cdb_path", "etabs_path"))
 def design_shear(
     cdb_path: str,
     etabs_path: str,
@@ -106,29 +137,57 @@ def design_shear(
     r: float = 6.0,
     bar: str = '3/8"',
     layers: int = 2,
+    z_bottom_m: float | None = None,
+    two_stories_m: float | None = None,
+    base_story: str | None = None,
 ) -> dict:
     """In-plane shear design (E.060) for the combination with the largest |V2| in `story`.
-    hm is the total wall height in metres and must come from the engineer's model."""
+    hm is the total wall height in metres and must come from the engineer's model. With
+    z_bottom_m (story bottom above the wall base) and two_stories_m (height of the first two
+    stories) the Mn/Mua amplification is limited to the critical height (E.060 21.9.5.3);
+    etabs_wall_displacement returns both. With base_story (the wall's first story) the factor
+    Mn/Mua and the critical height are taken at the base and applied to every story inside the
+    critical height; otherwise each story uses its own values. Without the story position every
+    story is amplified."""
     wall = _wall(cdb_path)
     if bar not in REBAR:
         raise ValueError(f"unknown bar diameter {bar}")
+    g, m3, mn = _governing_shear(wall, etabs_path, pier, story, sign)
+    ys = [y for _, y in wall.polygon]  # CSiCOL y runs along the wall length
+    if wall.web is None and cdb_path.lower().endswith(".json"):
+        raise ValueError("la sección tiene varias almas paralelas a V2; el corte por alma aún no está implementado")
+    web = wall.web or min(rect["w"] for rect in wall.rects)  # CSiCOL: thinnest strip = web
+    base = None
+    if base_story is not None and z_bottom_m is not None and two_stories_m is not None:
+        if cdb_path.lower().endswith(".json") and base_story not in etabs_section.stories(cdb_path):
+            raise ValueError(f"la sección {Path(cdb_path).name} no incluye el piso base {base_story}: "
+                             "usa la sección del grupo de la base para obtener el factor")
+        gb, m3b, mnb = _governing_shear(wall, etabs_path, pier, base_story, sign)
+        base = {"vua": abs(gb["v2"]), "mua": abs(m3b), "mn": mnb}
+    result = core.design_shear(
+        vua=abs(g["v2"]), mua=abs(m3), mn=mn, r=r, hm=hm, lm=(max(ys) - min(ys)) / 100, thickness=web,
+        material=wall.material, bar_area=REBAR[bar][1], layers=layers,
+        critical=None if z_bottom_m is None or two_stories_m is None
+        else {"z_bottom": z_bottom_m, "two_stories": two_stories_m, "base": base},
+    )
+    keys = ("story", "combo", "location", "v2", "m3", "p")
+    return {**result, "mn": mn, "governing": {k_: g[k_] for k_ in keys},
+            "base": None if base is None else {**base, "story": base_story}}
+
+
+def _governing_shear(wall: Wall, etabs_path: str, pier: str | None, story: str, sign: Sign):
+    """Combination with the largest |V2| in `story`, its signed M3 and the strong-axis Mn at its Pu."""
     rows = [f for f in _forces(etabs_path, pier) if f["story"] == story]
     if not rows:
         raise ValueError(f"no combinations for story {story}")
     g = max(rows, key=lambda f: abs(f["v2"]))
-    k = 1.0 if sign == "as_exported" else -1.0
-    m3 = k * g["m3"]
+    m3 = (1.0 if sign == "as_exported" else -1.0) * g["m3"]
     mn = core.capacity(wall, -g["p"], 1.0 if m3 >= 0 else -1.0, axis="strong", kind="nominal")
-    ys = [y for _, y in wall.polygon]  # CSiCOL y runs along the wall length
-    web = min(rect["w"] for rect in wall.rects)  # thinnest strip = web thickness
-    result = core.design_shear(
-        vua=abs(g["v2"]), mua=abs(m3), mn=mn, r=r, hm=hm, lm=(max(ys) - min(ys)) / 100, thickness=web,
-        material=wall.material, bar_area=REBAR[bar][1], layers=layers,
-    )
-    return {**result, "mn": mn, "governing": {k_: g[k_] for k_ in ("story", "combo", "location", "v2", "m3", "p")}}
+    return g, m3, mn
 
 
 @mcp.tool()
+@runs.traced("check_boundary_elements", norm=NORM, articles=_articles("boundary"), files=("cdb_path", "etabs_path"))
 def check_boundary_elements(
     cdb_path: str,
     etabs_path: str,
@@ -150,6 +209,7 @@ def check_boundary_elements(
 
 
 @mcp.tool()
+@runs.traced("design_confinement", norm=NORM, articles=_articles("confinement"))
 def design_confinement(
     b: float, h: float, db_long: str, hx: float, tie: str, fc: float, fy: float, cover_to_tie: float = 2.0
 ) -> dict:
@@ -165,11 +225,97 @@ def design_confinement(
     )
 
 
+def core_confinement(wall: Wall, tie: str) -> list[dict]:
+    """Tie design for every confined core. The perimeter hoop supports the end bars of each layer;
+    crossties are added at intermediate bars (fewest needed) so that the spacing between laterally
+    supported bars does not exceed the engine's hx_max. If two neighbouring bars are already
+    farther apart than hx_max no crosstie can help: the core is reported as needing closer bars.
+    hx_max, the tie spacing and the legs come from the engine (design_confinement)."""
+    out = []
+    for k, c in enumerate(wall.cores):
+        inside = [b for b in wall.bars if c["x"] <= b["x"] <= c["x"] + c["w"] and c["y"] <= b["y"] <= c["y"] + c["h"]]
+        if not inside:
+            out.append({"core": k, "tie": None, "hx_ok": None})
+            continue
+        along_y = c["h"] >= c["w"]
+        b_, h_ = (c["w"], c["h"]) if along_y else (c["h"], c["w"])
+        layers: dict[float, list[float]] = {}
+        for bar in inside:
+            layers.setdefault(round(bar["x"] if along_y else bar["y"], 3), []).append(bar["y"] if along_y else bar["x"])
+        across = sorted(layers)
+        across_gap = max([a2 - a1 for a1, a2 in zip(across, across[1:])] or [0.0])
+        db = min(inside, key=lambda b: REBAR.get(b["designation"], (99, 0))[0])["designation"]
+        stations = sorted({round(z, 3) for zs in layers.values() for z in zs})
+        hoop_only = max([stations[-1] - stations[0]] + [across_gap])
+        hx_max = design_confinement(b=b_, h=h_, db_long=db, hx=hoop_only, tie=tie,
+                                    fc=wall.material["fc"], fy=wall.material["fy"])["hx_max"]
+        supported, closer = _supported_stations(stations, hx_max)
+        hx = max([s2 - s1 for s1, s2 in zip(supported, supported[1:])] + [across_gap])
+        r = design_confinement(b=b_, h=h_, db_long=db, hx=hx, tie=tie, fc=wall.material["fc"], fy=wall.material["fy"])
+        cross = [z for z in supported[1:-1]] if len(across) > 1 else []
+        lines = [[(across[0], z), (across[-1], z)] if along_y else [(z, across[0]), (z, across[-1])] for z in cross]
+        out.append({"core": k, "b": b_, "h": h_, "hx": round(hx, 2), "hx_max": round(hx_max, 2), "hx_ok": r["hx_ok"],
+                    "s": r["s"], "crossties": len(cross), "needs_closer_bars": closer,
+                    "legs_across_b": r["legs_across_b"], "legs_across_h": r["legs_across_h"], "run_id": r["run_id"],
+                    "tie": {"bar": tie, "spacing": r["s"], "crossties": lines}})
+    return out
+
+
+def _supported_stations(stations: list[float], hx_max: float) -> tuple[list[float], bool]:
+    """End bars plus the fewest intermediate bars so consecutive supported bars are <= hx_max apart
+    (greedy farthest-reach, optimal for points on a line). Second value: some gap is too wide anyway."""
+    if len(stations) <= 2:
+        return stations, len(stations) == 2 and stations[1] - stations[0] > hx_max + 1e-9
+    chosen, i, closer = [stations[0]], 0, False
+    while i < len(stations) - 1:
+        reach = [j for j in range(i + 1, len(stations)) if stations[j] - stations[i] <= hx_max + 1e-9]
+        if not reach:  # neighbour already beyond hx_max: only closer bars fix it
+            closer, nxt = True, i + 1
+        else:
+            nxt = reach[-1]
+        chosen.append(stations[nxt])
+        i = nxt
+    return chosen, closer
+
+
 @mcp.tool()
-def export_dxf(cdb_path: str, out_path: str, name: str, replace_diameters: dict[str, str] | None = None) -> dict:
-    """Write the reinforcement detail as DXF (AutoCAD, LibreCAD or any viewer)."""
-    path = dxf.write_section(_load(cdb_path, replace_diameters), out_path, name=name)
-    return {"path": str(path)}
+def export_dxf(
+    cdb_path: str, out_path: str, name: str, replace_diameters: dict[str, str] | None = None,
+    ties_bar: str | None = None, ties_spacing: float | None = None,
+) -> dict:
+    """Write the reinforcement detail as DXF (AutoCAD, LibreCAD or any viewer). For sections built
+    from ETABS it draws the confined cores; ties_bar/ties_spacing (cm) label their ties and the
+    spacing must come from design_confinement; with ties_bar alone each core gets its own engine-designed
+    spacing and cores that fail the hx limit are listed. The title names the section's story group."""
+    wall = _load(cdb_path, replace_diameters)
+    ties = _ties(ties_bar, ties_spacing, wall)
+    path = dxf.write_section(wall, out_path, name=name, title=_title(cdb_path, name), ties=ties)
+    out = {"path": str(path), "title": _title(cdb_path, name), "cores": len(wall.cores)}
+    if isinstance(ties, list):
+        report = core_confinement(wall, ties_bar)
+        keys = ("core", "b", "h", "hx", "hx_max", "hx_ok", "s", "crossties", "needs_closer_bars", "run_id")
+        out["confinement"] = [{k: c.get(k) for k in keys} for c in report]
+        out["cores_failing_hx"] = [c["core"] for c in report if c["hx_ok"] is False]
+        out["cores_needing_closer_bars"] = [c["core"] for c in report if c.get("needs_closer_bars")]
+    return out
+
+
+def _title(cdb_path: str, name: str) -> str:
+    if cdb_path.lower().endswith(".json"):
+        return dxf.level_title(name, etabs_section.stories(cdb_path))
+    return f"PLACA {name}"
+
+
+def _ties(bar: str | None, spacing: float | None, wall: Wall | None = None) -> dict | list | None:
+    """Tie label: one spacing for every core, or (bar without spacing, section with cores) one
+    spacing per core designed by the engine with design_confinement."""
+    if bar is None and spacing is None:
+        return None
+    if spacing is None and bar in REBAR and wall is not None and wall.cores:
+        return [c["tie"] for c in core_confinement(wall, bar)]
+    if bar not in REBAR or not spacing or spacing <= 0:
+        raise ValueError("ties_bar debe ser un diámetro conocido y ties_spacing un espaciamiento positivo (cm)")
+    return {"bar": bar, "spacing": spacing}
 
 
 @mcp.tool()
@@ -181,6 +327,230 @@ def export_ifc(
     wall = _load(cdb_path, replace_diameters)
     path = ifc.write_wall(wall, out_path, name=name, height=height, storey=storey)
     return {"path": str(path), "bars": len(wall.bars)}
+
+
+@mcp.tool()
+def etabs_status() -> dict:
+    """Live ETABS (must be open): model file, version, whether it is analysed, piers, stories and
+    load combinations. Read-only."""
+    return etabs_live.status(etabs_live.connect())
+
+
+@mcp.tool()
+def etabs_export_pier_forces(out_path: str, combos: list[str], piers: list[str] | None = None) -> dict:
+    """Read the analysed Pier Forces of the open ETABS model for the combinations the engineer
+    chose and save them as a CSV in the exported-table layout (tonf, tonf·m). Pass that CSV as
+    etabs_path to check_wall and the other tools. Never pick combinations on your own: ask."""
+    rows = etabs_live.read_pier_forces(etabs_live.connect(), combos=combos, piers=piers)
+    if not rows:
+        raise ValueError("ETABS no devolvió filas para esos piers y combinaciones")
+    path = etabs_live.write_csv(rows, out_path)
+    return {
+        "path": str(path), "rows": len(rows), "sha256": approvals.sha256_file(path),
+        "piers": sorted({r["pier"] for r in rows}), "stories": sorted({r["story"] for r in rows}),
+        "combos": sorted({r["combo"] for r in rows}),
+    }
+
+
+@mcp.tool()
+def etabs_wall_displacement(pier: str, output: str) -> dict:
+    """hm (total wall height, m) and the elastic top displacement (cm) along the wall length for
+    one ETABS load case or combination the engineer names (e.g. a seismic spectrum). δu for
+    check_boundary_elements is this value times the E.030 factor the engineer sets: ask for it,
+    never assume R."""
+    return etabs_live.wall_height_and_top_displacement(etabs_live.connect(), pier, output)
+
+
+@mcp.tool()
+def etabs_build_section(
+    out_path: str,
+    pier: str,
+    story: str,
+    core_bar: str,
+    core_length: float,
+    core_spacing: float,
+    web_bar: str,
+    web_spacing: float,
+    cover: float = 6.0,
+    fy: float = 4200.0,
+    stories: list[str] | None = None,
+) -> dict:
+    """Build the wall section of `pier` at `story` from the open ETABS model's wall panels and save
+    it as a section file (.json) usable as cdb_path by every tool. ETABS has no wall rebar, so the
+    engineer gives the layout: core bars within core_length (cm) of every free end and L/T joint at
+    core_spacing, web bars elsewhere at web_spacing, two layers, cover to bar centre (cm), fy kg/cm².
+    `stories` is the group of floors this section stands for (default: just `story`); the wall
+    geometry must be identical in all of them. Never invent the layout: ask the engineer."""
+    model = etabs_live.connect()
+    layout = etabs_section.Layout(core_bar, core_length, core_spacing, web_bar, web_spacing, cover)
+    group = list(stories) if stories else [story]
+    if story not in group:
+        group.insert(0, story)
+    segs, angle, fc = etabs_section.read_segments(model, pier, story)
+    for other in group:
+        if other != story:
+            etabs_section.require_same(segs, angle, fc, etabs_section.read_segments(model, pier, other), story, other)
+    wall = etabs_section.build_wall(segs, angle, fc, fy, layout)
+    source = {"etabs_model": model.GetModelFilename(True), "pier": pier, "story": story, "stories": group,
+              "axis_angle": angle, "panels": len(segs), "layout": etabs_section.layout_dict(layout)}
+    path = etabs_section.save(wall, out_path, source)
+    _wall.cache_clear()
+    return {"path": str(path), "sha256": approvals.sha256_file(path), **source,
+            **{k: v for k, v in read_wall(str(path)).items() if k != "available_diameters"},
+            "web_thickness_cm": wall.web}
+
+
+@mcp.tool()
+def autocad_draw_detail(
+    cdb_path: str,
+    name: str,
+    approval_id: int,
+    dimstyle: str | None = "ESCALA 1-25",
+    scale: float = 0.01,
+    origin: tuple[float, float] | None = None,
+    ties_bar: str | None = None,
+    ties_spacing: float | None = None,
+) -> dict:
+    """Draw the approved wall detail in the drawing open in AutoCAD (one undo step, PLACAIA-*
+    layers). Requires approval_id: an approval the engineer signed in the PlacaIA app for this
+    exact .CDB. scale converts the detail's centimetres to drawing units (0.01 for metres).
+    Without origin it is placed to the right of the existing drawing."""
+    approval = approvals.require(approval_id, cdb_path)
+    acad = acad_live.connect()
+    at = origin or acad_live.free_origin(acad, margin=500 * scale)
+    wall = _wall(cdb_path)
+    detail = dxf.build_section(wall, name=name, title=_title(cdb_path, name), ties=_ties(ties_bar, ties_spacing, wall))
+    ops = acad_live.plan(detail, origin=at, scale=scale)
+    drawn = acad_live.draw(acad, ops, dimstyle=dimstyle)
+    return {"drawing": acad.FullName, "origin": at, "approval": approval, **drawn}
+
+
+LAYOUT_GRID = {
+    "core_bars": ['5/8"', '3/4"', '1"'], "core_lengths": [60, 80, 100, 120, 150], "core_spacings": [10, 15],
+    "web_bars": ['3/8"', '1/2"', '5/8"', '3/4"'], "web_spacings": [15, 20, 25],
+}
+
+
+def _layouts(grid: dict | None, cover: float) -> list[etabs_section.Layout]:
+    g = {**LAYOUT_GRID, **(grid or {})}
+    return [etabs_section.Layout(cb, L, sc, wb, sw, cover)
+            for cb in g["core_bars"] for L in g["core_lengths"] for sc in g["core_spacings"]
+            for wb in g["web_bars"] for sw in g["web_spacings"]]
+
+
+def _layout_id(lay: etabs_section.Layout) -> str:
+    return f"{lay.core_bar}@{lay.core_spacing:g}x{lay.core_length:g}|{lay.web_bar}@{lay.web_spacing:g}"
+
+
+@mcp.tool()
+@runs.traced("optimize_layout", norm=NORM, articles=_articles("interaction", "section"), files=("etabs_path",))
+def optimize_layout(
+    pier: str, story: str, etabs_path: str, out_path: str, stories: list[str] | None = None,
+    grid: dict | None = None, cover: float = 6.0, fy: float = 4200.0,
+    signs: list[Sign] | None = None, strategy: Literal["cost_ordered", "exhaustive"] = "cost_ordered",
+) -> dict:
+    """Cheapest reinforcement layout (by steel weight) of `pier` that passes the P-M check for
+    every combination of `stories` (default: `story`) with every sign in `signs` (default both,
+    while the engineer has not confirmed the moment sign). Geometry comes from the open ETABS
+    model; `grid` overrides the candidate bars, lengths and spacings. Saves the winner as a
+    section file. It does not size shear steel nor boundary-element length: check those next."""
+    group = list(stories) if stories else [story]
+    segs, angle, fc = etabs_section.read_segments(etabs_live.connect(), pier, story)
+    forces = [f for f in _forces(etabs_path, pier) if f["story"] in group]
+    if not forces:
+        raise ValueError(f"no hay combinaciones de {pier} para los pisos {group}")
+    layouts = {_layout_id(lay): lay for lay in _layouts(grid, cover)}
+    walls = {k: etabs_section.build_wall(segs, angle, fc, fy, lay) for k, lay in layouts.items()}
+    cands = [{"id": k, "cost": round(w.steel_area * STEEL_KG_PER_CM2_M, 6), "section": w} for k, w in walls.items()]
+    res = opt.optimize(cands, forces, next(iter(walls.values())).material,
+                       signs=tuple(signs or ("as_exported", "inverted")), strategy=strategy)
+    best = res.get("best")
+    if not best:
+        return {"found": False, "evaluated": res["evaluated"], "total": res["total"], "stories": group}
+    lay = layouts[best["id"]]
+    built = etabs_build_section(out_path, pier, story, lay.core_bar, lay.core_length, lay.core_spacing,
+                                lay.web_bar, lay.web_spacing, cover, fy, stories=group)
+    return {"found": True, "layout": etabs_section.layout_dict(lay), "steel_kg_per_m": best["cost"],
+            "max_demand_capacity": best["max_demand_capacity"], "per_sign": best["per_sign"],
+            "evaluated": res["evaluated"], "total": res["total"], "section": built["path"],
+            "section_sha256": built["sha256"], "stories": group}
+
+
+@mcp.tool()
+@runs.traced("group_pier_stories", norm=NORM, articles=_articles("interaction", "section"), files=("etabs_path",))
+def group_pier_stories(
+    pier: str, etabs_path: str, max_groups: int = 3, grid: dict | None = None, cover: float = 6.0,
+    fy: float = 4200.0, signs: list[Sign] | None = None,
+) -> dict:
+    """Split the stories of `pier` into at most `max_groups` consecutive groups ('1er @ 3er'),
+    each with one layout that passes the P-M check in all its stories, minimising steel weight
+    (exact dynamic programming). Each story uses its own geometry from the open ETABS model; the
+    weight per metre of a layout is taken at the lowest story. Check shear and boundary elements
+    per group afterwards."""
+    model = etabs_live.connect()
+    info = etabs_live.wall_height_and_top_displacement(model, pier, _combos_of(etabs_path, pier)[0])
+    order = list(info["stories_m"])  # bottom-up
+    heights = [info["stories_m"][s][1] - info["stories_m"][s][0] for s in order]
+    layouts = _layouts(grid, cover)
+    sign_list = tuple(signs or ("as_exported", "inverted"))
+    feasible, cost = [], None
+    for s in order:
+        segs, angle, fc = etabs_section.read_segments(model, pier, s)
+        forces = [f for f in _forces(etabs_path, pier) if f["story"] == s]
+        walls = [etabs_section.build_wall(segs, angle, fc, fy, lay) for lay in layouts]
+        if cost is None:
+            cost = [w.steel_area * STEEL_KG_PER_CM2_M for w in walls]
+        feasible.append([bool(forces) and all(core.verify(w, forces, sign=sg)["passes"] for sg in sign_list)
+                         for w in walls])
+    cands = [{"id": _layout_id(lay), "cost_per_m": round(c, 6)} for lay, c in zip(layouts, cost)]
+    g = opt.group_stories(heights, cands, feasible, max_groups)
+    if g is None:
+        return {"found": False, "stories": order, "max_groups": max_groups}
+    groups = []
+    for x in g["groups"]:
+        members = order[x["first"]:x["last"] + 1]
+        groups.append({"stories": members, "title": dxf.level_title(pier, members),
+                       "layout": etabs_section.layout_dict(layouts[x["candidate"]]), "steel_kg": round(x["cost"], 1)})
+    return {"found": True, "groups": groups, "total_steel_kg": round(g["total_cost"], 1), "stories": order}
+
+
+def _combos_of(etabs_path: str, pier: str) -> list[str]:
+    combos = sorted({f["combo"] for f in _forces(etabs_path, pier)})
+    if not combos:
+        raise ValueError(f"no hay combinaciones de {pier} en {Path(etabs_path).name}")
+    return combos
+
+
+@mcp.tool()
+def export_memoria(
+    out_path: str, project: str, cdb_path: str, etabs_path: str, pier: str, story: str, hm: float,
+    sign: Sign, delta_u: float | None = None, r: float = 6.0, bar: str = '3/8"',
+    z_bottom_m: float | None = None, two_stories_m: float | None = None, approval_id: int | None = None,
+    base_story: str | None = None,
+) -> dict:
+    """Design report (Excel): section, P-M check, shear and boundary elements, every article
+    applied with its verification status, run ids and fingerprints, and the engineer's signed
+    approval when approval_id is given (otherwise it is marked SIN APROBAR). All numbers come
+    from the engine tools, each of which records its own run."""
+    wall = read_wall(cdb_path)
+    checks = check_wall(cdb_path, etabs_path, pier=pier, sign=sign)
+    shear = design_shear(cdb_path, etabs_path, story=story, hm=hm, pier=pier, sign=sign, r=r, bar=bar,
+                         z_bottom_m=z_bottom_m, two_stories_m=two_stories_m, base_story=base_story)
+    boundary = None if delta_u is None else check_boundary_elements(
+        cdb_path, etabs_path, story=story, delta_u=delta_u, hm=hm, pier=pier, sign=sign)
+    traced = [("check_wall", checks), ("design_shear", shear), ("check_boundary_elements", boundary)]
+    traced = [(t, x) for t, x in traced if x is not None]
+    articles = {a["code"]: a for _, x in traced for a in runs.get(x["run_id"])["articles"]}
+    approval = approvals.require(approval_id, cdb_path) if approval_id is not None else None
+    stories = etabs_section.stories(cdb_path) if cdb_path.lower().endswith(".json") else [story]
+    path = memoria.write_memoria(
+        out_path, project={"name": project, "pier": pier, "story_group": dxf.level_title(pier, stories)},
+        wall=wall, checks=checks, shear=shear, boundary=boundary, articles=list(articles.values()),
+        runs=[{"tool": t, "run_id": x["run_id"], "fingerprint": x["fingerprint"]} for t, x in traced],
+        approval=approval,
+    )
+    return {"path": str(path), "runs": [x["run_id"] for _, x in traced], "approved": approval is not None,
+            "unverified_articles": sum(1 for a in articles.values() if not a.get("verified"))}
 
 
 def main() -> None:

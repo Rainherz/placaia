@@ -23,6 +23,8 @@ class Wall:
     bars: list[dict]
     material: dict
     polygon: list[tuple[float, float]] = field(default_factory=list)
+    web: float | None = None  # in-plane shear web thickness (cm) when it is not the thinnest strip
+    cores: list[dict] = field(default_factory=list)  # confined cores {x, y, w, h} (cm), for drawings
 
     def section(self) -> dict:
         return {"rects": self.rects, "bars": self.bars}
@@ -36,7 +38,7 @@ class Wall:
         for b in self.bars:
             new = replace.get(b["designation"])
             bars.append({**b, "designation": new, "area": REBAR[new][1]} if new else dict(b))
-        return Wall(rects=self.rects, bars=bars, material=self.material, polygon=self.polygon)
+        return Wall(rects=self.rects, bars=bars, material=self.material, polygon=self.polygon, web=self.web, cores=self.cores)
 
     @property
     def steel_area(self) -> float:

@@ -1,0 +1,229 @@
+"""Wall sections built from ETABS wall panels: exact geometry for known L/T/rectangular shapes,
+bar layout from the engineer's parameters, and a section file every engine tool can read."""
+
+import pytest
+
+from placaia import etabs_section as es
+from placaia import mcp_server as srv
+from placaia.etabs_section import Layout, Segment
+
+LAYOUT = Layout(core_bar='3/4"', core_length=60, core_spacing=15, web_bar='3/8"', web_spacing=20, cover=6)
+
+
+def test_meshed_panels_merge_into_one_wall_and_a_rectangle_is_exact():
+    panels = [Segment((0, 0), (0, 100), 25), Segment((0, 100), (0, 200), 25), Segment((0, 300), (0, 200), 25)]
+    assert es.merge(panels) == [Segment((0, 0), (0, 300), 25)]
+    wall = es.build_wall(panels, axis_angle=0, fc_mpa=20.59, fy_kg_cm2=4200, layout=LAYOUT)
+    # axis 0°: local 2 = global X, so a wall along global Y lies across the section (x).
+    assert wall.rects == [{"x": 0.0, "y": 0.0, "w": 300.0, "h": 25.0}]
+    assert wall.material == {"fc": pytest.approx(210.0, abs=0.1), "fy": 4200}
+
+
+def test_axis_angle_puts_the_wall_length_along_section_y():
+    wall = es.build_wall([Segment((0, 0), (0, 300), 25)], axis_angle=90, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+    assert wall.rects == [{"x": 0.0, "y": 0.0, "w": 25.0, "h": 300.0}]
+    assert wall.web == 25.0
+    assert sorted(wall.polygon) == [(0, 0), (0, 300), (25, 0), (25, 300)]
+
+
+def test_l_corner_is_filled_once():
+    segs = [Segment((0, 0), (0, 300), 30), Segment((0, 0), (200, 0), 30)]
+    wall = es.build_wall(segs, axis_angle=90, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+    assert wall.concrete_area == pytest.approx(30 * 315 + 30 * 215 - 30 * 30)
+    assert len(wall.polygon) == 6
+
+
+def test_t_joint_does_not_double_count_the_flange():
+    segs = [Segment((-150, 0), (150, 0), 25), Segment((0, 0), (0, 400), 30)]
+    wall = es.build_wall(segs, axis_angle=90, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+    assert wall.concrete_area == pytest.approx(300 * 25 + 30 * (400 - 12.5))
+    assert len(wall.polygon) == 8
+
+
+def test_non_orthogonal_walls_are_refused():
+    with pytest.raises(ValueError, match="ortogonal"):
+        es.merge([Segment((0, 0), (100, 50), 25)])
+
+
+def test_bars_follow_the_layout_with_cores_at_ends_and_no_duplicates_at_joints():
+    wall = es.build_wall([Segment((0, 0), (0, 300), 25)], axis_angle=90, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+    ys = sorted({b["y"] for b in wall.bars})
+    assert ys[0] == 6 and ys[-1] == 294  # cover to bar centre
+    assert all(b["x"] in (6.0, 19.0) for b in wall.bars)  # two layers
+    core = [b for b in wall.bars if b["designation"] == '3/4"']
+    assert all(b["y"] <= 60 or b["y"] >= 240 for b in core)
+    assert max(b - a for a, b in zip(ys, ys[1:])) <= 20 + 1e-9
+
+    corner = es.build_wall([Segment((0, 0), (0, 300), 30), Segment((0, 0), (200, 0), 30)],
+                           axis_angle=90, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+    pts = [(b["x"], b["y"]) for b in corner.bars]
+    assert len(pts) == len(set(pts))
+    near = [p for p in pts for q in pts if p < q and abs(p[0] - q[0]) + abs(p[1] - q[1]) < 7.5]
+    assert not near
+
+
+def test_cover_larger_than_half_the_thickness_is_refused():
+    with pytest.raises(ValueError, match="recubrimiento"):
+        es.place_bars([Segment((0, 0), (0, 300), 10)], LAYOUT)
+
+
+def test_unknown_diameter_is_refused():
+    with pytest.raises(ValueError, match="diámetro"):
+        Layout('7/8"', 60, 15, '3/8"', 20)
+
+
+def test_section_file_feeds_every_engine_tool(tmp_path):
+    wall = es.build_wall([Segment((0, 0), (0, 300), 25)], axis_angle=90, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+    path = es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1"})
+    loaded = es.load(path)
+    assert loaded.rects == wall.rects and loaded.bars == wall.bars and loaded.web == 25.0
+
+    forces = tmp_path / "f.csv"
+    forces.write_text("Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3\n"
+                      "N1,PX,Comb1,Bottom,-50,5,0,0,0,20\n", encoding="utf-8")
+    r = srv.check_wall(str(path), str(forces), pier="PX")
+    assert r["passes"] is True and r["combinations"] == 1 and 0 < r["max_demand_capacity"] < 1
+    assert srv.read_wall(str(path))["steel_area_cm2"] == pytest.approx(wall.steel_area, abs=0.01)
+
+
+def test_check_wall_covers_only_the_story_group_of_the_section(tmp_path):
+    wall = es.build_wall([Segment((0, 0), (0, 300), 25)], axis_angle=90, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+    path = str(es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1", "N2"]}))
+    forces = tmp_path / "f.csv"
+    forces.write_text("Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3\n"
+                      "N1,PX,Comb1,Bottom,-50,5,0,0,0,20\n"
+                      "N2,PX,Comb1,Bottom,-40,5,0,0,0,15\n"
+                      "N3,PX,Comb1,Bottom,-9000,5,0,0,0,9000\n", encoding="utf-8")
+    r = srv.check_wall(path, str(forces), pier="PX")
+    assert r["stories"] == ["N1", "N2"] and r["combinations"] == 2 and r["passes"] is True
+    assert srv.check_wall(path, str(forces), pier="PX", stories=["N2"])["stories"] == ["N2"]
+    with pytest.raises(ValueError, match="no para"):
+        srv.check_wall(path, str(forces), pier="PX", stories=["N3"])
+
+
+def test_cdb_sections_keep_checking_every_story_unless_filtered():
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "fixtures" / "p1a" / "source"
+    cdb, xlsx = str(src / "P1A.CDB"), str(src / "diseno_P1A.xlsx")
+    assert srv.check_wall(cdb, xlsx, pier="P1a")["combinations"] == 90
+    only = srv.check_wall(cdb, xlsx, pier="P1a", stories=["N1"])
+    assert only["stories"] == ["N1"] and only["combinations"] == 18
+
+
+def test_a_story_group_with_different_geometry_is_refused():
+    a = ([Segment((0, 0), (0, 300), 25)], 90.0, 21.0)
+    es.require_same(*a, ([Segment((0, 0), (0, 150), 25), Segment((0, 150), (0, 300), 25)], 90.0, 21.0), "N1", "N2")
+    with pytest.raises(ValueError, match="difiere"):
+        es.require_same(*a, ([Segment((0, 0), (0, 300), 20)], 90.0, 21.0), "N1", "N4")
+
+
+def test_shear_tool_limits_amplification_to_the_critical_height(tmp_path):
+    wall = es.build_wall([Segment((0, 0), (0, 600), 30)], axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=LAYOUT)
+    path = str(es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1", "N3"]}))
+    forces = tmp_path / "f.csv"
+    forces.write_text("Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3\n"
+                      "N1,PX,Comb1,Bottom,-300,80,0,0,0,400\n"
+                      "N3,PX,Comb1,Bottom,-200,60,0,0,0,150\n", encoding="utf-8")
+    base = srv.design_shear(path, str(forces), story="N1", hm=20, pier="PX", r=4.86, z_bottom_m=0.0, two_stories_m=5.5)
+    high = srv.design_shear(path, str(forces), story="N3", hm=20, pier="PX", r=4.86, z_bottom_m=11.0, two_stories_m=5.5)
+    assert base["amplified"] and base["amplification"] > 1 and base["critical_height"] == pytest.approx(6.0)
+    assert not high["amplified"] and high["amplification"] == 1.0 and high["vu"] == pytest.approx(60.0)
+    legacy = srv.design_shear(path, str(forces), story="N3", hm=20, pier="PX", r=4.86)
+    assert legacy["amplified"] and legacy["vu"] > 60.0
+
+
+def test_cores_are_stored_and_drawn_with_ties_callouts_and_level_title(tmp_path):
+    import ezdxf
+
+    from placaia import dxf
+
+    segs = [Segment((0, 0), (0, 300), 30), Segment((0, 0), (200, 0), 30)]
+    wall = es.build_wall(segs, axis_angle=90, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+    assert len(wall.cores) == 4  # each wall longer than two cores: one core per end
+    path = es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1", "N2", "N3"]})
+    assert es.load(path).cores == wall.cores
+
+    out = srv.export_dxf(str(path), str(tmp_path / "w.dxf"), "PX", ties_bar='3/8"', ties_spacing=10)
+    assert out["title"] == "PLACA PX (1er @ 3er NIVEL)" and out["cores"] == 4
+    msp = ezdxf.readfile(tmp_path / "w.dxf").modelspace()
+    assert len(msp.query('LWPOLYLINE[layer=="ESTRIBOS"]')) == 4
+    texts = [t.dxf.text for t in msp.query("TEXT")]
+    assert "PLACA PX (1er @ 3er NIVEL)" in texts
+    assert any('+ []Ø3/8"' in t and t.endswith("@ .10") and 'Ø3/4"' in t for t in texts)
+    with pytest.raises(ValueError, match="ties"):
+        srv.export_dxf(str(path), str(tmp_path / "x.dxf"), "PX", ties_spacing=10)  # spacing without a bar
+
+
+@pytest.mark.parametrize("stories, title", [
+    (["N1", "N2", "N3"], "PLACA P1 (1er @ 3er NIVEL)"), (["N7", "N12"], "PLACA P1 (7mo @ 12vo NIVEL)"),
+    (["N2"], "PLACA P1 (2do NIVEL)"), (["Base"], "PLACA P1"),
+])
+def test_level_titles_use_office_ordinals(stories, title):
+    from placaia import dxf
+
+    assert dxf.level_title("P1", stories) == title
+
+
+def test_shear_uses_the_base_factor_inside_the_critical_height(tmp_path):
+    wall = es.build_wall([Segment((0, 0), (0, 600), 30)], axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=LAYOUT)
+    path = str(es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1", "N2"]}))
+    forces = tmp_path / "f.csv"
+    forces.write_text("Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3\n"
+                      "N1,PX,Comb1,Bottom,-300,80,0,0,0,900\n"
+                      "N2,PX,Comb1,Bottom,-250,70,0,0,0,100\n", encoding="utf-8")
+    kw = dict(hm=20, pier="PX", r=4.86, z_bottom_m=3.0, two_stories_m=5.5)
+    own = srv.design_shear(path, str(forces), story="N2", **kw)
+    based = srv.design_shear(path, str(forces), story="N2", base_story="N1", **kw)
+    base_n1 = srv.design_shear(path, str(forces), story="N1", **{**kw, "z_bottom_m": 0.0})
+    assert own["amplification"] == pytest.approx(4.86)  # N2's own Mn/Mua, capped at R
+    assert based["amplification"] == pytest.approx(base_n1["amplification"])
+    assert based["amplification"] < own["amplification"] and based["base"]["story"] == "N1"
+    assert based["vu"] == pytest.approx(70 * based["amplification"])
+    with pytest.raises(ValueError, match="piso base"):
+        srv.design_shear(path, str(forces), story="N2", base_story="N9", **kw)
+
+
+def test_each_core_gets_its_own_engine_designed_ties(tmp_path):
+    import ezdxf
+
+    segs = [Segment((0, 0), (0, 400), 40), Segment((0, 0), (200, 0), 20)]  # thick web, thin flange
+    wall = es.build_wall(segs, axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200,
+                         layout=Layout('1"', 80, 15, '3/8"', 20, cover=5))
+    path = es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1"]})
+    out = srv.export_dxf(str(path), str(tmp_path / "w.dxf"), "PX", ties_bar='3/8"')
+    conf = out["confinement"]
+    assert len(conf) == len(wall.cores) and all(c["run_id"] for c in conf if c["s"] is not None)
+    by_b = {c["b"]: c["s"] for c in conf if c["s"] is not None}
+    assert by_b[40.0] >= by_b[20.0]  # wider core, larger (or equal) tie spacing
+    labels = [t.dxf.text for t in ezdxf.readfile(tmp_path / "w.dxf").modelspace().query("TEXT") if "[]Ø3/8" in t.dxf.text]
+    assert len({lbl.split("@")[-1] for lbl in labels}) >= 2  # different spacings drawn per core
+    assert isinstance(out["cores_failing_hx"], list)
+
+
+def test_crossties_are_the_fewest_that_keep_supported_bars_within_hx_max():
+    supported, closer = srv._supported_stations([0, 15, 30, 45, 60, 75, 90], hx_max=20)
+    assert supported == [0, 15, 30, 45, 60, 75, 90] and not closer  # 15 cm bars, 20 cm limit: tie all
+    supported, closer = srv._supported_stations([0, 10, 20, 30, 40], hx_max=20)
+    assert supported == [0, 20, 40] and not closer  # every other bar
+    supported, closer = srv._supported_stations([0, 15, 30], hx_max=13.3)
+    assert closer  # bars 15 cm apart can never meet 13.3 cm: needs closer bars
+    assert srv._supported_stations([0, 12], hx_max=13.3) == ([0, 12], False)
+
+
+def test_cores_get_crossties_drawn_and_flagged_when_bars_must_be_closer(tmp_path):
+    import ezdxf
+
+    segs = [Segment((0, 0), (0, 400), 30), Segment((0, 0), (200, 0), 20)]
+    wall = es.build_wall(segs, axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=Layout('1"', 90, 15, '3/8"', 20, cover=5))
+    path = es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1"]})
+    out = srv.export_dxf(str(path), str(tmp_path / "w.dxf"), "PX", ties_bar='3/8"')
+    by_b = {}
+    for c in out["confinement"]:
+        if c["s"] is not None:
+            by_b.setdefault(c["b"], []).append(c)
+    assert all(c["hx_ok"] and c["crossties"] > 0 for c in by_b[30.0])  # 30 cm cores: crossties fix hx
+    assert all(c["needs_closer_bars"] for c in by_b[20.0])  # 20 cm cores: 15 cm bars exceed 13.3 cm
+    assert set(out["cores_needing_closer_bars"]) == {c["core"] for c in by_b[20.0]}
+    ties_layer = ezdxf.readfile(tmp_path / "w.dxf").modelspace().query('LWPOLYLINE[layer=="ESTRIBOS"]')
+    assert len(ties_layer) > len(wall.cores)  # hoops plus crossties

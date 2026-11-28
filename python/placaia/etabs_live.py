@@ -1,0 +1,185 @@
+"""Live ETABS adapter (Windows, ETABS v22+ running). Read-only: it never edits the model.
+
+It reads the analysed "Pier Forces" table from the open model and writes a CSV snapshot in the
+same layout as the table the engineer exports by hand, so every engine tool, and the approval
+fingerprint, work on a file. The engineer chooses which combinations to export; this adapter
+never decides which ones govern.
+"""
+
+from __future__ import annotations
+
+import csv
+import math
+from pathlib import Path
+
+TONF = 9806.65  # N
+# ETABS eUnits -> (newtons per force unit, millimetres per length unit). Temperature is irrelevant.
+UNITS = {
+    1: (4.4482216152605, 25.4), 2: (4.4482216152605, 304.8), 3: (4448.2216152605, 25.4),
+    4: (4448.2216152605, 304.8), 5: (1000.0, 1.0), 6: (1000.0, 1000.0), 7: (9.80665, 1.0),
+    8: (9.80665, 1000.0), 9: (1.0, 1.0), 10: (1.0, 1000.0), 11: (TONF, 1.0), 12: (TONF, 1000.0),
+    13: (1000.0, 10.0), 14: (9.80665, 10.0), 15: (1.0, 10.0), 16: (TONF, 10.0),
+}
+HEADER = ["Story", "Pier", "Output Case", "Location", "P", "V2", "V3", "T", "M2", "M3"]
+TABLE = "Pier Forces"
+
+
+def connect():
+    """Attach to the running ETABS instance and return its SapModel."""
+    import comtypes.client as cc
+
+    try:
+        return cc.GetActiveObject("CSI.ETABS.API.ETABSObject").SapModel
+    except OSError as e:  # COMError derives from OSError on comtypes
+        raise RuntimeError("ETABS no está abierto (o no expone su API)") from e
+
+
+def status(model) -> dict:
+    """Open model, ETABS version, units and whether analysis results exist."""
+    return {
+        "model": model.GetModelFilename(True),
+        "version": model.GetVersion()[0],
+        "units": model.GetPresentUnits(),
+        "analysed": bool(model.GetModelIsLocked()),
+        "piers": list(_names(model.PierLabel.GetNameList())),
+        "stories": list(_names(model.Story.GetNameList())),
+        "combos": list(_names(model.RespCombo.GetNameList())),
+    }
+
+
+def read_pier_forces(model, combos: list[str], piers: list[str] | None = None) -> list[dict]:
+    """Rows in tonf and tonf·m with ETABS signs (P < 0 in compression), like the exported table."""
+    if not combos:
+        raise ValueError("elige al menos una combinación (las decide el ingeniero)")
+    if not model.GetModelIsLocked():
+        raise RuntimeError("el modelo no tiene resultados: ejecuta el análisis en ETABS")
+    units = model.GetPresentUnits()
+    if units not in UNITS:
+        raise ValueError(f"unidades de ETABS desconocidas: {units}")
+    n_per, mm_per = UNITS[units]
+    to_t, to_tm = n_per / TONF, n_per * mm_per / (TONF * 1000.0)
+
+    known = set(_names(model.RespCombo.GetNameList()))
+    missing = [c for c in combos if c not in known]
+    if missing:
+        raise ValueError(f"combinaciones inexistentes en el modelo: {missing}")
+    _check(model.DatabaseTables.SetLoadCasesSelectedForDisplay([]), "deseleccionar casos")
+    _check(model.DatabaseTables.SetLoadCombinationsSelectedForDisplay(list(combos)), "seleccionar combinaciones")
+
+    r = model.DatabaseTables.GetTableForDisplayArray(TABLE, [], "All")
+    _check(r[-1], f"leer la tabla {TABLE}")
+    fields, n, data = list(r[2]), r[3], r[4]
+    col = {f: i for i, f in enumerate(fields)}
+    for f in ("Story", "Pier", "OutputCase", "Location", "P", "V2", "V3", "T", "M2", "M3"):
+        if f not in col:
+            raise ValueError(f"la tabla {TABLE} no trae la columna {f}: {fields}")
+    width = len(fields)
+    wanted = set(piers) if piers else None
+    out = []
+    for i in range(n):
+        row = data[i * width:(i + 1) * width]
+        get = lambda f: row[col[f]]  # noqa: E731
+        if wanted is not None and get("Pier") not in wanted:
+            continue
+        step = get("StepType") if "StepType" in col else ""
+        combo = get("OutputCase") + (f" {step}" if step in ("Max", "Min") else "")
+        out.append({
+            "story": get("Story"), "pier": get("Pier"), "combo": combo, "location": get("Location"),
+            **{k: _num(get(k.upper())) * to_t for k in ("p", "v2", "v3")},
+            **{k: _num(get(k.upper())) * to_tm for k in ("t", "m2", "m3")},
+        })
+    return out
+
+
+def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
+    """Total pier height hm (m) and the largest elastic displacement (cm) of its top joints along
+    the pier length (local 2) for one load case or combination. Read-only.
+
+    The value is elastic, straight from the analysis: turning it into the design displacement
+    (E.030 factor on R) is the engineer's decision, as is the choice of case."""
+    if not model.GetModelIsLocked():
+        raise RuntimeError("el modelo no tiene resultados: ejecuta el análisis en ETABS")
+    mm = UNITS[model.GetPresentUnits()][1]
+    st = model.Story.GetStories_2()
+    base, names, elev = st[0], list(st[2]), list(st[3])
+    pts: dict[str, float] = {}
+    floors = set()
+    for a in model.AreaObj.GetNameList()[1]:
+        if model.AreaObj.GetPier(a)[0] != pier:
+            continue
+        floors.add(model.AreaObj.GetLabelFromName(a)[1])
+        for q in model.AreaObj.GetPoints(a)[1]:
+            pts[q] = model.PointObj.GetCoordCartesian(q)[2]
+    if not pts:
+        raise ValueError(f"el pier {pier} no tiene muros")
+    z_top, z_bot = max(pts.values()), min(pts.values())
+    top = sorted(q for q, z in pts.items() if abs(z - z_top) < 1e-6 * max(1.0, abs(z_top)) + 1e-3)
+
+    setup = model.Results.Setup
+    _check(setup.DeselectAllCasesAndCombosForOutput(), "limpiar la selección de resultados")
+    if _ret(setup.SetCaseSelectedForOutput(output)) != 0 and _ret(setup.SetComboSelectedForOutput(output)) != 0:
+        raise ValueError(f"{output!r} no es un caso ni una combinación del modelo")
+    t = model.DatabaseTables.GetTableForDisplayArray("Pier Section Properties", [], "All")
+    f, w, d = list(t[2]), len(t[2]), t[4]
+    angle = next(_num(d[i * w + f.index("AxisAngle")]) for i in range(t[3]) if d[i * w + f.index("Pier")] == pier)
+    c, s_ = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    best, at = 0.0, None
+    for q in top:
+        r = model.Results.JointDispl(q, 0)
+        _check(r[-1], f"leer el desplazamiento del nudo {q}")
+        for k in range(r[0]):
+            u = abs(r[6][k] * c + r[7][k] * s_) * mm / 10  # cm along local 2
+            if u > best:
+                best, at = u, {"joint": q, "step": r[4][k]}
+    top_story = max(floors, key=lambda n: elev[names.index(n)])
+    # Story bottoms and tops above the wall base (m), lowest first.
+    order = sorted(floors, key=lambda n: elev[names.index(n)])
+    levels = {}
+    for n in order:
+        k = names.index(n)
+        bottom = elev[k - 1] if k > 0 else base  # GetStories_2 lists stories bottom-up with their top elevation
+        levels[n] = [round((bottom - z_bot) * mm / 1000, 6), round((elev[k] - z_bot) * mm / 1000, 6)]
+    return {
+        "pier": pier, "output": output, "axis_angle": angle,
+        "hm_m": (z_top - z_bot) * mm / 1000, "base_m": z_bot * mm / 1000, "top_story": top_story,
+        "top_elastic_displacement_cm": best, "at": at, "model_base_m": base * mm / 1000,
+        "stories_m": levels,
+        "two_stories_m": levels[order[1]][1] if len(order) > 1 else levels[order[0]][1],
+        "note": "desplazamiento elástico del análisis; el factor de la E.030 para δu lo fija el ingeniero",
+    }
+
+
+def _ret(r) -> int:
+    return r[-1] if isinstance(r, (list, tuple)) else r
+
+
+def write_csv(rows: list[dict], out: str | Path) -> Path:
+    """Write rows in the exported-table layout that `etabs.read_pier_forces` reads back."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(HEADER)
+        for r in rows:
+            w.writerow([r["story"], r["pier"], r["combo"], r["location"],
+                        *(repr(r[k]) for k in ("p", "v2", "v3", "t", "m2", "m3"))])
+    return out
+
+
+def _num(text: str) -> float:
+    """Table cells use the Windows locale: '-50390,2', '1.234,5' or '1,234.5'."""
+    s = str(text).strip().replace(" ", "").replace(" ", "")
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+    return float(s.replace(",", "."))
+
+
+def _names(ret) -> tuple:
+    return tuple(ret[1] or ()) if ret[0] else ()
+
+
+def _check(ret, what: str) -> None:
+    if isinstance(ret, (list, tuple)):  # comtypes returns [by-ref outputs..., return code]
+        ret = ret[-1]
+    if ret != 0:
+        raise RuntimeError(f"ETABS falló al {what} (código {ret})")
