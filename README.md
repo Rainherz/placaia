@@ -95,10 +95,11 @@ Trazabilidad:
 - **Artículos.** El registro de artículos (E.060 y E.030) los reporta con `verified: false` hasta contrastarlos con el texto oficial.
 - **Espectro.** El espectro E.030 del motor (`core.spectrum`) reproduce el del ingeniero, incluida la rama de periodos cortos.
 
+- **Flexocompresión biaxial** (`check_wall_biaxial`): eje neutro en cualquier ángulo, con el bloque de Whitney recortado exacto contra cada rectángulo. Coincide con los diagramas uniaxiales en ±1 % sobre los ejes, y `design_pier` exige que cumpla.
+
 Límites actuales:
 
-- Secciones ortogonales; P2 y P3a–c se omiten con el motivo.
-- Flexión verificada por eje (no superficie biaxial).
+- Secciones ortogonales en los ejes del pier. Los muros inclinados alineados con su eje sí se diseñan; P2 y P3a–c se omiten con el motivo.
 - Revit solo vía IFC.
 
 ## Qué falta
