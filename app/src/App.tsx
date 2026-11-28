@@ -83,6 +83,7 @@ export default function App() {
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [locks, setLocks] = useState<Zone[]>([]); // zones the engineer asked the engine to keep
   const [coreLength, setCoreLength] = useState<number | null>(null); // equal core length asked (cm)
+  const [baseline, setBaseline] = useState<Analysis | null>(null); // analysis of the layout before the proposal
   const [showProposed, setShowProposed] = useState(true); // preview the pending proposal in the main view
   const [redesignBusy, setRedesignBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -236,7 +237,7 @@ export default function App() {
   };
 
   // The conversation and any approval belong to one sign convention; changing it starts over.
-  useEffect(() => { setChat([]); setApproved(null); setProposal(null); setLocks([]); setCoreLength(null); }, [sign]);
+  useEffect(() => { setChat([]); setApproved(null); setProposal(null); setLocks([]); setCoreLength(null); setBaseline(null); }, [sign]);
 
   // Engine layout revisions: propose, apply (the project takes the new bars) or go back.
   const redesignStep = async (work: () => Promise<void>) => {
@@ -246,6 +247,7 @@ export default function App() {
   /** Ask the engine for a layout; the main view previews it until the engineer decides. */
   const requestProposal = async (options: RedesignOptions) => {
     const p = await api.proposeRedesign(sign!, options);
+    setBaseline(analysis); // the layout in use now: what the proposal would replace
     setProposal(p);
     setShowProposed(true);
     setPicked(null);
@@ -262,9 +264,10 @@ export default function App() {
     setPicked(null);
     setAnalysis(await api.analyze(sign!));
     setProposal((r) => (r ? { ...r, revision: { ...r.revision, applied: apply } } : r));
+    if (!apply) setBaseline(null); // back to the original: nothing to compare
   });
   // Rejecting keeps the revision in the log (never applied) and goes back to the current layout.
-  const rejectProposal = () => { setProposal(null); setPicked(null); };
+  const rejectProposal = () => { setProposal(null); setBaseline(null); setPicked(null); };
 
   useEffect(() => {
     if (step === "approval") api.listApprovals().then(setHistory, fail);
@@ -291,6 +294,8 @@ export default function App() {
   // While a proposal is pending the main view can show it instead of the current layout.
   const previewing = !!(proposal && !proposal.revision.applied && showProposed);
   const shownAnalysis = previewing ? proposal!.analysis_after : analysis;
+  // The original curve stays visible behind the proposal (pending or accepted) for comparison.
+  const comparing = !!(baseline && proposal && (previewing || proposal.revision.applied));
   const shownWall = project && previewing ? { ...project.wall, section: proposal!.revision.section_after } : project?.wall;
   const governing = shownAnalysis
     ? shownAnalysis.checks.reduce((best, c, i, all) => (dcOf(c) > dcOf(all[best]) ? i : best), 0)
@@ -422,10 +427,11 @@ export default function App() {
                   <button aria-pressed={axis === "weak"} onClick={() => setAxis("weak")}>90° · M2</button>
                 </div>
               </div>
-              {shownAnalysis && <InteractionChart diagram={shownAnalysis[axis]} rows={shownAnalysis.checks} axis={axis} selected={shownIndex} onSelect={setPicked} />}
+              {shownAnalysis && <InteractionChart diagram={shownAnalysis[axis]} compare={comparing ? baseline![axis] : null} rows={shownAnalysis.checks} axis={axis} selected={shownIndex} onSelect={setPicked} />}
               <p className="chart-key">
                 <span className="k k-design" />Diseño φPn–φMn
                 <span className="k k-nominal" />Nominal
+                {comparing && <><span className="k k-compare" />Armado original</>}
                 <span className="k k-fail" />Fuera del diagrama
               </p>
             </section>

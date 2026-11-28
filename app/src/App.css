@@ -671,3 +671,7 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
 .tool-log .tool { margin: 4px 0 0 12px; }
 .core-length { flex-direction: column; align-items: flex-start; gap: 4px; }
 .core-length input { width: 120px; font: 13px var(--font-mono); padding: 5px 8px; background: var(--paper); color: var(--ink); border: 1px solid var(--rule); }
+
+/* original layout's design curve behind a proposal */
+.curve-compare { fill: color-mix(in srgb, #f5c542 7%, transparent); stroke: #c99a1a; stroke-width: 1.6; stroke-dasharray: 7 4; }
+.k-compare { border-top: 2px dashed #c99a1a; }
