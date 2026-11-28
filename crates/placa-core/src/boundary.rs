@@ -45,11 +45,6 @@ pub fn boundary_length(c: f64, lm: f64) -> f64 {
     (c - 0.1 * lm).max(c / 2.0)
 }
 
-/// Web thickness: width of the rectangle that runs furthest along the wall length.
-fn web_thickness(sec: &Section) -> f64 {
-    sec.rects.iter().max_by(|a, b| a.h.total_cmp(&b.h)).map_or(0.0, |r| r.w)
-}
-
 pub fn check_boundaries(
     sec: &Section,
     mat: &Material,
@@ -69,7 +64,7 @@ pub fn check_boundaries(
     let c_lim = c_limit(lm, input.delta_u, input.hm);
     let zone = 0.15 * lm;
     let rho_min = crate::confinement::rho_min_end(mat);
-    let web = web_thickness(sec);
+    let web = sec.web_thickness();
 
     [End::Low, End::High]
         .into_iter()

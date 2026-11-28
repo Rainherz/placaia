@@ -64,6 +64,18 @@ impl Section {
 }
 
 impl Section {
+    /// Web thickness (cm): width of the rectangle that runs furthest along the wall length.
+    pub fn web_thickness(&self) -> f64 {
+        self.rects.iter().max_by(|a, b| a.h.total_cmp(&b.h)).map_or(0.0, |r| r.w)
+    }
+
+    /// Wall length lm (cm): extent along y.
+    pub fn length(&self) -> f64 {
+        let lo = self.rects.iter().map(|r| r.y).fold(f64::INFINITY, f64::min);
+        let hi = self.rects.iter().map(|r| r.y + r.h).fold(f64::NEG_INFINITY, f64::max);
+        hi - lo
+    }
+
     /// Second moment of area (cm⁴) about the gross centroid, for bending along y (`strong`) or x.
     pub fn inertia(&self, strong: bool) -> f64 {
         let p = self.props();

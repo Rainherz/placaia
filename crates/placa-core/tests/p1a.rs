@@ -143,3 +143,31 @@ fn in_plane_shear_n1_governing_combo() {
     assert_eq!(r.spacing, 15.0);
     assert!(r.within_max_strength);
 }
+
+#[test]
+fn rebar_table_uses_peruvian_bars() {
+    use placa_core::rebar;
+    assert_eq!(rebar::area("1\""), Some(5.10));
+    assert_eq!(rebar::diameter("3/8\""), Some(0.95));
+    assert_eq!(rebar::area("7/8\""), None);
+}
+
+#[test]
+fn wall_shear_picks_the_governing_combination_of_the_story() {
+    use placa_core::shear::{design_wall, WallShearParams};
+    let (sec, mat) = p1a();
+    let forces: Vec<PierForce> = load("pier_forces.json");
+    let params = WallShearParams { story: "N1".into(), hm: 37.25, r: 6.0, bar: "3/8\"".into(), layers: 2 };
+    let w = design_wall(&sec, &mat, &forces, SignConvention::AsExported, &params).unwrap();
+    assert_eq!(w.governing.story, "N1");
+    let max_v2 = forces.iter().filter(|f| f.story == "N1").map(|f| f.v2.abs()).fold(0.0, f64::max);
+    assert_eq!(w.governing.v2.abs(), max_v2);
+    assert!((w.result.vu - 345.0).abs() < 2.0, "Vu {}", w.result.vu);
+    assert_eq!(w.result.spacing, 15.0);
+    assert!((w.lm - 5.95).abs() < 1e-9 && (w.thickness - 30.0).abs() < 1e-9);
+
+    let missing = WallShearParams { story: "N9".into(), ..params.clone() };
+    assert!(design_wall(&sec, &mat, &forces, SignConvention::AsExported, &missing).is_err());
+    let bad_bar = WallShearParams { bar: "7/8\"".into(), ..params };
+    assert!(design_wall(&sec, &mat, &forces, SignConvention::AsExported, &bad_bar).is_err());
+}

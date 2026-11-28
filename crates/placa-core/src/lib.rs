@@ -6,5 +6,6 @@ pub mod boundary;
 pub mod check;
 pub mod confinement;
 pub mod interaction;
+pub mod rebar;
 pub mod section;
 pub mod shear;

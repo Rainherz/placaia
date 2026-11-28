@@ -1,11 +1,13 @@
 // Backend access. The desktop app calls the Rust commands. The bundled P1A example (also used in a
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Analysis, Project, Sign } from "./types";
+import type { Analysis, BoundaryParams, EndCheck, Project, ShearParams, Sign, WallShear } from "./types";
 
 export const desktop = isTauri();
 
-type Demo = { project: Project; analyses: Record<Sign, Analysis> };
+type PerSign = { analysis: Analysis; shear: WallShear; boundary: EndCheck[] };
+type Demo = { project: Project; example: { shear: ShearParams; boundary: BoundaryParams }; signs: Record<Sign, PerSign> };
+
 let demo: Promise<Demo> | null = null;
 let usingDemo = false;
 const loadDemo = () =>
@@ -13,6 +15,9 @@ const loadDemo = () =>
     if (!r.ok) throw new Error("No se encontraron los archivos de ejemplo.");
     return r.json() as Promise<Demo>;
   }));
+const demoMode = () => usingDemo || !desktop;
+
+export const isDemo = demoMode;
 
 export async function pickFile(title: string, extensions: string[]): Promise<string | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");
@@ -32,7 +37,31 @@ export async function openDemo(): Promise<Project> {
   return project;
 }
 
+/** Example inputs (from the office template) when running the demo, otherwise null. */
+export async function exampleInputs(): Promise<Demo["example"] | null> {
+  return demoMode() ? (await loadDemo()).example : null;
+}
+
 export async function analyze(sign: Sign): Promise<Analysis> {
-  if (usingDemo || !desktop) return (await loadDemo()).analyses[sign];
+  if (demoMode()) return (await loadDemo()).signs[sign].analysis;
   return invoke<Analysis>("analyze", { sign });
+}
+
+export async function shear(sign: Sign, params: ShearParams): Promise<WallShear> {
+  if (demoMode()) return (await loadDemo()).signs[sign].shear;
+  return invoke<WallShear>("shear", { sign, params });
+}
+
+export async function boundary(sign: Sign, params: BoundaryParams): Promise<EndCheck[]> {
+  if (demoMode()) return (await loadDemo()).signs[sign].boundary;
+  return invoke<EndCheck[]>("boundary", { sign, params });
+}
+
+/** Ask where to save and write the DXF. Returns the path, or null if the engineer cancelled. */
+export async function exportDxf(name: string): Promise<string | null> {
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const path = await save({ title: "Guardar plano DXF", defaultPath: `${name}.dxf`, filters: [{ name: "DXF", extensions: ["dxf"] }] });
+  if (!path) return null;
+  await invoke("export_dxf", { path });
+  return path;
 }

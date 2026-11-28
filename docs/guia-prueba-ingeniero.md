@@ -37,8 +37,13 @@ Anota también:
 - Lo que **te faltó** para dar el diseño por terminado.
 - Cualquier error o mensaje extraño, con una captura de pantalla.
 
+## Corte, elementos de borde y DXF
+
+- En **Resultados**, las pestañas **Corte** y **Elementos de borde** piden **hm** y **δu** de tu modelo: la app nunca los supone.
+- **Exportar DXF** guarda el detalle de la sección (barras, cotas y cuadro de acero). Ábrelo en AutoCAD y compáralo con tu plano.
+- Revisa en especial la **amplificación Mn/Mua del corte**: la app usa la combinación que gobierna en el piso elegido. Dinos si tu criterio es otro.
+
 ## Qué todavía no hace esta versión
 
-- Diseño por corte y elementos de borde en la interfaz. Ya están en el motor de cálculo.
-- Exportar DXF o IFC desde la app.
+- Exportar IFC y dibujar los estribos en el DXF.
 - Asistente de IA y aprobación con firma.

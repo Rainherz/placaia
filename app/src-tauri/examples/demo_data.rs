@@ -1,18 +1,26 @@
 //! Writes app/public/demo/p1a.json: the P1A project analysed with both sign conventions,
 //! so the UI can run in a plain browser (demo mode) with real engine output.
 use placa_core::check::SignConvention;
-use placaia_app_lib::service::{analyze, load_project};
+use placaia_app_lib::service::{analyze, boundary, load_project, shear, BoundaryParams, WallShearParams};
 
 fn main() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let src = format!("{root}/fixtures/p1a/source");
     let p = load_project(&format!("{src}/P1A.CDB"), &format!("{src}/diseno_P1A.xlsx"), None).expect("P1A files");
+    // Example inputs from the office template P1a.xlsx (another model): only for the demo.
+    let sp = WallShearParams { story: "N1".into(), hm: 37.25, r: 6.0, bar: "3/8\"".into(), layers: 2 };
+    let bp = BoundaryParams { story: "N1".into(), location: "Bottom".into(), delta_u: 21.24, hm: 37.25 };
+    let per_sign = |s: SignConvention| {
+        serde_json::json!({
+            "analysis": analyze(&p, s),
+            "shear": shear(&p, s, &sp).unwrap(),
+            "boundary": boundary(&p, s, &bp).unwrap(),
+        })
+    };
     let out = serde_json::json!({
         "project": p,
-        "analyses": {
-            "as_exported": analyze(&p, SignConvention::AsExported),
-            "inverted": analyze(&p, SignConvention::Inverted),
-        }
+        "example": { "shear": sp, "boundary": bp },
+        "signs": { "as_exported": per_sign(SignConvention::AsExported), "inverted": per_sign(SignConvention::Inverted) },
     });
     let path = format!("{root}/app/public/demo/p1a.json");
     std::fs::write(&path, serde_json::to_string(&out).unwrap()).unwrap();

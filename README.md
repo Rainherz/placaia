@@ -64,9 +64,11 @@ CI corre las pruebas **en Windows** en cada push y publica el instalador.
 
 ## Qué falta
 
-- [ ] Paneles de corte y elementos de borde en la app
-- [ ] Exportar DXF/IFC desde la app (hoy solo por CLI o MCP)
+- [x] Paneles de corte y elementos de borde en la app
+- [x] Exportar DXF desde la app (DXF R12 escrito en Rust, sin Python)
+- [ ] Exportar IFC desde la app (hoy solo por CLI o MCP)
 - [ ] Estribos en el DXF
+- [ ] Confirmar con un ingeniero: amplificación Mn/Mua del corte en la base y en la altura crítica (E.060)
 - [ ] Asistente de IA dentro de la app
 - [ ] Aprobación con firma y trazabilidad en SQLite
 - [ ] Probar con más placas además de la P1A

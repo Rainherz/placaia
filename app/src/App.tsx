@@ -1,16 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
 import * as api from "./api";
+import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
 import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
 import { SectionView } from "./components/SectionView";
+import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
 import { TitleBlock } from "./components/TitleBlock";
-import type { Analysis, Axis, Project, Sign } from "./types";
+import type { Analysis, Axis, BoundaryParams, Project, ShearParams, Sign } from "./types";
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
+type Check = "flexure" | "shear" | "boundary";
+const CHECKS: { id: Check; label: string }[] = [
+  { id: "flexure", label: "Flexocompresión" },
+  { id: "shear", label: "Corte" },
+  { id: "boundary", label: "Elementos de borde" },
+];
 
 export default function App() {
   const [step, setStep] = useState<StepId>("files");
@@ -21,6 +29,9 @@ export default function App() {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [axis, setAxis] = useState<Axis>("strong");
   const [error, setError] = useState<string | null>(null);
+  const [check, setCheck] = useState<Check>("flexure");
+  const [example, setExample] = useState<{ shear: ShearParams; boundary: BoundaryParams } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const reachable = useMemo(() => {
     const s = new Set<StepId>(["files"]);
@@ -36,6 +47,8 @@ export default function App() {
     setChoice(null);
     setAnalysis(null);
     setError(null);
+    setCheck("flexure");
+    api.exampleInputs().then(setExample, () => setExample(null));
   };
 
   const fail = (e: unknown) => setError(String(e));
@@ -65,6 +78,19 @@ export default function App() {
     api.openDemo().then(adopt, fail);
   };
 
+  const stories = useMemo(() => [...new Set(project?.forces.map((f) => f.story) ?? [])].sort(), [project]);
+  const demo = example !== null;
+
+  const exportDxf = async () => {
+    if (!project) return;
+    try {
+      const path = await api.exportDxf(project.name);
+      if (path) setNotice(`Plano guardado en ${path}`);
+    } catch (e) {
+      fail(e);
+    }
+  };
+
   useEffect(() => {
     if (step !== "results" || !sign) return;
     let live = true;
@@ -80,6 +106,7 @@ export default function App() {
       </header>
 
       {error && <p className="error" role="alert">{error}</p>}
+      {notice && <p className="notice" role="status">{notice}</p>}
 
       {step === "files" && (
         <FilesStep
@@ -111,6 +138,11 @@ export default function App() {
               <span className="sign-chip">
                 Signo de M: <b>{SIGN_LABEL[sign]}</b>
                 <button className="link" onClick={() => setStep("sign")}>Cambiar signo</button>
+                {api.desktop && !demo ? (
+                  <button className="link" onClick={exportDxf}>Exportar DXF</button>
+                ) : (
+                  <span className="muted" title="Disponible en la app de escritorio con tus archivos">Exportar DXF (escritorio)</span>
+                )}
               </span>
             </div>
             <SectionView wall={project.wall} />
@@ -120,6 +152,27 @@ export default function App() {
             <TitleBlock name={project.name} summary={analysis.summary} sign={sign} fc={project.wall.material.fc} />
           )}
 
+          <div className="checks" role="tablist" aria-label="Verificación">
+            {CHECKS.map((c) => (
+              <button key={c.id} role="tab" aria-selected={check === c.id} onClick={() => setCheck(c.id)}>{c.label}</button>
+            ))}
+          </div>
+
+          {check === "shear" && (
+            <section className="panel panel-wide" role="tabpanel" aria-label="Corte">
+              <h2>Corte en el plano <small>E.060 · φ 0.85</small></h2>
+              <ShearPanel key={`${sign}-${demo}`} stories={stories} initial={example?.shear ?? null} locked={demo} onRun={(p) => api.shear(sign, p)} />
+            </section>
+          )}
+
+          {check === "boundary" && (
+            <section className="panel panel-wide" role="tabpanel" aria-label="Elementos de borde">
+              <h2>Elementos de borde <small>E.060 21.9.7</small></h2>
+              <BoundaryPanel key={`${sign}-${demo}`} stories={stories} fc={project.wall.material.fc} initial={example?.boundary ?? null} locked={demo} onRun={(p) => api.boundary(sign, p)} />
+            </section>
+          )}
+
+          {check === "flexure" && (<>
           <section className="panel panel-table">
             <h2>Combinaciones <small>{project.forces.length} de ETABS</small></h2>
             {analysis && <CombosTable rows={analysis.checks} />}
@@ -140,6 +193,7 @@ export default function App() {
               <span className="k k-fail" />Fuera del diagrama
             </p>
           </section>
+          </>)}
         </main>
       )}
     </div>

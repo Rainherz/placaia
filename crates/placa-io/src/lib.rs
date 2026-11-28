@@ -1,6 +1,7 @@
 //! placa-io: readers for the files an office already has. No ETABS or CSiCOL install needed.
 
 pub mod cdb;
+pub mod dxf;
 pub mod etabs;
 
 #[derive(Debug, thiserror::Error)]

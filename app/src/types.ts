@@ -42,3 +42,19 @@ export interface Summary {
 export interface Analysis { sign: Sign; summary: Summary; strong: Diagram; weak: Diagram; checks: CheckRow[] }
 
 export const dcOf = (c: CheckRow) => Math.max(c.dc_strong, c.dc_weak);
+
+export interface ShearParams { story: string; hm: number; r: number; bar: string; layers: number }
+export interface ShearResult {
+  amplification: number; vu: number; alpha_c: number; vc: number; vs: number; rho_h: number;
+  spacing_required: number; spacing_max: number; spacing: number; within_max_strength: boolean;
+}
+export interface WallShear { governing: PierForce; mn: number; lm: number; thickness: number; result: ShearResult }
+
+export interface BoundaryParams { story: string; location: string; delta_u: number; hm: number }
+export interface EndCheck {
+  end: "low" | "high"; c_max: number; governing: string | null; c_limit: number;
+  needs_by_displacement: boolean; stress_max: number; needs_by_stress: boolean;
+  length: number; rho_end: number; rho_ok: boolean;
+}
+
+export const BARS = ['3/8"', '1/2"', '5/8"', '3/4"', '1"'];

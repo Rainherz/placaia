@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::section::Material;
+use crate::check::{PierForce, SignConvention};
+use crate::interaction::{interaction, Axis};
+use crate::section::{Material, Section};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ShearInput {
@@ -74,4 +76,67 @@ pub fn design_shear(i: &ShearInput) -> ShearResult {
         spacing,
         within_max_strength: vu / PHI <= vn_max,
     }
+}
+
+/// What the engineer provides for the wall-level shear design.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WallShearParams {
+    pub story: String,
+    /// Total wall height hm (m), from the engineer's model.
+    pub hm: f64,
+    /// Seismic reduction factor R.
+    pub r: f64,
+    /// Horizontal bar designation, e.g. `3/8"`.
+    pub bar: String,
+    pub layers: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WallShear {
+    /// Combination with the largest |V2| in the story.
+    pub governing: PierForce,
+    /// Nominal moment capacity at its Pu, from the strong-axis diagram (tonf·m).
+    pub mn: f64,
+    pub lm: f64,
+    pub thickness: f64,
+    pub result: ShearResult,
+}
+
+/// In-plane shear design of one story: picks the governing combination, takes Mn from the
+/// interaction diagram and designs the horizontal steel.
+pub fn design_wall(
+    sec: &Section,
+    mat: &Material,
+    forces: &[PierForce],
+    sign: SignConvention,
+    p: &WallShearParams,
+) -> Result<WallShear, String> {
+    let bar_area = crate::rebar::area(&p.bar).ok_or_else(|| format!("unknown bar diameter {}", p.bar))?;
+    let governing = forces
+        .iter()
+        .filter(|f| f.story == p.story)
+        .max_by(|a, b| a.v2.abs().total_cmp(&b.v2.abs()))
+        .ok_or_else(|| format!("no combinations for story {}", p.story))?
+        .clone();
+    let k = match sign {
+        SignConvention::AsExported => 1.0,
+        SignConvention::Inverted => -1.0,
+    };
+    let m3 = k * governing.m3;
+    let mn = interaction(sec, mat, Axis::Strong).nominal_capacity(-governing.p, if m3 < 0.0 { -1.0 } else { 1.0 });
+    let lm = sec.length() / 100.0;
+    let thickness = sec.web_thickness();
+    let result = design_shear(&ShearInput {
+        vua: governing.v2.abs(),
+        mua: m3.abs(),
+        mn,
+        r: p.r,
+        hm: p.hm,
+        lm,
+        thickness,
+        material: *mat,
+        bar_area,
+        layers: p.layers,
+    });
+    Ok(WallShear { governing, mn, lm, thickness, result })
 }

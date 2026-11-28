@@ -32,6 +32,10 @@ vi.mock("./api", () => ({
   openProject: vi.fn(),
   pickFile: vi.fn(),
   analyze: (sign: Sign) => analyze(sign),
+  exampleInputs: vi.fn(async () => null),
+  shear: vi.fn(),
+  boundary: vi.fn(),
+  exportDxf: vi.fn(),
 }));
 
 const { default: App } = await import("./App");
@@ -73,6 +77,12 @@ describe("guided flow", () => {
     await waitFor(() => expect(screen.getByText("CUMPLE")).toBeTruthy());
     expect(analyze).toHaveBeenCalledWith("inverted");
     expect(step(/Resultados/).getAttribute("aria-current")).toBe("step");
+
+    fireEvent.click(screen.getByRole("tab", { name: "Corte" }));
+    expect(screen.getByRole("tabpanel", { name: "Corte" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Calcular corte" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Elementos de borde" }));
+    expect(screen.getByRole("button", { name: "Verificar bordes" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Cambiar signo/ }));
     expect(step(/Signo de M/).getAttribute("aria-current")).toBe("step");
