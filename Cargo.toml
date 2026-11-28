@@ -1,0 +1,8 @@
+[workspace]
+resolver = "3"
+members = ["crates/placa-core", "crates/placa-io", "crates/placa-py", "app/src-tauri"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"

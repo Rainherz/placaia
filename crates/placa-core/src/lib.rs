@@ -1,0 +1,10 @@
+//! placa-core: deterministic design engine for reinforced-concrete shear walls under E.060.
+//! This crate is the only place where numbers are computed; UIs and LLM tools call into it.
+//! Units in: cm, kg/cm². Units out: tonf and tonf·m.
+
+pub mod boundary;
+pub mod check;
+pub mod confinement;
+pub mod interaction;
+pub mod section;
+pub mod shear;

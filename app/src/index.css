@@ -1,0 +1,56 @@
+/* Drawing-sheet tokens: cool plotting paper, blue-black ink, AutoCAD ACERO red for steel. */
+:root {
+  --paper: #eef0ec;
+  --sheet: #f8f9f6;
+  --ink: #1b2430;
+  --ink-2: #4a5563;
+  --rule: #c7cdc8;
+  --rule-strong: #1b2430;
+  --steel: #d2232a;
+  --capacity: #1f5fae;
+  --pass: #2f7d5b;
+  --hatch: #9aa29c;
+  --focus: #1f5fae;
+
+  --font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --font-body: "Public Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #10151b;
+    --sheet: #161d25;
+    --ink: #e3e7e2;
+    --ink-2: #9ba6b1;
+    --rule: #2c3640;
+    --rule-strong: #c9d0cc;
+    --steel: #ff5a5f;
+    --capacity: #6aa5ff;
+    --pass: #5cc392;
+    --hatch: #3d4852;
+    --focus: #6aa5ff;
+    color-scheme: dark;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root { height: 100%; margin: 0; }
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 14px/1.45 var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+button, select { font: inherit; color: inherit; }
+
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

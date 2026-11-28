@@ -1,0 +1,8 @@
+target/
+.venv/
+out/
+__pycache__/
+*.so
+node_modules/
+dist/
+app/src-tauri/gen/

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "placaia"
+version = "0.1.0"
+description = "AI-assisted design of RC shear walls under the Peruvian E.060 code"
+requires-python = ">=3.10"
+dependencies = ["openpyxl>=3.1", "ezdxf>=1.4", "ifcopenshell>=0.8", "mcp>=2.3,<3"]
+
+[project.scripts]
+placaia = "placaia.cli:main"
+placaia-mcp = "placaia.mcp_server:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "maturin>=1.9,<2"]
+
+[tool.maturin]
+manifest-path = "crates/placa-py/Cargo.toml"
+python-source = "python"
+module-name = "placaia._core"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

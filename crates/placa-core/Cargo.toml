@@ -1,0 +1,12 @@
+[package]
+name = "placa-core"
+description = "Deterministic RC shear-wall design engine (P-M interaction and in-plane shear, Peruvian E.060)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

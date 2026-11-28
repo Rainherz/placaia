@@ -1,0 +1,13 @@
+[package]
+name = "placa-io"
+description = "Readers for office files: CSiCOL .CDB sections and ETABS Pier Forces tables (xlsx/csv)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+calamine = "0.38.0"
+csv = "1.4.0"
+placa-core = { path = "../placa-core" }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
