@@ -255,3 +255,12 @@ def test_cli_model3d_reports_a_bad_folder_as_json_error(tmp_path, capsys):
     code = cli.main(["model3d", "--from", str(tmp_path), "--json"])
     doc = json.loads(capsys.readouterr().out)
     assert code == 2 and "resultado" in doc["error"]
+
+
+def test_older_designs_without_recorded_section_paths_are_found_by_name(tmp_path):
+    from placaia import building_model
+    (tmp_path / "P4").mkdir()
+    target = tmp_path / "P4" / "P4_Story1-Story2.json"
+    target.write_text("{}", encoding="utf-8")
+    assert building_model._resolve(tmp_path, "P4", None, ["Story1", "Story2"]) == target
+    assert building_model._resolve(tmp_path, "P4", None, ["Story3"]) is None

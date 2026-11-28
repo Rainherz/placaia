@@ -246,3 +246,26 @@ def test_status_json_carries_the_suggestions(capsys, monkeypatch):
     doc = json.loads(out)
     assert doc["piers"] == ["P1", "P2"] and doc["combos"][0] == "Comb1"
     assert doc["suggested"]["combos"][0]["name"] == "Comb1" and doc["suggested"]["seismic_cases"][0]["name"] == "SX"
+
+
+def test_etabs23_spectrum_comes_from_getloads_and_the_user_function_table():
+    # ETABS 23 through comtypes: ResponseSpectrum.GetLoads (no GetCase) and the user function read
+    # from its table with decimal commas, as the engineer's model returns them.
+    from placaia import etabs_suggest
+
+    class RS:
+        def GetLoads(self, name):
+            return [2, ("U1", "U2"), ("ESPXX", "ESPXX"), (1440.0, 430.0), ("Global", "Global"), (0.0, 0.0), 0]
+
+    class Tables:
+        def GetTableForDisplayArray(self, key, fields, group):
+            assert key == etabs_suggest.USER_RS_TABLE
+            f = ("Name", "Period", "Value", "DampRatio")
+            return [1, f, f, 2, ("ESPXX", "0", "0,847", "0,05", "ESPXX", "0,2", "2,119", None), 0]
+
+    model = type("M", (), {"LoadCases": type("LC", (), {"ResponseSpectrum": RS()})(),
+                           "DatabaseTables": Tables(), "GetPresentUnits": lambda self: 9})()
+    case = etabs_suggest._spectrum_case(model, "SX")
+    assert case["direction"] == "X"
+    assert case["spectrum"]["function"] == "ESPXX" and case["spectrum"]["peak"] == pytest.approx(2.119)
+    assert case["spectrum"]["scale_factor"] == 1440.0

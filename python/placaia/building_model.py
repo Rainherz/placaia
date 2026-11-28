@@ -107,10 +107,15 @@ def _pier_levels(entry: dict, default: float) -> tuple[dict[str, tuple[float, fl
     return {s: (round(i * default, 6), round((i + 1) * default, 6)) for i, s in enumerate(dict.fromkeys(order))}, 0.0
 
 
-def _resolve(folder: Path, pier: str, recorded: str | None) -> Path | None:
-    """The section file as recorded, or in this folder when the output was moved."""
+def _resolve(folder: Path, pier: str, recorded: str | None, stories: list[str] | None = None) -> Path | None:
+    """The section file as recorded, or in this folder when the output was moved. Designs made before
+    the summary recorded it are found by the name design_pier gives them: <pier>/<pier>_<first>-<last>.json."""
     if not recorded:
-        return None
+        if not stories:
+            return None
+        stem = f"{pier}_{stories[0]}" if len(stories) == 1 else f"{pier}_{stories[0]}-{stories[-1]}"
+        cand = [folder / pier / f"{stem}.json", folder / f"{stem}.json"]
+        return next((c for c in cand if c.exists()), None)
     path = Path(recorded)
     if path.exists():
         return path
@@ -126,7 +131,7 @@ def _group(folder: Path, pier: str, entry: dict, g: dict, levels: dict, base: fl
     stories = list(g.get("stories", []))
     title = g.get("title") or (stories[0] if len(stories) == 1 else f"{stories[0]}-{stories[-1]}")
     layout = g.get("layout")
-    section = _resolve(folder, pier, g.get("section")) if g.get("found") else None
+    section = _resolve(folder, pier, g.get("section"), stories) if g.get("found") else None
     out = {
         "id": f"{pier}:{title}", "pier": pier, "title": title, "stories": stories, "found": bool(g.get("found")),
         "reason": g.get("reason"), "status": "revisar", "approval": None,

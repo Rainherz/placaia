@@ -30,6 +30,9 @@ _DIRECTIONS = {"U1": "X", "U2": "Y", "U3": "Z"}
 _MAX_DEPTH = 12
 
 
+USER_RS_TABLE = "Functions - Response Spectrum - User Defined"
+
+
 def suggest(model) -> dict:
     """Combination, seismic-case and pier suggestions for the open model (never raises)."""
     warnings: list[str] = []
@@ -176,13 +179,18 @@ def _seismic_cases(model) -> list[dict]:
 
 def _spectrum_case(model, name: str) -> dict:
     case = {"name": name, "direction": None, "spectrum": None}
-    try:
-        res = _out(model.LoadCases.ResponseSpectrum.GetCase(name))
-        loads, funcs, scales = res[1], res[2], res[3]
-        case["direction"] = _DIRECTIONS.get(str(loads[0]).upper())
-        case["spectrum"] = _plateau(model, funcs[0], float(scales[0]))
-    except Exception:  # noqa: BLE001 - the case is still a valid suggestion without its spectrum
-        pass
+    rs = model.LoadCases.ResponseSpectrum
+    for call in ("GetLoads", "GetCase"):  # GetLoads is what ETABS 23 exposes through comtypes
+        try:
+            res = _out(getattr(rs, call)(name))
+            loads, funcs, scales = res[1], res[2], res[3]
+            break
+        except Exception:  # noqa: BLE001 - try the next signature
+            continue
+    else:
+        return case
+    case["direction"] = _DIRECTIONS.get(str(loads[0]).upper())
+    case["spectrum"] = _plateau(model, funcs[0], float(scales[0]))
     return case
 
 
@@ -190,16 +198,34 @@ def _plateau(model, function: str, scale: float) -> dict:
     """Peak of a user-defined spectrum and the same value in g once the case's scale factor is applied,
     so the engineer can compare it with ZUCS/R. Code-defined spectra are named but not read."""
     info = {"function": function, "peak": None, "scale_factor": scale, "plateau_g": None}
-    try:
-        res = _out(model.Func.FuncRS.GetUser(function))
-        peak = max(float(v) for v in res[2])
-    except Exception:  # noqa: BLE001 - not a user function
+    peak = _user_function_peak(model, function)
+    if peak is None:
         return info
     info["peak"] = peak
     units = model.GetPresentUnits()
     if units in UNITS:
         info["plateau_g"] = peak * scale / (G_MM_S2 / UNITS[units][1])
     return info
+
+
+def _user_function_peak(model, function: str) -> float | None:
+    """Largest ordinate of a user response-spectrum function: from the editable-table view ETABS
+    always has (decimal comma or point), else through FuncRS.GetUser."""
+    try:
+        r = model.DatabaseTables.GetTableForDisplayArray(USER_RS_TABLE, [], "All")
+        fields, n, data = list(r[2]), r[3], r[4]
+        if n and "Name" in fields and "Value" in fields:
+            w, i_n, i_v = len(fields), fields.index("Name"), fields.index("Value")
+            vals = [float(str(data[k * w + i_v]).replace(",", ".")) for k in range(n)
+                    if data[k * w + i_n] == function and data[k * w + i_v] not in (None, "")]
+            if vals:
+                return max(vals)
+    except Exception:  # noqa: BLE001 - fall back to the API
+        pass
+    try:
+        return max(float(v) for v in _out(model.Func.FuncRS.GetUser(function))[2])
+    except Exception:  # noqa: BLE001 - code-defined spectrum: named, not read
+        return None
 
 
 # ---------- piers ----------
