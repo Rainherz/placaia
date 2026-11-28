@@ -2,7 +2,7 @@
 //! so the UI can run in a plain browser (demo mode) with real engine output.
 use placa_core::check::SignConvention;
 use placaia_app_lib::service::{
-    analyze, apply_revision, biaxial, boundary, load_project, propose_redesign, shear, BoundaryParams, SignRequest,
+    analyze, biaxial, boundary, load_project, propose_redesign, shear, BoundaryParams, SignRequest,
     WallShearParams,
 };
 
@@ -15,15 +15,26 @@ fn main() {
     let bp = BoundaryParams { story: "N1".into(), location: "Bottom".into(), delta_u: 21.24, hm: 37.25 };
     let per_sign = |s: SignConvention| {
         // the engine's corrected / lightened layout and its analysis, so the demo can apply it
+        // one proposal per lock the demo offers: none, or keep one zone as it is
         let conn = placaia_app_lib::audit::open_in_memory().unwrap();
-        let rev = propose_redesign(&conn, &p, s).unwrap();
-        let mut after = p.clone();
-        apply_revision(&conn, &mut after, rev.id).unwrap();
+        use placa_core::redesign::{RedesignOptions, Zone};
+        let free = RedesignOptions::default;
+        let cores = |l: f64| RedesignOptions { core_length_low: Some(l), core_length_high: Some(l), ..Default::default() };
+        let variants: serde_json::Map<String, serde_json::Value> = [
+            ("none", free()),
+            ("low_end", RedesignOptions { locked: vec![Zone::LowEnd], ..free() }),
+            ("web", RedesignOptions { locked: vec![Zone::Web], ..free() }),
+            ("high_end", RedesignOptions { locked: vec![Zone::HighEnd], ..free() }),
+            ("cores_150", cores(150.0)),
+        ]
+        .into_iter()
+        .map(|(k, o)| (k.to_string(), serde_json::to_value(propose_redesign(&conn, &p, s, &o).unwrap()).unwrap()))
+        .collect();
         serde_json::json!({
             "analysis": analyze(&p, s),
             "shear": shear(&p, s, &sp).unwrap(),
             "boundary": boundary(&p, s, &bp).unwrap(),
-            "redesign": { "revision": rev, "analysis_after": analyze(&after, s) },
+            "proposals": variants,
         })
     };
     let out = serde_json::json!({

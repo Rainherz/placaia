@@ -23,6 +23,7 @@ const engine = (): EtabsEngine => ({
   saveLastUsed: vi.fn(async () => {}),
   approveGroups: vi.fn(),
   autocadDraw: vi.fn(),
+  autocadDrawDraft: vi.fn(),
 });
 
 /** A live backend whose events the test pushes by hand. */

@@ -23,7 +23,7 @@ export function labels(section: Section, zones: Zone[]) {
   const web = of("web");
   const faces = new Map<number, number[]>();
   for (const b of web) faces.set(Math.round(b.x), [...(faces.get(Math.round(b.x)) ?? []), b.y]);
-  const gaps = [...faces.values()].flatMap((ys) => ys.sort((a, b) => a - b).slice(1).map((y, i) => y - ys[i]));
+  const gaps = [...faces.values()].filter((ys) => ys.length >= 3).flatMap((ys) => ys.sort((a, b) => a - b).slice(1).map((y, i) => y - ys[i]));
   gaps.sort((a, b) => a - b);
   const spacing = gaps.length ? gaps[Math.floor(gaps.length / 2)] : null;
   const webBar = counts(web.map((b) => b.designation)).sort((a, b) => b[1] - a[1])[0]?.[0];
@@ -31,7 +31,7 @@ export function labels(section: Section, zones: Zone[]) {
     low: core("low_end"),
     high: core("high_end"),
     web: webBar && spacing ? `1Ø${webBar}@${metres(spacing, 3)}` : null,
-    faces: faces.size,
+    faces: [...faces.values()].filter((ys) => ys.length >= 3).length,
   };
 }
 
@@ -65,7 +65,9 @@ export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight
   const vbH = width + 2 * PAD + 120;
   const dimY = PAD - 40;
   const dims: [number, number][] = [[y0, b1], [b1, b2], [b2, y0 + length]];
-  const webBar = section.bars.findIndex((_, i) => zones[i] === "web");
+  const webMid = (b1 + b2) / 2;
+  const webBar = section.bars.reduce((best, b, i) =>
+    zones[i] === "web" && (best < 0 || Math.abs(b.y - webMid) < Math.abs(section.bars[best].y - webMid)) ? i : best, -1);
   const [wx, wy] = webBar >= 0 ? P(section.bars[webBar].x, section.bars[webBar].y) : [PAD + length / 2, PAD + width / 2];
 
   const coreBox = (z: Zone) => {
@@ -116,8 +118,8 @@ export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight
         )}
         {l.web && (
           <>
-            <line x1={wx} y1={wy} x2={wx - 20} y2={PAD + width + 40} />
-            <text x={wx - 22} y={PAD + width + 62} textAnchor="middle">{`${l.web}${l.faces > 1 ? ` (${l.faces} caras)` : ""}`}</text>
+            <line x1={wx} y1={wy} x2={wx} y2={PAD + width + 40} />
+            <text x={wx} y={PAD + width + 62} textAnchor="middle">{`${l.web}${l.faces > 1 ? ` (${l.faces} caras)` : ""}`}</text>
           </>
         )}
       </g>

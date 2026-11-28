@@ -6,6 +6,7 @@ import { betaTool } from "@anthropic-ai/sdk/helpers/beta/json-schema";
 import type { EtabsBridge } from "./components/EtabsStep";
 import {
   dcOf, type Analysis, type BiaxialReport, type BoundaryParams, type EndCheck, type EtabsImprovement, type Project, type ShearParams, type Sign, type SignRequest, type WallShear,
+  type Proposal, type RedesignOptions, type Zone,
 } from "./types";
 
 export const MODEL = "claude-opus-5";
@@ -30,6 +31,11 @@ export interface AssistantContext {
   onTool: (e: ToolEvent) => void;
   /** The design made from the open ETABS model (the "Desde ETABS" step), when there is one. */
   etabs?: { current: EtabsBridge | null };
+  /** Ask the engine for a layout proposal keeping `locked` zones; it shows up for the engineer to
+   * accept or reject (the assistant never applies it). */
+  proposeLayout?: (options: RedesignOptions) => Promise<Proposal>;
+  /** Builds the calculation report from the engine's results and saves it; returns where and its text. */
+  writeReport?: (notes: string | null) => Promise<{ saved: string | null; markdown: string }>;
 }
 
 export type Turn = { role: "user" | "assistant"; content: string };
@@ -141,6 +147,64 @@ export function buildTools(ctx: AssistantContext) {
         return { data: f, summary: verdict(f.passes, f.max_demand_capacity) };
       }),
     }),
+    ...(ctx.writeReport ? [betaTool({
+      name: "write_report",
+      description: "Genera la memoria de cálculo de la placa (datos, flexocompresión, elementos de borde y corte si el ingeniero ya los verificó, cambios de armado y aprobación) con las cifras del motor y la abre en pantalla; el ingeniero la guarda con 'Guardar…'. Úsala cuando el ingeniero pida la memoria o el informe.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          observations: {
+            type: "string",
+            description: "Observaciones breves para la sección 'Observaciones del asistente' (qué gobierna el diseño, qué falta verificar). Sin cifras nuevas: solo las que ya devolvió el motor.",
+          },
+        },
+        additionalProperties: false,
+      },
+      run: (input) => guarded(ctx, "write_report", input, async () => {
+        const r = await ctx.writeReport!(((input as { observations?: string }).observations ?? null));
+        return {
+          data: { saved: r.saved, report: r.markdown.slice(0, 6000) },
+          summary: r.saved ? `memoria guardada: ${r.saved}` : "memoria abierta en pantalla",
+        };
+      }),
+    })] : []),
+    ...(ctx.proposeLayout ? [betaTool({
+      name: "propose_layout",
+      description: "Pide al motor una propuesta de armado: sube diámetros solo donde las cargas salen del diagrama y los baja donde sobra, sin tocar las zonas indicadas en keep_zones. La propuesta aparece en el panel para que el ingeniero la acepte o rechace; tú no la aplicas.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          keep_zones: {
+            type: "array",
+            items: { type: "string", enum: ["low_end", "web", "high_end"] },
+            description: "Zonas que el ingeniero quiere conservar tal cual: low_end = extremo izquierdo, web = alma, high_end = extremo derecho.",
+          },
+          core_length_cm: {
+            type: "number",
+            description: "Longitud (cm, desde el borde) para AMBOS núcleos, cuando el ingeniero pide uniformizarlos o fijar una longitud. Las barras dentro toman el diámetro del núcleo y las de fuera el del alma. No la inventes: usa la que pida el ingeniero o la longitud de borde que devolvió check_boundary_elements, y dilo.",
+            minimum: 20,
+          },
+          core_length_low_cm: { type: "number", minimum: 20, description: "Longitud solo del núcleo izquierdo (cm), si el ingeniero las quiere distintas." },
+          core_length_high_cm: { type: "number", minimum: 20, description: "Longitud solo del núcleo derecho (cm), si el ingeniero las quiere distintas." },
+          core_min_bar: { type: "string", enum: ['5/8"', '3/4"', '1"'], description: "Diámetro mínimo que el ingeniero acepta en los núcleos; los núcleos con barras menores suben a este." },
+          max_bar: { type: "string", enum: ['3/4"', '1"', '1 3/8"'], description: "Diámetro máximo que el ingeniero acepta en cualquier barra." },
+        },
+        additionalProperties: false,
+      },
+      run: (input) => guarded(ctx, "propose_layout", input, async () => {
+        const keep = ((input.keep_zones ?? []) as Zone[]);
+        const low = (input.core_length_low_cm ?? input.core_length_cm ?? null) as number | null;
+        const high = (input.core_length_high_cm ?? input.core_length_cm ?? null) as number | null;
+        const minBar = (input.core_min_bar ?? null) as string | null;
+        const maxBar = (input.max_bar ?? null) as string | null;
+        const p = await ctx.proposeLayout!({ locked: keep, core_length_low: low, core_length_high: high, core_min_size: minBar, max_size: maxBar });
+        const { before, after } = p.revision;
+        return {
+          data: { revision: p.revision.id, kept: keep, before, after: { ...after, zones: undefined }, steps: p.revision.steps.steps.map((x) => ({ action: x.action, zone: x.zone, changes: x.changes, reason: x.reason })) },
+          summary: `propuesta rev. ${p.revision.id}: As ${before.steel_area.toFixed(1)} → ${after.steel_area.toFixed(1)} cm², D/C ${after.max_demand_capacity.toFixed(2)}${keep.length ? `, sin tocar ${keep.join(", ")}` : ""}${low !== null || high !== null ? `, núcleos ${low ?? "–"} / ${high ?? "–"} cm` : ""}${minBar ? `, mín. Ø${minBar} en núcleos` : ""}${maxBar ? `, máx. Ø${maxBar}` : ""}`,
+        };
+      }),
+    })] : []),
     betaTool({
       name: "check_alternative",
       description: "Verifica con el motor un armado alternativo cambiando diámetros de barras de la sección, por ejemplo {\"1\\\"\": \"3/4\\\"\"}. Devuelve si cumple, D/C y acero total. No modifica el diseño cargado.",
@@ -271,8 +335,11 @@ export function systemPrompt(project: Project, sign: Sign, data: ModelData) {
     "Reglas:",
     "- Nunca calcules capacidades, cuantías ni demandas por tu cuenta: usa siempre las herramientas, que llaman al motor de cálculo verificado.",
     "- No puedes aprobar ni firmar un diseño. La aprobación es decisión del ingeniero responsable.",
+    "- El panel es angosto: responde breve, en markdown simple (negritas, listas cortas). Usa una tabla solo si compara pocas columnas.",
     "- La convención de signo de M, hm y δu los define el ingeniero desde su modelo. No los supongas; si faltan, pídelos.",
     "- Cuando propongas un armado alternativo, verifícalo antes con check_alternative y di si cumple y cuánto acero ahorra o agrega.",
+    "- Si el ingeniero pide la memoria de cálculo, usa write_report: se abre en pantalla y él la guarda con 'Guardar…'; resume en pocas líneas qué contiene y qué falta verificar.",
+    "- Si el ingeniero pide una propuesta de armado o un cambio a la propuesta (no tocar una zona, uniformizar o fijar la longitud de los núcleos, un diámetro mínimo en núcleos o un máximo), usa propose_layout: la propuesta aparece en el panel y en la vista principal para que él la acepte o rechace.",
     "- La verificación biaxial está disponible con check_biaxial (sign: as_exported, inverted o both); úsala siempre que el ingeniero pida biaxial.",
     "- Mientras el ingeniero no haya confirmado la convención de signo, puedes evaluar ambos signos con sign=both y reportarlos lado a lado; nunca elijas uno por tu cuenta.",
     "- Si el ingeniero pide mejorar una placa del diseño desde ETABS (por ejemplo «mejora la P4»), usa improve_pier con el nombre de la placa y resume la comparación: acero, D/C y corte frente al diseño actual. Es una búsqueda lenta.",

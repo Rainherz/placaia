@@ -380,3 +380,18 @@ def test_crit_04_s2_the_pier_local_axis_2_is_the_sections_y_axis():
     assert abs(along2.b[1] - along2.a[1]) == pytest.approx(200.0) and along2.a[0] == along2.b[0]
     across = etabs_section.to_local(seg, 0.0)[0]
     assert abs(across.b[0] - across.a[0]) == pytest.approx(200.0) and across.a[1] == across.b[1]
+
+
+def test_the_memoised_engine_calls_never_mix_the_profiles():
+    from placaia import csicol, etabs
+
+    wall = csicol.read_cdb(CDB)
+    rows = [f for f in etabs.read_pier_forces(XLSX, pier="P1a") if f["story"] == "N1" and f["location"] == "Bottom"]
+    core.clear_memo()
+    kw = dict(delta_u=21.24, hm=37.25, sign="as_exported")
+    old = core.check_boundaries(wall, rows, criterio="e060", **kw)
+    ing = core.check_boundaries(wall, rows, criterio="ingeniero", **kw)
+    assert [e["criterio"] for e in old] == ["e060"] * 2 and [e["criterio"] for e in ing] == ["ingeniero"] * 2
+    assert core.check_boundaries(wall, rows, criterio="e060", **kw) == old
+    red = core.check_boundaries(wall, crit.apply_redundancy(rows, True), criterio="ingeniero", **kw)
+    assert red != ing

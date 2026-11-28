@@ -2,8 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use placa_core::check::{PierForce, SignConvention, verify};
+use placa_core::check::{PierForce, SignConvention, summarize};
+use placa_core::interaction::{Axis, interaction};
 use placa_core::section::{Material, Section};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::error::OptError;
@@ -63,6 +65,10 @@ pub struct Optimization {
     pub table: Vec<Evaluation>,
 }
 
+/// Candidates verified per parallel batch of a cost-ordered search. A constant, never derived from the number
+/// of threads: the batch only decides how much work may be wasted past the first pass, not the result.
+const BATCH: usize = 64;
+
 fn evaluate(
     c: &Candidate,
     mat: &Material,
@@ -70,15 +76,13 @@ fn evaluate(
     signs: &[SignConvention],
     stop_on_fail: bool,
 ) -> Evaluation {
+    // The diagrams depend on the section and the material only, so one pair serves every sign.
+    let strong = interaction(&c.section, mat, Axis::Strong);
+    let weak = interaction(&c.section, mat, Axis::Weak);
     let mut per_sign = Vec::with_capacity(signs.len());
     for &sign in signs {
-        let v = verify(&c.section, mat, forces, sign);
-        let passes = v.passes();
-        per_sign.push(SignResult {
-            sign,
-            passes,
-            max_demand_capacity: v.max_demand_capacity(),
-        });
+        let (passes, worst) = summarize(&strong, &weak, forces, sign);
+        per_sign.push(SignResult { sign, passes, max_demand_capacity: worst });
         if stop_on_fail && !passes {
             break;
         }
@@ -93,6 +97,56 @@ fn evaluate(
             .fold(0.0, f64::max),
         per_sign,
     }
+}
+
+/// Outcome of one sign convention on one set of force rows, as [`evaluate_many`] reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SignOutcome {
+    /// Every row of the set passes the P-M check under this sign.
+    pub passes: bool,
+    /// Worst demand/capacity ratio over the rows of the set.
+    #[serde(serialize_with = "placa_core::check::serialize_dc")]
+    pub max_demand_capacity: f64,
+}
+
+/// Verifies every candidate against every set of force rows under every sign convention, in parallel.
+///
+/// Returns `[candidate][force set][sign]` in the order given (signs are NOT de-duplicated here, so the index
+/// is the position in `signs`). Each candidate's interaction diagrams are built once and serve all the sets
+/// and signs, which is what makes checking one layout against many stories cheap. Every number is the one
+/// `placa_core::check::verify` gives for that candidate, set and sign; candidates are independent and the
+/// output keeps their order, so the result does not depend on the number of threads.
+pub fn evaluate_many(
+    candidates: &[Candidate],
+    force_sets: &[Vec<PierForce>],
+    material: &Material,
+    signs: &[SignConvention],
+) -> Result<Vec<Vec<Vec<SignOutcome>>>, OptError> {
+    if signs.is_empty() {
+        return Err(OptError::NoSigns);
+    }
+    if force_sets.is_empty() || force_sets.iter().any(|f| f.is_empty()) {
+        return Err(OptError::NoForces);
+    }
+    Ok(candidates
+        .par_iter()
+        .map(|c| {
+            let strong = interaction(&c.section, material, Axis::Strong);
+            let weak = interaction(&c.section, material, Axis::Weak);
+            force_sets
+                .iter()
+                .map(|forces| {
+                    signs
+                        .iter()
+                        .map(|&sign| {
+                            let (passes, worst) = summarize(&strong, &weak, forces, sign);
+                            SignOutcome { passes, max_demand_capacity: worst }
+                        })
+                        .collect()
+                })
+                .collect()
+        })
+        .collect())
 }
 
 /// Finds the cheapest candidate that passes `verify` for every sign convention in `signs`.
@@ -134,20 +188,23 @@ pub fn optimize(
 
     let mut table = Vec::new();
     let mut best = None;
-    for c in ordered {
-        let e = evaluate(
-            c,
-            material,
-            forces,
-            &unique_signs,
-            strategy == Strategy::CostOrdered,
-        );
-        let passed = e.passes;
-        table.push(e);
-        if passed && best.is_none() {
-            best = table.last().cloned();
-            if strategy == Strategy::CostOrdered {
-                break;
+    // Batches of candidates are verified in parallel and consumed in cost order, stopping at the first
+    // pass under `CostOrdered`: the table and `evaluated` are those of a sequential search, whatever the
+    // number of threads (work done past the first pass is discarded).
+    let cost_ordered = strategy == Strategy::CostOrdered;
+    'search: for batch in ordered.chunks(BATCH) {
+        let evaluated: Vec<Evaluation> = batch
+            .par_iter()
+            .map(|c| evaluate(c, material, forces, &unique_signs, cost_ordered))
+            .collect();
+        for e in evaluated {
+            let passed = e.passes;
+            table.push(e);
+            if passed && best.is_none() {
+                best = table.last().cloned();
+                if cost_ordered {
+                    break 'search;
+                }
             }
         }
     }

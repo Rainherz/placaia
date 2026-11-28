@@ -73,15 +73,19 @@ def _unique(paths: list[Path]) -> list[Path]:
     return out
 
 
-def _detail(path: Path, tie_bar: str | None) -> dict:
+DRAFT_STAMP = "BORRADOR - SIN APROBAR - NO VALIDO PARA CONSTRUCCION"
+
+
+def _detail(path: Path, tie_bar: str | None, draft: bool = False) -> dict:
     from . import mcp_server as srv  # the same helpers the agent tool uses
 
     wall = _wall(path)
     name = _name(path)
     ties = srv._ties(tie_bar, None, wall) if tie_bar and wall.cores else None
-    doc = dxf.build_section(wall, name, title=_title(path, name), ties=ties)
+    title = f"{DRAFT_STAMP} | {_title(path, name)}" if draft else _title(path, name)
+    doc = dxf.build_section(wall, name, title=title, ties=ties)
     box = bbox.extents(doc.modelspace())
-    return {"wall": wall, "name": name, "title": _title(path, name), "ties": ties, "doc": doc,
+    return {"wall": wall, "name": name, "title": title, "ties": ties, "doc": doc,
             "min_x": box.extmin.x, "width": box.size.x}
 
 
@@ -122,8 +126,9 @@ def _draw_autocad(acad, details: list[dict], scale: float, origin, dimstyle: str
 
 def draw(
     sections: list[str | Path],
-    approval: str | Path,
+    approval: str | Path | None,
     *,
+    draft: bool = False,
     all_from: str | Path | None = None,
     scale: float = 0.01,
     origin: tuple[float, float] | None = None,
@@ -132,7 +137,14 @@ def draw(
     dxf_out: str | Path | None = None,
 ) -> dict:
     """Draw every approved section side by side. Raises PermissionError, before touching AutoCAD or
-    writing any file, if any section lacks a valid approval."""
+    writing any file, if any section lacks a valid approval.
+
+    draft=True (MVP one-click drawing) needs no approval and records none: every detail is titled
+    BORRADOR - SIN APROBAR - NO VALIDO PARA CONSTRUCCION, so it can never pass for approved plans."""
+    if draft and approval is not None:
+        raise ValueError("un borrador no lleva aprobación: usa una u otra")
+    if not draft and approval is None:
+        raise PermissionError("dibujar planos requiere la aprobación firmada (nombre + CIP); o pide un borrador")
     paths = [Path(s) for s in sections]
     skipped: list[dict] = []
     if all_from:
@@ -142,17 +154,19 @@ def draw(
     if not paths:
         raise ValueError("nada que dibujar: indica --section o --all-from con grupos que cumplan")
 
-    signed = approvals.load_signed(approval)
-    checked = []
     for p in paths:
         if not p.exists():
             raise ValueError(f"no existe la sección {p}")
-        checked.append(approvals.require_signed(signed, p))
+    if draft:
+        checked = [{"id": None, "engineer": None, "cip": None} for _ in paths]
+    else:
+        signed = approvals.load_signed(approval)
+        checked = [approvals.require_signed(signed, p) for p in paths]
 
-    details = [_detail(p, tie_bar) for p in paths]
+    details = [_detail(p, tie_bar, draft) for p in paths]
     info = [{"section": str(p), "name": d["name"], "title": d["title"], "approval_id": c["id"]}
             for p, d, c in zip(paths, details, checked)]
-    base = {"drawn": len(details), "details": info, "skipped": skipped,
+    base = {"drawn": len(details), "details": info, "skipped": skipped, "draft": draft,
             "engineer": checked[0]["engineer"], "cip": checked[0]["cip"]}
 
     try:

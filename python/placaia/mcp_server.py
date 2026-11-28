@@ -7,8 +7,13 @@ Run with `placaia-mcp` (stdio).
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import functools
+import hashlib
+import itertools
 import json
-from collections import Counter
+from collections import Counter, OrderedDict
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -49,6 +54,82 @@ mcp = MCPServer(
         "approval tool: only the engineer approves, and nothing is written to ETABS or AutoCAD without it."
     ),
 )
+
+
+# While `design_pier` runs, the ETABS model does not change, yet the steps of the design (story grouping, group
+# splitting, every layout search, every section build) each ask it again for the same wall panels, the same
+# stories and the same model handle through COM. `_run_reads` holds what was read once for that run; outside a
+# run every call goes to ETABS as before. A ContextVar keeps concurrent runs apart.
+_run_reads: contextvars.ContextVar[dict | None] = contextvars.ContextVar("placaia_run_reads", default=None)
+
+
+@contextlib.contextmanager
+def _reads_scope(shared: bool = False):
+    """Open the ETABS read cache for a run. A scope that is already open (a building or an improvement that
+    designs several piers or variants) is reused, so each wall panel, level table and forces table is read from
+    ETABS once for all of them. `shared` marks a scope in which the model is known not to change and a pier-forces
+    table read for all piers serves every pier."""
+    if _run_reads.get() is not None:
+        yield
+        return
+    token = _run_reads.set({"shared": shared})
+    try:
+        yield
+    finally:
+        _run_reads.reset(token)
+
+
+def _shared_reads(fn):
+    """Run a tool that designs many piers or variants inside one shared read scope."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _reads_scope(shared=True):
+            return fn(*args, **kwargs)
+    return wrapper
+
+
+def _connect():
+    """The open ETABS model: one handle per `design_pier` run."""
+    cache = _run_reads.get()
+    if cache is None:
+        return etabs_live.connect()
+    if "model" not in cache:
+        cache["model"] = etabs_live.connect()
+    return cache["model"]
+
+
+def _segments(model, pier: str, story: str):
+    """`etabs_section.read_segments`, read once per (pier, story) during a `design_pier` run."""
+    cache = _run_reads.get()
+    if cache is None:
+        return etabs_section.read_segments(model, pier, story)
+    key = ("segments", pier, story)
+    if key not in cache:
+        cache[key] = etabs_section.read_segments(model, pier, story)
+    segs, angle, fc = cache[key]
+    return list(segs), angle, fc
+
+
+def _displacement(model, pier: str, output: str) -> dict:
+    """`etabs_live.wall_height_and_top_displacement`, read once per (pier, output) during a `design_pier` run."""
+    cache = _run_reads.get()
+    if cache is None:
+        return etabs_live.wall_height_and_top_displacement(model, pier, output)
+    key = ("displacement", pier, output)
+    if key not in cache:
+        cache[key] = etabs_live.wall_height_and_top_displacement(model, pier, output)
+    return cache[key]
+
+
+def _levels(model, pier: str, output: str) -> dict:
+    """Heights and story levels of the pier: they do not depend on the load case, so any displacement already
+    read for the pier during the run serves."""
+    cache = _run_reads.get()
+    if cache is not None:
+        for key, value in cache.items():
+            if key[0] == "displacement" and key[1] == pier:
+                return value
+    return _displacement(model, pier, output)
 
 
 def _articles(*modules: str):
@@ -664,7 +745,16 @@ def etabs_export_pier_forces(out_path: str, combos: list[str], piers: list[str] 
     """Read the analysed Pier Forces of the open ETABS model for the combinations the engineer
     chose and save them as a CSV in the exported-table layout (tonf, tonf·m). Pass that CSV as
     etabs_path to check_wall and the other tools. Never pick combinations on your own: ask."""
-    rows = etabs_live.read_pier_forces(etabs_live.connect(), combos=combos, piers=piers)
+    cache = _run_reads.get()
+    if cache is not None and cache.get("shared"):
+        # One read of the whole table serves every pier of the building (the read walks all piers anyway); each
+        # pier gets its rows in table order, exactly what a read restricted to it returns.
+        key = ("pier_forces", tuple(combos))
+        if key not in cache:
+            cache[key] = etabs_live.read_pier_forces(_connect(), combos=combos, piers=None)
+        rows = [r for r in cache[key] if not piers or r["pier"] in set(piers)]
+    else:
+        rows = etabs_live.read_pier_forces(etabs_live.connect(), combos=combos, piers=piers)
     if not rows:
         raise ValueError("ETABS no devolvió filas para esos piers y combinaciones")
     path = etabs_live.write_csv(rows, out_path)
@@ -712,17 +802,17 @@ def etabs_build_section(
     thick walls. With combos (chosen by the engineer) the pier forces of the group are read from the
     analysed model and stored in the same file, so one file per wall group is enough for every check.
     Never invent the layout: ask the engineer."""
-    model = etabs_live.connect()
+    model = _connect()
     cover = crit.cover(criterio) if cover is None else cover
     layout = etabs_section.Layout(core_bar, core_length, core_spacing, web_bar, web_spacing, cover, core_layers,
                                   crit.check(criterio))
     group = list(stories) if stories else [story]
     if story not in group:
         group.insert(0, story)
-    segs, angle, fc = etabs_section.read_segments(model, pier, story)
+    segs, angle, fc = _segments(model, pier, story)
     for other in group:
         if other != story:
-            etabs_section.require_same(segs, angle, fc, etabs_section.read_segments(model, pier, other), story, other)
+            etabs_section.require_same(segs, angle, fc, _segments(model, pier, other), story, other)
     wall = etabs_section.build_wall(segs, angle, fc, fy, layout)
     source = {"etabs_model": model.GetModelFilename(True), "pier": pier, "story": story, "stories": group,
               "axis_angle": angle, "panels": len(segs), "layout": etabs_section.layout_dict(layout)}
@@ -801,6 +891,14 @@ def _built_wall(segs: tuple, angle: float, fc: float, fy: float, layout: etabs_s
     return etabs_section.build_wall(list(segs), angle, fc, fy, layout)
 
 
+@lru_cache(maxsize=64)
+def _web_geometry(segs: tuple, angle: float, fc: float, fy: float) -> tuple[list[dict], dict]:
+    """The webs and the material of a story's wall: all the web-steel check needs of it, found without
+    placing a single bar (a layout the check discards is never built)."""
+    material = {"fc": round(fc * etabs_section.KG_CM2_PER_MPA, 1), "fy": fy}
+    return etabs_section.wall_webs(list(segs), angle), material
+
+
 @lru_cache(maxsize=16384)
 def _vertical_web_ok(vu: float, acw: float, thickness: float, fc: float, fy: float, bar_area: float,
                      spacing: float, layers: int, criterio: str = "e060") -> bool:
@@ -809,18 +907,108 @@ def _vertical_web_ok(vu: float, acw: float, thickness: float, fc: float, fy: flo
                           criterio=criterio)["ok"]
 
 
-def _layout_web_ok(wall: Wall, layout: etabs_section.Layout, vu: float) -> bool:
-    """The layout's vertical web steel meets the engine's minimum ratio (E.060 11.10.7 / 21.9.4,
-    11.10.10 and its spacing limit, or the engineer's 0.0025) in every web of a wall that resists `vu` (tonf)."""
-    acw = round(sum(w["t"] * w["l"] for w in wall.webs), 6)
-    return all(_vertical_web_ok(round(vu, 6), acw, w["t"], wall.material["fc"], wall.material["fy"], w["bar_area"],
+def _web_ok(webs: list[dict], material: dict, layout: etabs_section.Layout, vu: float) -> bool:
+    """The layout's vertical web steel meets the engine's minimum ratio (E.060 11.10.7 / 21.9.4, 11.10.10 and
+    its spacing limit, or the engineer's 0.0025) in every web of a wall that resists `vu` (tonf)."""
+    acw = round(sum(w["t"] * w["l"] for w in webs), 6)
+    return all(_vertical_web_ok(round(vu, 6), acw, w["t"], material["fc"], material["fy"], w["bar_area"],
                                 w["spacing"], w["layers"], layout.criterio)
-               for w in etabs_section.web_vertical_steel(wall.webs, layout))
+               for w in etabs_section.web_vertical_steel(webs, layout))
 
 
 def _layout_id(lay: etabs_section.Layout) -> str:
     layers = "" if lay.core_layers == 2 else f"x{lay.core_layers}c"
     return f"{lay.core_bar}@{lay.core_spacing:g}x{lay.core_length:g}{layers}|{lay.web_bar}@{lay.web_spacing:g}"
+
+
+# --- P-M design memory --------------------------------------------------------------------------------------
+# The P-M check of a layout depends on its section, the material, the force rows and the sign convention, and
+# nothing else. The check of a story group is exactly the combination of the checks of its stories (every row
+# must pass; the worst ratio is the largest one), so the outcome per (section, story rows, signs) is kept under a
+# content fingerprint: the story grouping computes it once for every layout and story, and every later search
+# (each group, each retry, the extended grid) finds it instead of asking the engine again.
+_PM_MEMO: OrderedDict[tuple[str, str, tuple[str, ...]], tuple[tuple[bool, float], ...]] = OrderedDict()
+_PM_MEMO_MAX = 400_000
+_SCREEN_BATCH = 8  # P-M winners screened for the biaxial check at once
+_PM_BATCH = 128  # candidates per engine call: bounds the JSON handed over and the work wasted past a first pass
+RowSet = tuple[str, list[dict]]  # (fingerprint of the rows, the rows)
+
+
+def _blob(wall: Wall) -> tuple[str, str]:
+    """(section JSON, content fingerprint of section + material) of a built wall, serialised once per wall."""
+    cached = wall.__dict__.get("_blob")
+    if cached is None:
+        text = json.dumps(wall.section())
+        cached = (text, hashlib.sha256((text + "\0" + json.dumps(wall.material)).encode("utf-8")).hexdigest())
+        wall.__dict__["_blob"] = cached
+    return cached
+
+
+def _row_sets(forces) -> list[RowSet]:
+    """The force rows split by story (in order of appearance), each with its content fingerprint."""
+    by_story: dict[str, list[dict]] = {}
+    for f in forces:
+        by_story.setdefault(f["story"], []).append(f)
+    return [(hashlib.sha256(json.dumps(rows).encode("utf-8")).hexdigest(), rows) for rows in by_story.values()]
+
+
+def _pm_fill(walls: list[Wall], sets: list[RowSet], signs: tuple[str, ...]) -> None:
+    """Make sure the P-M outcome of every wall against every row set is in the memory: what is missing goes to
+    the engine in parallel batches, the interaction diagrams of a wall built once for all its sets and signs."""
+    todo: dict[tuple[str, tuple[int, ...]], dict[str, Wall]] = {}
+    for w in walls:
+        digest = _blob(w)[1]
+        missing = tuple(i for i, (fp, _) in enumerate(sets) if (digest, fp, signs) not in _PM_MEMO)
+        if missing:
+            todo.setdefault((json.dumps(w.material), missing), {})[digest] = w
+    for (_, missing), group in todo.items():
+        pending = list(group.values())
+        for lo in range(0, len(pending), _PM_BATCH):
+            chunk = pending[lo:lo + _PM_BATCH]
+            out = opt.evaluate_many([(str(k), 0.0, _blob(w)[0]) for k, w in enumerate(chunk)],
+                                    [sets[i][1] for i in missing], chunk[0].material, signs)
+            for w, per_set in zip(chunk, out):
+                for i, per_sign in zip(missing, per_set):
+                    _PM_MEMO[(_blob(w)[1], sets[i][0], signs)] = tuple(per_sign)
+    while len(_PM_MEMO) > _PM_MEMO_MAX:
+        _PM_MEMO.popitem(last=False)
+
+
+def _pm_outcome(wall: Wall, sets: list[RowSet], signs: tuple[str, ...]) -> list[tuple[bool, float]]:
+    """Per sign: does the wall pass every row of every set, and the worst demand/capacity over them."""
+    digest = _blob(wall)[1]
+    if any((digest, fp, signs) not in _PM_MEMO for fp, _ in sets):
+        _pm_fill([wall], sets, signs)
+    out = []
+    for k in range(len(signs)):
+        passes, worst = True, 0.0
+        for fp, _ in sets:
+            ok, dc = _PM_MEMO[(digest, fp, signs)][k]
+            passes = passes and ok
+            worst = max(worst, dc)
+        out.append((passes, worst))
+    return out
+
+
+def _passing_in_cost_order(cands: list[dict], sets: list[RowSet], signs: tuple[str, ...], progress: dict):
+    """Candidates that pass the P-M check under every sign, cheapest first (ties by id), each as the engine's
+    evaluation row. A lazy cost-ordered search: candidates are verified in batches only as far as the caller
+    keeps asking, and `progress["evaluated"]` is the number of candidates verified up to the last one yielded
+    (all of them once the search is exhausted), exactly what a sequential search would have counted."""
+    ordered = sorted(cands, key=lambda c: (c["cost"], c["id"]))
+    progress["evaluated"] = 0
+    for lo in range(0, len(ordered), _PM_BATCH):
+        batch = ordered[lo:lo + _PM_BATCH]
+        _pm_fill([c["section"] for c in batch], sets, signs)
+        for i, c in enumerate(batch):
+            per_sign = _pm_outcome(c["section"], sets, signs)
+            if all(ok for ok, _ in per_sign):
+                progress["evaluated"] = lo + i + 1
+                yield {"id": c["id"], "cost": c["cost"], "passes": True,
+                       "max_demand_capacity": max([0.0] + [dc for _, dc in per_sign]),
+                       "per_sign": [{"sign": sg, "passes": ok, "max_demand_capacity": dc}
+                                    for sg, (ok, dc) in zip(signs, per_sign)]}
+    progress["evaluated"] = len(ordered)
 
 
 @mcp.tool()
@@ -839,50 +1027,71 @@ def optimize_layout(
     Layouts whose vertical web bars fall below the engine's minimum ratio or spacing for a wall
     resisting `web_vu` (tonf; default: the largest |V2| of `stories`, before any amplification)
     are discarded before the search. Geometry comes from the open ETABS model; `grid` overrides
-    the candidate bars, lengths and spacings (default web spacings: the criterion's list; cover: the criterion's).
-    Saves the winner as a section file. It does not size shear steel nor boundary-element length: check
-    those next."""
+    the candidate bars, lengths and spacings. Saves the winner as a section file. It does not size
+    shear steel nor boundary-element length: check those next.
+
+    `evaluated` counts the candidates the engine verified, in cost order, up to the first P-M winner (every
+    candidate when none is returned, when strategy is "exhaustive" or when the biaxial check sent the search
+    on to the next candidates). The default web spacings and cover follow the criterion; redundante scales
+    the forces by 1.25."""
     crit.check(criterio)
     group = list(stories) if stories else [story]
-    segs, angle, fc = etabs_section.read_segments(etabs_live.connect(), pier, story)
+    segs, angle, fc = _segments(_connect(), pier, story)
     forces = [f for f in _forces(etabs_path, pier, redundante) if f["story"] in group]
     if not forces:
         raise ValueError(f"no hay combinaciones de {pier} para los pisos {group}")
     cover = crit.cover(criterio) if cover is None else cover
     layouts = {_layout_id(lay): lay for lay in _layouts(grid, cover, criterio)}
-    walls = {k: _built_wall(tuple(segs), angle, fc, fy, lay) for k, lay in layouts.items()}
     vu_web = max(abs(f["v2"]) for f in forces) if web_vu is None else web_vu
-    kept = {k: w for k, w in walls.items() if _layout_web_ok(w, layouts[k], vu_web)}
-    web_rejected = len(walls) - len(kept)
-    cands = [{"id": k, "cost": round(w.steel_area * STEEL_KG_PER_CM2_M, 6), "section": w} for k, w in kept.items()]
-    sign_list = tuple(signs or ("as_exported", "inverted"))
+    webs, material = _web_geometry(tuple(segs), angle, fc, fy)
+    # Layouts the engine's web-steel minimum discards are dropped before any bar is placed for them.
+    kept = {k: lay for k, lay in layouts.items() if _web_ok(webs, material, lay, vu_web)}
+    web_rejected = len(layouts) - len(kept)
+    walls = {k: _built_wall(tuple(segs), angle, fc, fy, lay) for k, lay in kept.items()}
+    cands = [{"id": k, "cost": round(w.steel_area * STEEL_KG_PER_CM2_M, 6), "section": w} for k, w in walls.items()]
+    sign_list = tuple(dict.fromkeys(signs or ("as_exported", "inverted")))
     block = crit.block(criterio, ("forces", "interaction", "CRIT-00-§4.areas", "CRIT-00-§4.espaciamientos",
                                   "CRIT-00-§5.recubrimiento", "CRIT-02-§2"), redundante=redundante)
     if not cands:
         return {"found": False, "evaluated": 0, "total": 0, "stories": group, "biaxial_tried": 0,
                 "web_rejected": web_rejected, "web_vu": vu_web, "criterio": block}
-    material = next(iter(walls.values())).material
-
-    def dc_of(row):
-        return {sg: core.check_biaxial(walls[row["id"]], forces, sign=sg)["max_demand_capacity"] for sg in sign_list}
-
-    res = opt.optimize(cands, forces, material, signs=sign_list, strategy=strategy)
-    best, biaxial_dc, tried = res.get("best"), None, 0
-    if best and biaxial:
-        tried, dc = 1, dc_of(best)
-        if max(dc.values()) <= 1.0:  # the cost-ordered winner is also biaxial-safe: nothing cheaper passes P-M
-            biaxial_dc = dc
-        else:  # next cheapest layouts that pass P-M, in cost order
-            res = opt.optimize(cands, forces, material, signs=sign_list, strategy="exhaustive")
-            best, tried = None, 0
-            for row in sorted((r for r in res["table"] if r["passes"]), key=lambda r: (r["cost"], r["id"])):
+    sets = _row_sets(forces)
+    progress: dict = {}
+    # both strategies find the same winner; the search is lazy (see _passing_in_cost_order)
+    passing = _passing_in_cost_order(cands, sets, sign_list, progress)
+    best, biaxial_dc, tried = None, None, 0
+    if not biaxial:
+        best = next(passing, None)
+    else:
+        # Layouts that pass P-M, cheapest first, until one also passes the biaxial check. Layouts that fail are
+        # rejected by a screen that stops at the first failing row of each, trying first the rows that failed for
+        # the layouts before (neighbours in cost fail on the same combination) and screening a few layouts at once;
+        # the first one that survives the screen gets the full check. The verdict is the one the full check gives.
+        hot: list[int] = []
+        while best is None:
+            batch = list(itertools.islice(passing, _SCREEN_BATCH))
+            if not batch:
+                break
+            order = hot + [i for i in range(len(forces)) if i not in hot]
+            failing = core.biaxial_first_failures(
+                [_blob(walls[row["id"]])[0] for row in batch], walls[batch[0]["id"]].material,
+                [forces[i] for i in order], sign_list)
+            for row, f in zip(batch, failing):
                 tried += 1
-                dc = dc_of(row)
+                if f is not None:
+                    hot = [order[f]] + [i for i in hot if i != order[f]][:5]
+                    continue
+                dc = _biaxial_dc(walls[row["id"]], forces, sign_list)
                 if max(dc.values()) <= 1.0:
                     best, biaxial_dc = row, dc
                     break
+    if strategy == "exhaustive" or tried > 1:
+        # Every candidate was asked for (exhaustive) or the search went back over the P-M passes for a biaxial
+        # winner: the report counts all of them, as the full pass always did. The memory holds most already.
+        _pm_fill([c["section"] for c in cands], sets, sign_list)
+        progress["evaluated"] = len(cands)
     if not best:
-        return {"found": False, "evaluated": res["evaluated"], "total": res["total"], "stories": group,
+        return {"found": False, "evaluated": progress["evaluated"], "total": len(cands), "stories": group,
                 "biaxial_tried": tried, "web_rejected": web_rejected, "web_vu": vu_web, "criterio": block}
     lay = layouts[best["id"]]
     built = etabs_build_section(out_path, pier, story, lay.core_bar, lay.core_length, lay.core_spacing,
@@ -891,14 +1100,20 @@ def optimize_layout(
     # Files keep the unscaled ETABS forces: every consumer applies `redundante` itself.
     etabs_section.attach_forces(out_path, [f for f in _forces(etabs_path, pier) if f["story"] in group],
                                 {"file": Path(etabs_path).name, "sha256": approvals.sha256_file(etabs_path),
-                                 "combos": sorted({f["combo"] for f in forces}), "redundante": redundante})
+                                 "combos": sorted({f["combo"] for f in forces}),
+                                 **({"redundante": True} if redundante else {})})
     built["sha256"] = approvals.sha256_file(out_path)
     return {"found": True, "layout": etabs_section.layout_dict(lay), "steel_kg_per_m": best["cost"],
             "max_demand_capacity": best["max_demand_capacity"], "per_sign": best["per_sign"],
-            "evaluated": res["evaluated"], "total": res["total"], "section": built["path"],
+            "evaluated": progress["evaluated"], "total": len(cands), "section": built["path"],
             "section_sha256": built["sha256"], "stories": group,
             "biaxial_demand_capacity": biaxial_dc, "biaxial_tried": tried,
             "web_rejected": web_rejected, "web_vu": vu_web, "criterio": block}
+
+
+def _biaxial_dc(wall: Wall, forces: list[dict], signs: tuple[str, ...]) -> dict[str, float]:
+    """Worst biaxial demand/capacity of a layout per sign; the contours are built once for all the signs."""
+    return {sg: r["max_demand_capacity"] for sg, r in core.check_biaxial_signs(wall, forces, signs).items()}
 
 
 @mcp.tool()
@@ -916,28 +1131,44 @@ def group_pier_stories(
     `partial_groups` still lists every group: the stories nothing carries (found=false) and the
     designable runs of consecutive stories, each grouped on its own."""
     crit.check(criterio)
-    model = etabs_live.connect()
-    info = etabs_live.wall_height_and_top_displacement(model, pier, _combos_of(etabs_path, pier)[0])
+    model = _connect()
+    info = _levels(model, pier, _combos_of(etabs_path, pier)[0])
     order = list(info["stories_m"])  # bottom-up
     heights = [info["stories_m"][s][1] - info["stories_m"][s][0] for s in order]
     layouts = list({_layout_id(lay): lay for lay in _layouts(grid, cover, criterio)}.values())
     ids = [_layout_id(lay) for lay in layouts]
-    sign_list = tuple(signs or ("as_exported", "inverted"))
-    feasible, cost = [], None
+    sign_list = tuple(dict.fromkeys(signs or ("as_exported", "inverted")))
+    all_rows = _forces(etabs_path, pier, redundante)
+    stories = []  # per story: (geometry key, rows, indices of the layouts whose web steel is enough)
     for s in order:
-        segs, angle, fc = etabs_section.read_segments(model, pier, s)
-        forces = [f for f in _forces(etabs_path, pier, redundante) if f["story"] == s]
-        walls = [_built_wall(tuple(segs), angle, fc, fy, lay) for lay in layouts]
-        if cost is None:
-            cost = [w.steel_area * STEEL_KG_PER_CM2_M for w in walls]
+        segs, angle, fc = _segments(model, pier, s)
+        forces = [f for f in all_rows if f["story"] == s]
         vu = max((abs(f["v2"]) for f in forces), default=0.0)  # before amplification: design_pier rechecks it
-        usable = [k for k, (w, lay) in enumerate(zip(walls, layouts)) if forces and _layout_web_ok(w, lay, vu)]
-        passing: set[str] = set()
-        if usable:  # one engine call checks every layout (P-M, every sign) for this story
-            res = opt.optimize([{"id": ids[k], "cost": round(cost[k], 6), "section": walls[k]} for k in usable],
-                               forces, walls[0].material, signs=sign_list, strategy="exhaustive")
-            passing = {r["id"] for r in res["table"] if r["passes"]}
-        feasible.append([ids[k] in passing for k in range(len(layouts))])
+        key = (tuple(segs), angle, fc)
+        webs, material = _web_geometry(*key, fy)
+        _built_wall(*key, fy, layouts[0])  # a wall that cannot be built (cover) is an error whatever the web steel says
+        usable = [k for k, lay in enumerate(layouts) if forces and _web_ok(webs, material, lay, vu)]
+        stories.append((key, forces, usable))
+    # The weight per metre of every layout comes from the lowest story; layouts no story can use never enter a
+    # group, so their weight is not needed (and their bars are never placed).
+    needed = {k for _, _, usable in stories for k in usable}
+    first_key = stories[0][0]
+    cost = [_built_wall(*first_key, fy, lay).steel_area * STEEL_KG_PER_CM2_M if k in needed else 0.0
+            for k, lay in enumerate(layouts)]
+    feasible = [[False] * len(layouts) for _ in order]
+    by_geometry: dict[tuple, list[int]] = {}
+    for i, (key, forces, usable) in enumerate(stories):
+        if usable:
+            by_geometry.setdefault(key, []).append(i)
+    for key, members in by_geometry.items():  # stories of one geometry share every layout's diagrams
+        wanted = sorted({k for i in members for k in stories[i][2]})
+        walls = {k: _built_wall(*key, fy, layouts[k]) for k in wanted}
+        sets = {i: _row_sets(stories[i][1])[0] for i in members}  # one story's rows: a single set
+        row_sets = [sets[i] for i in members]
+        _pm_fill(list(walls.values()), row_sets, sign_list)
+        for i in members:
+            for k in stories[i][2]:
+                feasible[i][k] = all(ok for ok, _ in _pm_outcome(walls[k], [sets[i]], sign_list))
     cands = [{"id": i, "cost_per_m": round(c, 6)} for i, c in zip(ids, cost)]
     g = opt.group_stories(heights, cands, feasible, max_groups)
     block = crit.block(criterio, ("forces", "interaction", "CRIT-00-§4.areas", "CRIT-00-§4.espaciamientos",
@@ -1096,8 +1327,18 @@ def design_pier(
     forces = str(out / f"{pier}_forces.csv")
     etabs_export_pier_forces(forces, combos=combos, piers=[pier])
     _forces.cache_clear()
-    model = etabs_live.connect()
-    disp = max((etabs_live.wall_height_and_top_displacement(model, pier, c) for c in seismic_cases),
+    with _reads_scope():  # ETABS is read once for the whole run (see `_run_reads`)
+        return _design_pier(
+            pier, out, forces, r, drift_factor, combos, seismic_cases, max_groups, tie_bar, waste, project,
+            sign_list, grid, mua_at, criterio, redundante, min_s)
+
+
+def _design_pier(pier: str, out: Path, forces: str, r: float, drift_factor: float, combos: list[str],
+                 seismic_cases: list[str], max_groups: int, tie_bar: str, waste: float, project: str,
+                 sign_list: list[Sign], grid: dict | None, mua_at: str, criterio: str, redundante: bool,
+                 min_s: float) -> dict:
+    model = _connect()
+    disp = max((_displacement(model, pier, c) for c in seismic_cases),
                key=lambda d: d["top_elastic_displacement_cm"])
     levels, two, hm = disp["stories_m"], disp["two_stories_m"], disp["hm_m"]
     du = drift_factor * disp["top_elastic_displacement_cm"]
@@ -1131,7 +1372,7 @@ def design_pier(
             continue
         run, prev = [], None
         for s in g["stories"]:  # split where geometry, axis or f'c change
-            segs, ang, fc = etabs_section.read_segments(model, pier, s)
+            segs, ang, fc = _segments(model, pier, s)
             key = (tuple(etabs_section.merge(etabs_section.to_local(segs, ang))), round(ang, 6), round(fc, 6))
             if run and key == prev:
                 run[-1].append(s)
@@ -1365,6 +1606,7 @@ def _section_change(base: dict, pier: str, r: float, mua_at: str) -> dict | None
 @mcp.tool()
 @runs.traced("improve_pier", norm=NORM, files=("baseline_path",),
              articles=_articles("interaction", "section", "shear", "web", "boundary", "confinement"))
+@_shared_reads
 def improve_pier(
     pier: str, out_dir: str, r: float, drift_factor: float, combos: list[str], seismic_cases: list[str],
     max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0, project: str = "",
@@ -1454,7 +1696,7 @@ def _classify_pier(model, pier: str, stories: list[str]) -> str | None:
     reason = None
     for story in stories:
         try:
-            segs, angle, _ = etabs_section.read_segments(model, pier, story)
+            segs, angle, _ = _segments(model, pier, story)
         except ValueError as e:
             reason = reason or str(e)
             continue
@@ -1499,6 +1741,7 @@ def _write_takeoff_book(path: Path, project: str, rows: list[dict]) -> Path:
 
 
 @mcp.tool()
+@_shared_reads
 def design_building(
     out_dir: str, r: float, drift_factor: float, combos: list[str], seismic_cases: list[str],
     piers: list[str] | None = None, max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0,

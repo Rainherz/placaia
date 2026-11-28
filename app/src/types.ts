@@ -62,7 +62,11 @@ export interface Summary {
   max_demand_capacity: number; steel_area: number; rho: number;
 }
 
-export interface Analysis { sign: Sign; summary: Summary; strong: Diagram; weak: Diagram; checks: CheckRow[] }
+export interface Analysis {
+  sign: Sign; summary: Summary; strong: Diagram; weak: Diagram; checks: CheckRow[];
+  /** Zone of each bar (cores and web) as the engine reads the layout. */
+  zones?: Zone[];
+}
 
 export const dcOf = (c: CheckRow) => Math.max(c.dc_strong, c.dc_weak);
 
@@ -116,7 +120,9 @@ export interface AutocadOutcome {
   /** `autocad`: drawn in the open drawing. `dxf`: AutoCAD was closed and a DXF was written instead. */
   mode: "autocad" | "dxf";
   drawn: number; autocad_open: boolean; drawing: string | null; dxf: string | null; warning: string | null;
-  details: { name: string; title: string; approval_id: number | null }[];
+  /** `true` for an unsigned draft: stamped "BORRADOR - SIN APROBAR", no engineer, CIP or approval id. */
+  draft?: boolean;
+  details: { name: string; title: string; approval_id: number | null; engineer?: string | null; cip?: string | null }[];
   /** What the engineer reads, written by the backend. */
   message: string;
 }
@@ -268,7 +274,7 @@ export interface DesignHint { hm: number; delta_u: number; r: number | null }
 
 export type Zone = "low_end" | "web" | "high_end";
 export interface RedesignStep {
-  action: "upsize" | "downsize"; zone: Zone;
+  action: "upsize" | "downsize" | "reshape"; zone: Zone;
   changes: { from: string; to: string; count: number }[];
   reason: string; steel_area: number; max_demand_capacity: number; failures: number;
 }
@@ -277,7 +283,23 @@ export interface LayoutSnapshot { steel_area: number; max_demand_capacity: numbe
 export interface Revision {
   id: number; created_at: string; engine_version: string; pier: string; sign: Sign; cdb_sha256: string;
   before: LayoutSnapshot; after: LayoutSnapshot & { zones: Zone[] };
-  steps: RedesignStep[];
+  /** Zones the engineer asked to keep, and what the engine did. */
+  steps: {
+    locked: Zone[]; core_length_low?: number | null; core_length_high?: number | null;
+    core_min_size?: string | null; max_size?: string | null; steps: RedesignStep[];
+  };
   section_before: Wall["section"]; section_after: Wall["section"];
   applied: boolean;
 }
+
+/** An engine proposal and the analysis of its layout, to preview before deciding. */
+export interface Proposal { revision: Revision; analysis_after: Analysis }
+
+/** What the engineer asks of a proposal: zones kept as they are and core lengths (cm). */
+export interface RedesignOptions {
+  locked: Zone[]; core_length_low?: number | null; core_length_high?: number | null;
+  /** Smallest bar accepted in the cores and largest anywhere, e.g. '3/4"'. */
+  core_min_size?: string | null; max_size?: string | null;
+}
+/** Bar size limits the engineer asks of a proposal. */
+export interface SizeLimits { min: string | null; max: string | null }

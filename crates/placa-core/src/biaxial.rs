@@ -7,6 +7,7 @@
 //! θ = 0° the weak-axis one. The demand/capacity ratio is measured along the ray of the demand
 //! (M2, M3) in the moment plane at the demand's Pu.
 
+use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::check::{PierForce, SignConvention, serialize_dc};
@@ -222,23 +223,44 @@ fn phi(pn: f64, g: &Geometry, mat: &Material, pb: f64) -> f64 {
     }
 }
 
-/// Design point at Pu for compression direction θ (degrees), or None when Pu is beyond the design
-/// range (above φPn,max or below φ times pure tension).
-fn design_at(
+/// What depends on the neutral-axis direction only (not on Pu): the unit vector, the depth extent and the
+/// balanced axial load. A row-by-row check computes it once per angle instead of once per row and angle.
+struct Direction {
+    theta: f64,
+    u: (f64, f64),
+    h: f64,
+    pb: f64,
+}
+
+fn direction(sec: &Section, g: &Geometry, mat: &Material, theta: f64) -> Direction {
+    let u = (theta.to_radians().cos(), theta.to_radians().sin());
+    Direction { theta, u, h: depth_extent(g, u), pb: balanced_p(sec, g, mat, u) }
+}
+
+/// One `Direction` per angle, in angle order. The angles are independent (each is 161 strain-compatibility
+/// evaluations), so they are computed in parallel; the collected vector keeps the order, whatever the threads.
+fn directions(sec: &Section, g: &Geometry, mat: &Material, angles: usize) -> Vec<Direction> {
+    (0..angles)
+        .into_par_iter()
+        .map(|k| direction(sec, g, mat, 360.0 * k as f64 / angles as f64))
+        .collect()
+}
+
+/// Design point at Pu for the compression direction `d`, or None when Pu is beyond the design range
+/// (above φPn,max or below φ times pure tension).
+fn design_at_direction(
     sec: &Section,
     g: &Geometry,
     mat: &Material,
-    theta: f64,
+    d: &Direction,
     pu: f64,
 ) -> Option<BiaxialPoint> {
-    let u = (theta.to_radians().cos(), theta.to_radians().sin());
     let p0 = (0.85 * mat.fc * (g.area - g.steel) + mat.fy * g.steel) / 1000.0;
     let pt = -(mat.fy * g.steel) / 1000.0;
     if pu > 0.7 * 0.8 * p0 || pu < 0.9 * pt {
         return None;
     }
-    let pb = balanced_p(sec, g, mat, u);
-    let h = depth_extent(g, u);
+    let (u, h, pb) = (d.u, d.h, d.pb);
     let design_p = |c: f64| {
         let q = nominal(sec, g, mat, u, c);
         (phi(q.p, g, mat, pb) * q.p, q)
@@ -262,7 +284,7 @@ fn design_at(
     let (_, q) = design_p(c);
     let f = phi(q.p, g, mat, pb);
     Some(BiaxialPoint {
-        theta,
+        theta: d.theta,
         c,
         p: f * q.p,
         m2: f * q.m2,
@@ -271,12 +293,20 @@ fn design_at(
     })
 }
 
+/// Design point at Pu for compression direction θ (degrees).
+#[cfg(test)]
+fn design_at(sec: &Section, g: &Geometry, mat: &Material, theta: f64, pu: f64) -> Option<BiaxialPoint> {
+    design_at_direction(sec, g, mat, &direction(sec, g, mat, theta), pu)
+}
+
 /// Design moment contour (φMn2, φMn3) at Pu, one point per neutral-axis direction.
 pub fn contour_at(sec: &Section, mat: &Material, pu: f64, angles: usize) -> Vec<BiaxialPoint> {
     let g = geometry(sec);
-    (0..angles)
-        .filter_map(|k| design_at(sec, &g, mat, 360.0 * k as f64 / angles as f64, pu))
-        .collect()
+    contour_of(sec, &g, mat, &directions(sec, &g, mat, angles), pu)
+}
+
+fn contour_of(sec: &Section, g: &Geometry, mat: &Material, dirs: &[Direction], pu: f64) -> Vec<BiaxialPoint> {
+    dirs.iter().filter_map(|d| design_at_direction(sec, g, mat, d, pu)).collect()
 }
 
 /// Distance from the origin to the contour polygon along the unit direction `dir` in (M2, M3).
@@ -300,6 +330,75 @@ fn radius_along(contour: &[BiaxialPoint], dir: (f64, f64)) -> f64 {
     best
 }
 
+/// Capacity |φMn| along the demand direction (mu2, mu3) on a contour, and the demand/capacity ratio (infinite when
+/// there is no capacity at all).
+fn capacity_and_ratio(contour: &[BiaxialPoint], mu2: f64, mu3: f64) -> (f64, f64) {
+    let norm = (mu2 * mu2 + mu3 * mu3).sqrt();
+    if contour.len() < 3 {
+        (0.0, f64::INFINITY)
+    } else if norm == 0.0 {
+        (0.0, 0.0)
+    } else {
+        let cap = radius_along(contour, (mu2 / norm, mu3 / norm));
+        (cap, if cap > 0.0 { norm / cap } else { f64::INFINITY })
+    }
+}
+
+/// Rows checked together by [`first_failing_row`] before it looks at the outcome.
+const SCREEN_BATCH: usize = 8;
+
+/// Index (in the order given) of the first row that fails the biaxial check under any of `signs`, or `None`
+/// when every row passes: the same decision as `!check_biaxial_signs(..).passes` row by row (same contours, same
+/// ratios, `ratio <= 1`), without building the rest of the rows once one has failed. Rows are verified in
+/// parallel batches of a fixed size and the lowest failing index of the first failing batch is returned, so the
+/// answer does not depend on the number of threads. Callers that screen many similar sections put the rows that
+/// failed last time first.
+pub fn first_failing_row(
+    sec: &Section,
+    mat: &Material,
+    forces: &[PierForce],
+    signs: &[SignConvention],
+    angles: usize,
+) -> Option<usize> {
+    let angles = angles.max(8);
+    let g = geometry(sec);
+    let dirs = directions(sec, &g, mat, angles);
+    for (b, batch) in forces.chunks(SCREEN_BATCH).enumerate() {
+        let failing = batch
+            .par_iter()
+            .enumerate()
+            .filter_map(|(i, f)| {
+                let contour = contour_of(sec, &g, mat, &dirs, -f.p);
+                let fails = signs.iter().any(|&sign| {
+                    let k = match sign {
+                        SignConvention::AsExported => 1.0,
+                        SignConvention::Inverted => -1.0,
+                    };
+                    let (_, ratio) = capacity_and_ratio(&contour, k * f.m2, k * f.m3);
+                    ratio > 1.0 || ratio.is_nan()
+                });
+                fails.then_some(i)
+            })
+            .min();
+        if let Some(i) = failing {
+            return Some(b * SCREEN_BATCH + i);
+        }
+    }
+    None
+}
+
+/// [`first_failing_row`] for many sections against the same rows, one entry per section in the order given. The
+/// sections are independent and screened in parallel.
+pub fn first_failing_rows(
+    secs: &[Section],
+    mat: &Material,
+    forces: &[PierForce],
+    signs: &[SignConvention],
+    angles: usize,
+) -> Vec<Option<usize>> {
+    secs.par_iter().map(|sec| first_failing_row(sec, mat, forces, signs, angles)).collect()
+}
+
 /// Biaxial check of every pier-force row: ratio |Mu| / |φMn| along the demand direction at Pu.
 pub fn check_biaxial(
     sec: &Section,
@@ -308,47 +407,72 @@ pub fn check_biaxial(
     sign: SignConvention,
     angles: usize,
 ) -> BiaxialVerification {
-    let k = match sign {
-        SignConvention::AsExported => 1.0,
-        SignConvention::Inverted => -1.0,
-    };
+    check_biaxial_signs(sec, mat, forces, &[sign], angles).remove(0)
+}
+
+/// [`check_biaxial`] for several sign conventions at once, in the order given. The contour at a given Pu
+/// depends neither on the sign (it only flips the demand) nor on the row, so it is built once per distinct
+/// Pu and shared by every sign; the distinct contours are independent and are computed in parallel. Every
+/// number is the one a call per sign would give, whatever the number of threads.
+pub fn check_biaxial_signs(
+    sec: &Section,
+    mat: &Material,
+    forces: &[PierForce],
+    signs: &[SignConvention],
+    angles: usize,
+) -> Vec<BiaxialVerification> {
     let angles = angles.max(8);
-    let checks: Vec<BiaxialCheck> = forces
+    let g = geometry(sec);
+    let dirs = directions(sec, &g, mat, angles);
+    let mut pus: Vec<u64> = forces.iter().map(|f| (-f.p).to_bits()).collect();
+    pus.sort_unstable();
+    pus.dedup();
+    let contours: Vec<(u64, Vec<BiaxialPoint>)> = pus
+        .par_iter()
+        .map(|&bits| (bits, contour_of(sec, &g, mat, &dirs, f64::from_bits(bits))))
+        .collect();
+    let contour_for = |pu: f64| {
+        let i = contours
+            .binary_search_by_key(&pu.to_bits(), |(b, _)| *b)
+            .expect("a contour for every Pu");
+        &contours[i].1
+    };
+    signs
         .iter()
-        .map(|f| {
-            let pu = -f.p;
-            let (mu2, mu3) = (k * f.m2, k * f.m3);
-            let contour = contour_at(sec, mat, pu, angles);
-            let norm = (mu2 * mu2 + mu3 * mu3).sqrt();
-            let (capacity, ratio) = if contour.len() < 3 {
-                (0.0, f64::INFINITY)
-            } else if norm == 0.0 {
-                (0.0, 0.0)
-            } else {
-                let cap = radius_along(&contour, (mu2 / norm, mu3 / norm));
-                (cap, if cap > 0.0 { norm / cap } else { f64::INFINITY })
+        .map(|&sign| {
+            let k = match sign {
+                SignConvention::AsExported => 1.0,
+                SignConvention::Inverted => -1.0,
             };
-            BiaxialCheck {
-                force: f.clone(),
-                pu,
-                mu2,
-                mu3,
-                capacity,
-                demand_capacity: ratio,
-                inside: ratio <= 1.0,
-                out_of_range: !ratio.is_finite(),
+            let checks: Vec<BiaxialCheck> = forces
+                .iter()
+                .map(|f| {
+                    let pu = -f.p;
+                    let (mu2, mu3) = (k * f.m2, k * f.m3);
+                    let (capacity, ratio) = capacity_and_ratio(contour_for(pu), mu2, mu3);
+                    BiaxialCheck {
+                        force: f.clone(),
+                        pu,
+                        mu2,
+                        mu3,
+                        capacity,
+                        demand_capacity: ratio,
+                        inside: ratio <= 1.0,
+                        out_of_range: !ratio.is_finite(),
+                    }
+                })
+                .collect();
+            let max_demand_capacity = checks.iter().map(|c| c.demand_capacity).fold(0.0, f64::max);
+            BiaxialVerification {
+                passes: checks.iter().all(|c| c.inside),
+                out_of_range: checks.iter().any(|c| c.out_of_range),
+                max_demand_capacity,
+                checks,
+                angles,
+                articles: ARTICLES.to_vec(),
             }
         })
-        .collect();
-    let max_demand_capacity = checks.iter().map(|c| c.demand_capacity).fold(0.0, f64::max);
-    BiaxialVerification {
-        passes: checks.iter().all(|c| c.inside),
-        out_of_range: checks.iter().any(|c| c.out_of_range),
-        max_demand_capacity,
-        checks,
-        angles,
-        articles: ARTICLES.to_vec(),
-    }
+        .collect()
 }
 
 #[cfg(test)]
@@ -530,5 +654,144 @@ mod tests {
         assert_eq!(j["checks"][0]["out_of_range"], true);
         assert_eq!(j["out_of_range"], true);
         assert!(j["checks"][1]["demand_capacity"].as_f64().unwrap() < 1.0);
+    }
+
+    /// Bits of the ratios captured with the engine before the angle context was hoisted out of the
+    /// per-row loop: the speed-up must not move a single bit.
+    #[test]
+    fn check_biaxial_bits_are_unchanged() {
+        let sec = rect_wall(30.0, 300.0, 12);
+        let forces = [
+            force(-200.0, 12.0, 300.0),
+            force(-450.0, -20.0, 250.0),
+            force(30.0, 5.0, 90.0),
+            force(-200.0, 12.0, 310.0),
+        ];
+        type Bits = (SignConvention, [(u64, u64); 4], u64);
+        let expected: [Bits; 2] = [
+            (
+                SignConvention::AsExported,
+                [
+                    (0x407c1405a04746fd, 0x3fe562cf01f7f96f),
+                    (0x407bfa9b3f079a5f, 0x3fe1ed7cb7981235),
+                    (0x4071c4995be1c091, 0x3fd44adc78b5a92d),
+                    (0x407c33ddd90b2657, 0x3fe6001066063b5d),
+                ],
+                0x3fe6001066063b5d,
+            ),
+            (
+                SignConvention::Inverted,
+                [
+                    (0x407c1405a04746fc, 0x3fe562cf01f7f970),
+                    (0x407bfa9b3f079a5f, 0x3fe1ed7cb7981235),
+                    (0x4071c4995be1c093, 0x3fd44adc78b5a92a),
+                    (0x407c33ddd90b2658, 0x3fe6001066063b5c),
+                ],
+                0x3fe6001066063b5c,
+            ),
+        ];
+        for (sign, rows, worst) in expected {
+            let v = check_biaxial(&sec, &MAT, &forces, sign, 72);
+            let got: Vec<(u64, u64)> = v
+                .checks
+                .iter()
+                .map(|c| (c.capacity.to_bits(), c.demand_capacity.to_bits()))
+                .collect();
+            assert_eq!(got, rows.to_vec(), "{sign:?}");
+            assert_eq!(v.max_demand_capacity.to_bits(), worst);
+        }
+    }
+
+    #[test]
+    fn both_signs_in_one_call_equal_one_call_per_sign() {
+        let sec = rect_wall(30.0, 300.0, 12);
+        let forces = [force(-200.0, 12.0, 300.0), force(-450.0, -20.0, 250.0), force(-1e5, 1.0, 1.0)];
+        let signs = [SignConvention::AsExported, SignConvention::Inverted];
+        let both = check_biaxial_signs(&sec, &MAT, &forces, &signs, 72);
+        for (sign, v) in signs.iter().zip(&both) {
+            assert_eq!(v, &check_biaxial(&sec, &MAT, &forces, *sign, 72));
+        }
+    }
+
+    #[test]
+    fn the_result_does_not_depend_on_the_number_of_threads() {
+        let sec = rect_wall(30.0, 300.0, 12);
+        let forces: Vec<PierForce> = (0..40)
+            .map(|i| force(-50.0 - 9.0 * i as f64, 3.0 + i as f64, 200.0 + 4.0 * i as f64))
+            .collect();
+        let signs = [SignConvention::AsExported, SignConvention::Inverted];
+        let run = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| check_biaxial_signs(&sec, &MAT, &forces, &signs, 72))
+        };
+        let one = run(1);
+        assert_eq!(one, run(2));
+        assert_eq!(one, run(7));
+    }
+
+    /// Rows with rising demand: the first `k` pass, the rest fail for at least one sign.
+    fn rising_rows(n: usize) -> Vec<PierForce> {
+        (0..n)
+            .map(|i| force(-100.0 - 6.0 * i as f64, 2.0 + 0.8 * i as f64, 120.0 + 14.0 * i as f64))
+            .collect()
+    }
+
+    #[test]
+    fn the_screen_names_the_first_failing_row_and_agrees_with_the_full_check() {
+        let sec = rect_wall(30.0, 300.0, 12);
+        let signs = [SignConvention::AsExported, SignConvention::Inverted];
+        let rows = rising_rows(30);
+        let full = check_biaxial_signs(&sec, &MAT, &rows, &signs, 72);
+        let first_failing = (0..rows.len()).find(|&i| full.iter().any(|v| !v.checks[i].inside));
+        assert!(first_failing.is_some_and(|i| i > 8), "the scenario must cross a parallel chunk ({first_failing:?})");
+        assert_eq!(first_failing_row(&sec, &MAT, &rows, &signs, 72), first_failing);
+        // Rows that all pass: no failure. Rows reordered: the first one in the given order.
+        let passing = &rows[..first_failing.unwrap()];
+        assert_eq!(first_failing_row(&sec, &MAT, passing, &signs, 72), None);
+        let mut reversed = rows.clone();
+        reversed.reverse();
+        let full_rev = check_biaxial_signs(&sec, &MAT, &reversed, &signs, 72);
+        let expect = (0..reversed.len()).find(|&i| full_rev.iter().any(|v| !v.checks[i].inside));
+        assert_eq!(first_failing_row(&sec, &MAT, &reversed, &signs, 72), expect);
+    }
+
+    #[test]
+    fn the_screen_does_not_depend_on_the_number_of_threads() {
+        let sec = rect_wall(30.0, 300.0, 12);
+        let signs = [SignConvention::AsExported, SignConvention::Inverted];
+        let rows = rising_rows(40);
+        let run = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| first_failing_row(&sec, &MAT, &rows, &signs, 72))
+        };
+        assert_eq!(run(1), run(3));
+        assert_eq!(run(1), run(8));
+    }
+
+    #[test]
+    fn screening_many_sections_equals_screening_each_one() {
+        let secs: Vec<Section> = [(30.0, 300.0, 12), (30.0, 300.0, 6), (40.0, 250.0, 8), (25.0, 300.0, 4)]
+            .iter()
+            .map(|&(b, h, n)| rect_wall(b, h, n))
+            .collect();
+        let signs = [SignConvention::AsExported, SignConvention::Inverted];
+        let rows = rising_rows(30);
+        let each: Vec<Option<usize>> = secs.iter().map(|s| first_failing_row(s, &MAT, &rows, &signs, 72)).collect();
+        assert!(each.iter().any(|r| r.is_some()), "some section must fail");
+        let run = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| first_failing_rows(&secs, &MAT, &rows, &signs, 72))
+        };
+        assert_eq!(run(1), each);
+        assert_eq!(run(4), each);
     }
 }

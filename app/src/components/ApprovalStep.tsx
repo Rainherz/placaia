@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { ModelData } from "../assistant";
 import { originText } from "../origin";
+import { DraftDraw } from "./DraftDraw";
 import type { ApprovalRecord, ApprovalRequest, AutocadOutcome, Project, Sign, Summary } from "../types";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
@@ -38,7 +39,7 @@ function DrawStatus({ drawing, onRetry }: { drawing: Drawing; onRetry: () => voi
 
 /** Step 4: the engineer signs. The backend recomputes the verdict before recording anything. With `onDraw`
  * (desktop, a real file) the signed approval is sent to AutoCAD right away; drawing needs the CIP. */
-export function ApprovalStep({ project, summary, sign, modelData, history, approved, locked, onApprove, onDraw }: {
+export function ApprovalStep({ project, summary, sign, modelData, history, approved, locked, onApprove, onDraw, onDrawDraft }: {
   project: Project;
   summary: Summary;
   sign: Sign;
@@ -49,6 +50,8 @@ export function ApprovalStep({ project, summary, sign, modelData, history, appro
   onApprove: (r: ApprovalRequest) => Promise<ApprovalRecord>;
   /** Draw the signed approval in AutoCAD; absent where there is no AutoCAD to talk to. */
   onDraw?: (record: ApprovalRecord) => Promise<AutocadOutcome>;
+  /** Draw the loaded section as an unsigned DRAFT; absent without a section file or AutoCAD. */
+  onDrawDraft?: () => Promise<AutocadOutcome>;
 }) {
   const [engineer, setEngineer] = useState("");
   const [cip, setCip] = useState("");
@@ -153,6 +156,12 @@ export function ApprovalStep({ project, summary, sign, modelData, history, appro
           {error && <p className="error" role="alert">{error}</p>}
           <button className="primary" type="submit" disabled={!ready}>{wantsDraw ? "Aprobar y dibujar en AutoCAD" : "Aprobar y registrar"}</button>
         </form>
+      )}
+
+      {onDrawDraft && !approved && (
+        <p className="draft-draw-row">
+          <DraftDraw text="Dibujar como borrador (sin aprobar)" draw={onDrawDraft} />
+        </p>
       )}
 
       <DrawStatus drawing={drawing} onRetry={() => approved && draw(approved)} />

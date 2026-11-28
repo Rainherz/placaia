@@ -43,6 +43,7 @@ vi.mock("./api", () => ({
   openProject: vi.fn(),
   pickFile: vi.fn(),
   analyze: (sign: Sign) => analyze(sign),
+  restoreRevision: async () => null,
   checkBiaxial: (sign: SignRequest) => checkBiaxial(sign),
   exampleInputs: vi.fn(async () => null),
   shear: vi.fn(),

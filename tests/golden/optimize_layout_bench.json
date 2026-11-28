@@ -1,0 +1,142 @@
+{
+ "g12_25": {
+  "biaxial_demand_capacity": {
+   "as_exported": 0.9997203999475033,
+   "inverted": 0.9997203999475038
+  },
+  "biaxial_tried": 19,
+  "evaluated": 2860,
+  "file_sha256": "4062713d57fa0f25af7f2e0410be1aad95c1b06b23f9760462549c254bd5d50f",
+  "found": true,
+  "layout": {
+   "core_bar": "1\"",
+   "core_layers": 2,
+   "core_length": 110,
+   "core_spacing": 10,
+   "cover": 6.0,
+   "web_bar": "1/2\"",
+   "web_spacing": 20
+  },
+  "max_demand_capacity": 0.9628217433313362,
+  "per_sign": [
+   {
+    "max_demand_capacity": 0.9628217433313359,
+    "passes": true,
+    "sign": "as_exported"
+   },
+   {
+    "max_demand_capacity": 0.9628217433313362,
+    "passes": true,
+    "sign": "inverted"
+   }
+  ],
+  "section_sha256": "bd0de0f7e455768fe958385cabc3fc3f188461e1dddf6e15ecc966b316228e1c",
+  "steel_kg_per_m": 610.9341,
+  "stories": [
+   "N1",
+   "N2"
+  ],
+  "total": 2860,
+  "web_rejected": 260,
+  "web_vu": 271.04
+ },
+ "g12_60": {
+  "biaxial_tried": 71,
+  "evaluated": 2860,
+  "file_sha256": null,
+  "found": false,
+  "stories": [
+   "N1",
+   "N2"
+  ],
+  "total": 2860,
+  "web_rejected": 260,
+  "web_vu": 271.04
+ },
+ "g56_40": {
+  "biaxial_demand_capacity": {
+   "as_exported": 0.9985635316220957,
+   "inverted": 0.9985635316220951
+  },
+  "biaxial_tried": 318,
+  "evaluated": 2860,
+  "file_sha256": "2b5240faea02059dc4618f7bd150434d7249d802de2996202587f40e4c37145a",
+  "found": true,
+  "layout": {
+   "core_bar": "3/4\"",
+   "core_layers": 2,
+   "core_length": 40,
+   "core_spacing": 12.5,
+   "cover": 6.0,
+   "web_bar": "1/2\"",
+   "web_spacing": 25
+  },
+  "max_demand_capacity": 0.8922351636198327,
+  "per_sign": [
+   {
+    "max_demand_capacity": 0.8922351636198327,
+    "passes": true,
+    "sign": "as_exported"
+   },
+   {
+    "max_demand_capacity": 0.8922351636198317,
+    "passes": true,
+    "sign": "inverted"
+   }
+  ],
+  "section_sha256": "8a746986a347275c7869b0cf6d756e122a4017e3faa83f4e37728cc6476e58c8",
+  "steel_kg_per_m": 165.7449,
+  "stories": [
+   "N5",
+   "N6",
+   "N7",
+   "N8"
+  ],
+  "total": 2860,
+  "web_rejected": 260,
+  "web_vu": 135.52
+ },
+ "g56_60": {
+  "biaxial_demand_capacity": {
+   "as_exported": 0.992037631844558,
+   "inverted": 0.992037631844558
+  },
+  "biaxial_tried": 637,
+  "evaluated": 2860,
+  "file_sha256": "2d72fa033f1fc95f4c958476163550e519247d97a9c3f2184f7b598304e51928",
+  "found": true,
+  "layout": {
+   "core_bar": "1\"",
+   "core_layers": 2,
+   "core_length": 30,
+   "core_spacing": 12.5,
+   "cover": 6.0,
+   "web_bar": "3/8\"",
+   "web_spacing": 20
+  },
+  "max_demand_capacity": 0.8103544399106422,
+  "per_sign": [
+   {
+    "max_demand_capacity": 0.8103544399106422,
+    "passes": true,
+    "sign": "as_exported"
+   },
+   {
+    "max_demand_capacity": 0.8103544399106419,
+    "passes": true,
+    "sign": "inverted"
+   }
+  ],
+  "section_sha256": "5767821c2c6e29fc3046d1fb192fc39650b74a569351a67c1abbfece2ad40ffd",
+  "steel_kg_per_m": 189.8287,
+  "stories": [
+   "N5",
+   "N6",
+   "N7",
+   "N8"
+  ],
+  "total": 2860,
+  "web_rejected": 260,
+  "web_vu": 135.52
+ }
+}
