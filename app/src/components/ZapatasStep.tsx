@@ -22,7 +22,13 @@ const asText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Shows the footing-design program ("Diseño de zapatas", a separate program by jhosepzaa) inside PlacaIA.
  * It runs on its own as a local web server: this view only embeds it, and offers to start it. Nothing
  * from it is calculated, stored or approved here. */
-export function ZapatasStep({ desktop, engine, onPhase }: { desktop: boolean; engine: ZapatasEngine; onPhase?: (phase: ZapatasPhase) => void }) {
+export function ZapatasStep({ desktop, engine, onPhase, edb = "", active = false }: {
+  desktop: boolean; engine: ZapatasEngine; onPhase?: (phase: ZapatasPhase) => void;
+  /** ETABS model to hand over: the program opens its ETABS reader on it and reads it by itself. */
+  edb?: string;
+  /** Whether the tab is shown: the model is handed over the first time it is opened, not at startup. */
+  active?: boolean;
+}) {
   const [phase, setPhase] = useState<Phase>("checking");
   const [url, setUrl] = useState("");
   const [dir, setDir] = useState("");
@@ -31,6 +37,9 @@ export function ZapatasStep({ desktop, engine, onPhase }: { desktop: boolean; en
   const [frameKey, setFrameKey] = useState(0); // a new key loads the program again
 
   useEffect(() => { onPhase?.(phase); }, [phase, onPhase]);
+  const [opened, setOpened] = useState(false);
+  useEffect(() => { if (active) setOpened(true); }, [active]);
+  const frameSrc = opened && edb ? `${url.replace(/\/+$/, "")}/?etabs=1&auto=1&edb=${encodeURIComponent(edb)}` : url;
 
   /** Looks at the address; when nothing answers and a project folder is saved, starts the program in the background. */
   const check = useCallback(async (address: string, autostartDir = "") => {
@@ -136,7 +145,7 @@ export function ZapatasStep({ desktop, engine, onPhase }: { desktop: boolean; en
           <button type="button" className="link" onClick={() => engine.openBrowser(url).catch((e) => setError(asText(e)))}>Abrir en el navegador</button>
           {error && <span className="bad zapatas-bar-error" role="alert">{error}</span>}
         </div>
-        <iframe key={frameKey} className="zapatas-frame" src={url} title="Diseño de zapatas" />
+        <iframe key={frameKey} className="zapatas-frame" src={frameSrc} title="Diseño de zapatas" />
       </section>
     );
   }

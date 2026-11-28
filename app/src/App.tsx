@@ -146,6 +146,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
   const [zapatasSeen, setZapatasSeen] = useState(api.desktop);
   const [zapatasPhase, setZapatasPhase] = useState<ZapatasPhase>("checking");
   // Output folder of the last design: this session's, else the one remembered, so "Modelo 3D" opens on it without browsing.
+  const [etabsModel, setEtabsModel] = useState(""); // model open in ETABS, handed to the footing program
   const [designDir, setDesignDir] = useState<string | null>(() => { const s = lastFolderStore(); return s ? readLastFolder(s) : null; });
   const rememberDesignDir = (dir: string) => { setDesignDir(dir); const s = lastFolderStore(); if (s) saveLastFolder(s, dir); };
   const [hint, setHint] = useState<DesignHint | null>(null);
@@ -494,6 +495,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
             engine={homeEngine}
             zapatas={zapatasPhase}
             onDesigned={rememberDesignDir}
+            onModel={setEtabsModel}
             onOpen={openFromEtabs}
             onShow3D={(dir) => { rememberDesignDir(dir); go("model3d"); }}
             onZapatas={() => go("zapatas")}
@@ -535,7 +537,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
 
       {zapatasSeen && (
         <div hidden={step !== "zapatas"} className="zapatas-host">
-          <ZapatasStep desktop={api.desktop} engine={zapatasEngine} onPhase={setZapatasPhase} />
+          <ZapatasStep desktop={api.desktop} engine={zapatasEngine} onPhase={setZapatasPhase} edb={etabsModel} active={step === "zapatas"} />
         </div>
       )}
 

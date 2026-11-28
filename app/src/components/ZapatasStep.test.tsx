@@ -140,3 +140,18 @@ describe("ZapatasStep", () => {
     expect(screen.getByRole("button", { name: "Iniciar zapatas" })).toBeTruthy();
   });
 });
+
+describe("handing the ETABS model to the footing program", () => {
+  it("opens its ETABS reader on the model only once the tab is shown", async () => {
+    const engine = {
+      config: vi.fn(async () => ({ url: "http://localhost:8000", dir: "D:/z" })),
+      status: vi.fn(async () => true), start: vi.fn(), saveConfig: vi.fn(), pickFolder: vi.fn(), openBrowser: vi.fn(),
+    } as unknown as ZapatasEngine;
+    const view = render(<ZapatasStep desktop engine={engine} edb="D:\obra\m.EDB" active={false} />);
+    const frame = await screen.findByTitle("Diseño de zapatas");
+    expect(frame.getAttribute("src")).toBe("http://localhost:8000");
+    view.rerender(<ZapatasStep desktop engine={engine} edb="D:\obra\m.EDB" active />);
+    await waitFor(() => expect(screen.getByTitle("Diseño de zapatas").getAttribute("src"))
+      .toBe("http://localhost:8000/?etabs=1&auto=1&edb=D%3A%5Cobra%5Cm.EDB"));
+  });
+});

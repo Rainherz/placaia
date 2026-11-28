@@ -293,10 +293,12 @@ const ZAPATAS_TITLE: Record<ZapatasPhase, string> = { up: "Zapatas listo", start
 /** Home: ETABS status, the few values that matter, one button to design the building, and its results as cards.
  * The last design is read from its folder as soon as the app opens; every action reuses the files already there.
  * The numbers come from the engine through the `placaia` command line; this screen only asks and shows. */
-export function HomeStep({ desktop, engine, zapatas = "checking", onDesigned, onOpen, onShow3D, onZapatas, onAdvanced, agent }: {
+export function HomeStep({ desktop, engine, zapatas = "checking", onDesigned, onOpen, onShow3D, onZapatas, onAdvanced, agent, onModel }: {
   desktop: boolean;
   /** Filled with what the chat agent may do on this screen (read ETABS, design with these values, the design shown). */
   agent?: { current: HomeAgentBridge | null };
+  /** The ETABS model file read at startup, so other views (zapatas) can open it too. */
+  onModel?: (model: string) => void;
   engine: HomeEngine;
   /** State of the footing program, started in the background at app start. */
   zapatas?: ZapatasPhase;
@@ -338,6 +340,7 @@ export function HomeStep({ desktop, engine, zapatas = "checking", onDesigned, on
     setReadError(null);
     try {
       const s = await engine.status();
+      if (s.model) onModel?.(s.model);
       let last: LastUsed | null = null;
       try { last = s.model ? await engine.lastUsed(s.model) : null; } catch { last = null; }
       const fresh = loadedModel.current !== s.model;
