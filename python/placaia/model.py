@@ -29,6 +29,9 @@ class Wall:
     # Transverse detail per core, same order as `cores`: {"detail": "special" | "ordinary" | "none", ...} as the
     # engine decided it from the boundary-element check. Empty: every core is detailed as special.
     core_details: list[dict] = field(default_factory=list)
+    # Where the local section sits in plan (ETABS pier axis angle and the section origin in pier-local
+    # coordinates, cm); None for CSiCOL imports and older section files. Lets the 3D model place it.
+    placement: dict | None = None
 
     def section(self) -> dict:
         return {"rects": self.rects, "bars": self.bars}
@@ -43,7 +46,7 @@ class Wall:
             new = replace.get(b["designation"])
             bars.append({**b, "designation": new, "area": REBAR[new][1]} if new else dict(b))
         return Wall(rects=self.rects, bars=bars, material=self.material, polygon=self.polygon, web=self.web, cores=self.cores, webs=self.webs,
-                    core_details=self.core_details)
+                    core_details=self.core_details, placement=self.placement)
 
     @property
     def steel_area(self) -> float:

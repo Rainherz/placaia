@@ -2,6 +2,7 @@
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { stampEvent, type LaunchInfo, type LiveEvent, type LiveRequest } from "./live";
+import type { BuildingModel, IfcExport } from "./model3d/types";
 import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
 
 export const desktop = isTauri();
@@ -182,4 +183,25 @@ export async function pickFolder(title: string): Promise<string | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");
   const path = await open({ title, directory: true, multiple: false });
   return typeof path === "string" ? path : null;
+}
+
+// ---- "Modelo 3D": the command line assembles the building from a design output folder (no ETABS needed) ----
+
+/** The whole designed building placed in 3D, read from the output folder of a design. */
+export async function model3dLoad(dir: string): Promise<BuildingModel> {
+  needDesktop();
+  return invoke<BuildingModel>("model3d_load", { dir });
+}
+
+/** Write one IFC4 file for the whole building (Revit opens it). */
+export async function model3dExportIfc(dir: string, out: string): Promise<IfcExport> {
+  needDesktop();
+  return invoke<IfcExport>("model3d_export_ifc", { dir, out });
+}
+
+/** Ask where to save a file. Returns the path, or null if the engineer cancelled. */
+export async function pickSavePath(title: string, defaultPath: string, label: string, extensions: string[]): Promise<string | null> {
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const path = await save({ title, defaultPath, filters: [{ name: label, extensions }] });
+  return path ?? null;
 }

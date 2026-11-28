@@ -226,3 +226,17 @@ pub async fn autocad_draw(
     let cli = etabs::current_cli(&dir);
     off_ui(move || autocad::draw(&cli.program, &dir, &signed)).await
 }
+
+/// The designed building placed in 3D, read from a design output folder (no ETABS needed).
+#[tauri::command]
+pub async fn model3d_load(app: tauri::AppHandle, dir: String) -> Result<serde_json::Value, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::model3d(&cli.program, &dir)).await
+}
+
+/// One IFC4 file for the whole building, for Revit.
+#[tauri::command]
+pub async fn model3d_export_ifc(app: tauri::AppHandle, dir: String, out: String) -> Result<etabs::IfcExport, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::model3d_ifc(&cli.program, &dir, &out)).await
+}

@@ -1,0 +1,52 @@
+// Shape of the building model document written by `placaia model3d --json` (python/placaia/building_model.py).
+// Lengths are metres in global coordinates: x, y in plan and z up.
+
+export type GroupStatus = "complete" | "revisar" | "aprobado";
+export type Vec3 = [number, number, number];
+
+export interface Story { name: string; z_bottom: number; z_top: number }
+
+export interface ModelBar {
+  x: number; y: number; z0: number; z1: number;
+  /** Nominal diameter, m. */
+  diameter: number; area: number; designation: string;
+}
+
+export interface ModelGroup {
+  id: string; pier: string; title: string; stories: string[];
+  found: boolean; reason: string | null;
+  status: GroupStatus;
+  approval: { id: number; engineer: string; cip: string | null; created_at: string } | null;
+  layout: { core_bar: string; core_spacing: number; core_length: number; web_bar: string; web_spacing: number } | null;
+  layout_label: string | null;
+  ties: { bar: string | null; core_spacings_cm: number[]; min_spacing_cm: number | null } | null;
+  shear: { story: string; bar: string; spacing: number; ok: boolean }[];
+  max_dc: number | null; steel_kg: number | null; boundary_needed_cm: number | null;
+  hm_m: number | null; delta_u_cm: number | null;
+  /** PlacaIA section file of the group: what "Abrir" loads. */
+  section: string | null;
+  /** Plan outline (global m). Null when the group has no design. */
+  polygon: [number, number][] | null;
+  /** Confined cores as rectangles of four corners. */
+  cores: [number, number][][];
+  bars: ModelBar[];
+  story_levels: Story[];
+  z_bottom: number | null; z_top: number | null;
+}
+
+export interface ModelPier {
+  pier: string; status: GroupStatus;
+  hm_m: number | null; delta_u_cm: number | null; seismic_case: string | null; base_m: number;
+  groups: ModelGroup[];
+}
+
+export interface BuildingModel {
+  format: "placaia-model3d/1";
+  model: string; source_dir: string;
+  stories: Story[]; piers: ModelPier[];
+  skipped: Record<string, string>; warnings: string[];
+  bounds: { min: Vec3; max: Vec3 };
+  summary: { groups: number } & Record<GroupStatus, number>;
+}
+
+export interface IfcExport { path: string; storeys: number; walls: number; bars: number }

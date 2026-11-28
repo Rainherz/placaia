@@ -10,6 +10,7 @@ import { CombosTable } from "./components/CombosTable";
 import { EtabsStep, type EtabsEngine, type LiveEngine, type OpenTarget } from "./components/EtabsStep";
 import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
+import { Model3DStep, type Model3DEngine, type OpenGroup } from "./components/Model3DStep";
 import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
 import { SectionView } from "./components/SectionView";
 import { ShearPanel } from "./components/ShearPanel";
@@ -55,6 +56,13 @@ const liveEngine: LiveEngine = {
   stop: () => api.liveStop(),
 };
 
+const model3dEngine: Model3DEngine = {
+  load: (dir) => api.model3dLoad(dir),
+  exportIfc: (dir, out) => api.model3dExportIfc(dir, out),
+  pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
+  pickIfcPath: (name) => api.pickSavePath("Guardar IFC del edificio", name, "IFC", ["ifc"]),
+};
+
 const HINT_NOTE = "Valores del diseño desde ETABS: hm del modelo y δu = factor × desplazamiento elástico. Puedes editarlos.";
 
 export default function App() {
@@ -68,6 +76,8 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<Check>("flexure");
   const [etabsSeen, setEtabsSeen] = useState(false); // the ETABS step keeps its form and results once visited
+  const [model3dSeen, setModel3dSeen] = useState(false); // so does the 3D model (camera, selection, cut)
+  const [designDir, setDesignDir] = useState<string | null>(null); // output folder of the last design in this session
   const [hint, setHint] = useState<DesignHint | null>(null);
   const [example, setExample] = useState<{ shear: ShearParams; boundary: BoundaryParams } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -83,7 +93,7 @@ export default function App() {
   });
 
   const reachable = useMemo(() => {
-    const s = new Set<StepId>(["etabs", "files"]);
+    const s = new Set<StepId>(["etabs", "files", "model3d"]);
     if (project) s.add("sign");
     if (project && sign) s.add("results");
     if (project && sign && analysis) s.add("approval");
@@ -123,6 +133,7 @@ export default function App() {
 
   const go = (s: StepId) => {
     if (s === "etabs") setEtabsSeen(true);
+    if (s === "model3d") setModel3dSeen(true);
     setStep(s);
   };
 
@@ -132,6 +143,19 @@ export default function App() {
       const p = await api.openProject(section, null);
       setFiles({ cdb: section, etabs: null });
       const designed = pier.hm_m !== null && pier.delta_u_cm !== null ? { hm: pier.hm_m, delta_u: pier.delta_u_cm, r: request.r } : null;
+      adopt(p, designed);
+      setStep("sign");
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  // A wall group picked in the 3D model opens like a group from the ETABS step.
+  const openFromModel = async ({ section, group }: OpenGroup) => {
+    try {
+      const p = await api.openProject(section, null);
+      setFiles({ cdb: section, etabs: null });
+      const designed = group.hm_m !== null && group.delta_u_cm !== null ? { hm: group.hm_m, delta_u: group.delta_u_cm, r: null } : null;
       adopt(p, designed);
       setStep("sign");
     } catch (e) {
@@ -232,7 +256,13 @@ export default function App() {
 
       {etabsSeen && (
         <div hidden={step !== "etabs"}>
-          <EtabsStep desktop={api.desktop} engine={etabsEngine} onOpen={openFromEtabs} live={api.desktop ? liveEngine : undefined} />
+          <EtabsStep desktop={api.desktop} engine={etabsEngine} onOpen={openFromEtabs} live={api.desktop ? liveEngine : undefined} onDesigned={setDesignDir} />
+        </div>
+      )}
+
+      {model3dSeen && (
+        <div hidden={step !== "model3d"}>
+          <Model3DStep desktop={api.desktop} engine={model3dEngine} folder={designDir} onOpen={openFromModel} />
         </div>
       )}
 

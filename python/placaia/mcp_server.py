@@ -987,7 +987,8 @@ def design_pier(
     order = list(levels)
     base_story = order[0]
     result = {"pier": pier, "hm_m": hm, "delta_u_cm": du, "seismic_case": disp["output"],
-              "stories": order, "forces": forces, "groups": []}
+              "stories": order, "stories_m": levels, "base_m": disp.get("base_m", 0.0), "tie_bar": tie_bar,
+              "forces": forces, "groups": []}
 
     grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list)
     if not grouping["found"] and grid is None:  # one retry with heavier bars and longer cores
@@ -1243,7 +1244,8 @@ def design_building(
             continue
         designed[pier] = {"complete": res["complete"], "found": res["found"], "run_id": res["run_id"],
                           "hm_m": res.get("hm_m"), "delta_u_cm": res.get("delta_u_cm"),
-                          "seismic_case": res.get("seismic_case"),
+                          "seismic_case": res.get("seismic_case"), "stories": res.get("stories"),
+                          "stories_m": res.get("stories_m"), "base_m": res.get("base_m"), "tie_bar": res.get("tie_bar"),
                           "steel_total_kg": res["steel_total_kg"],
                           "infeasible_stories": res.get("infeasible_stories") or [],
                           "groups": [_group_summary(g) for g in res["groups"]]}

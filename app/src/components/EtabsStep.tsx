@@ -180,12 +180,14 @@ function Results({ design, signs, engine, onOpen }: {
 
 /** Design from the model open in ETABS: read it, set the engineer's parameters, run, and open any group for review.
  * The numbers come from the engine through the `placaia` command line; this step only asks and lists. */
-export function EtabsStep({ desktop, engine, onOpen, live }: {
+export function EtabsStep({ desktop, engine, onOpen, live, onDesigned }: {
   desktop: boolean;
   engine: EtabsEngine;
   onOpen: (target: OpenTarget) => void;
   /** Live mode (desktop only): omit it and the toggle is not offered. */
   live?: LiveEngine;
+  /** Called with the output folder after a design finishes, so other steps (the 3D model) can read it. */
+  onDesigned?: (outDir: string) => void;
 }) {
   const [model, setModel] = useState<EtabsStatus | null>(null);
   const [reading, setReading] = useState(false);
@@ -353,6 +355,7 @@ export function EtabsStep({ desktop, engine, onOpen, live }: {
     try {
       setDesign({ result: await engine.design(req), request: req });
       if (model?.model) engine.saveLastUsed(model.model, { r: req.r, drift_factor: req.drift_factor }).catch(() => {});
+      onDesigned?.(req.out_dir);
     } catch (e) {
       setError(asText(e));
     } finally {

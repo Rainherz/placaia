@@ -98,3 +98,26 @@ def require_signed(doc: dict, section_path: str | Path) -> dict:
         raise PermissionError(f"la aprobación de {name} es de una placa que no cumple")
     return {"id": entry.get("id"), "engineer": engineer, "cip": cip, "pier": entry.get("pier"),
             "section_name": name, "section_sha256": digest, "signed_at": doc.get("signed_at")}
+
+
+def find(cdb_sha256: str, db_path: str | Path | None = None) -> dict | None:
+    """Latest signed, passing approval recorded for a section file with this hash, or None.
+    Never raises: a missing registry just means nothing is approved yet."""
+    db = Path(db_path) if db_path else default_db()
+    if not db.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
+        try:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM approvals WHERE cdb_sha256 = ? AND passes AND TRIM(engineer) != '' ORDER BY id DESC LIMIT 1",
+                (cdb_sha256,)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    a = dict(row)
+    return {k: a.get(k) for k in ("id", "created_at", "engineer", "cip", "pier")}

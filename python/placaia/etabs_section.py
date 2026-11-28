@@ -254,7 +254,16 @@ def build_wall(segments_plan: list[Segment], axis_angle: float, fc_mpa: float, f
                 for s in segs if _vertical(s)]
     return Wall(rects=rects, bars=place_bars(segs, layout), polygon=outline(rects), cores=core_zones(segs, layout),
                 material={"fc": round(fc_mpa * KG_CM2_PER_MPA, 1), "fy": fy_kg_cm2},
-                web=next(iter(webs))[1] if len(webs) == 1 else None, webs=web_list)
+                web=next(iter(webs))[1] if len(webs) == 1 else None, webs=web_list,
+                placement={"axis_angle_deg": axis_angle, "offset_cm": [_r(x0), _r(y0)]})
+
+
+def to_plan(point: tuple[float, float], placement: dict) -> tuple[float, float]:
+    """Section point (x, y) in cm to global plan coordinates (cm): the inverse of `to_local` plus the
+    section origin. `placement` is the one `build_wall` records."""
+    a = math.radians(placement["axis_angle_deg"])
+    lx, ly = point[0] + placement["offset_cm"][0], point[1] + placement["offset_cm"][1]
+    return (_r(-lx * math.sin(a) + ly * math.cos(a)), _r(lx * math.cos(a) + ly * math.sin(a)))
 
 
 def save(wall: Wall, out: str | Path, source: dict) -> Path:
@@ -264,6 +273,8 @@ def save(wall: Wall, out: str | Path, source: dict) -> Path:
     data = {"format": FORMAT, "source": source, "material": wall.material,
             "polygon": wall.polygon, "rects": wall.rects, "bars": wall.bars, "web": wall.web,
             "cores": wall.cores, "webs": wall.webs, "core_details": wall.core_details}
+    if wall.placement:
+        data["placement"] = wall.placement
     out.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
     return out
 
@@ -274,7 +285,7 @@ def load(path: str | Path) -> Wall:
         raise ValueError(f"{Path(path).name} no es un archivo de sección de PlacaIA")
     return Wall(rects=data["rects"], bars=data["bars"], material=data["material"],
                 polygon=[tuple(p) for p in data["polygon"]], web=data.get("web"), cores=data.get("cores", []),
-                webs=data.get("webs", []), core_details=data.get("core_details", []))
+                webs=data.get("webs", []), core_details=data.get("core_details", []), placement=data.get("placement"))
 
 
 def stories(path: str | Path) -> list[str]:
