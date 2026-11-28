@@ -102,6 +102,16 @@ def read_pier_forces(model, combos: list[str], piers: list[str] | None = None) -
     return out
 
 
+def case_name(label: str) -> str:
+    """The ETABS load case or combination behind a pier-force combo label. `read_pier_forces` appends
+    the envelope step (" Max" / " Min") to the output case, so "Comb1 Max" is the Max of "Comb1":
+    only the latter exists as a case or combination for the results selection of the model."""
+    for step in (" Max", " Min"):
+        if label.endswith(step) and len(label) > len(step):
+            return label[:-len(step)]
+    return label
+
+
 def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
     """Total pier height hm (m) and the largest elastic displacement (cm) of its top joints along
     the pier length (local 2) for one load case or combination. Read-only.

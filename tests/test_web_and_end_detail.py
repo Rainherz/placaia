@@ -62,14 +62,14 @@ def test_web_check_binding_flags_p4_web_below_0_0025_above_the_shear_threshold()
     assert r["requirement"]["above_threshold"] and r["requirement"]["rho_v_min"] == 0.0025
     assert r["vertical"]["rho_provided"] == pytest.approx(2 * 0.71 / (35 * 20), rel=1e-12)  # 0.00203
     assert not r["vertical"]["ok"] and not r["ok"]
-    low = core.web_check(vu=50.0, acw=7000.0, thickness=35.0, material=MAT, vertical=steel)
+    low = core.web_check(vu=20.0, acw=7000.0, thickness=35.0, material=MAT, vertical=steel)
     assert low["requirement"]["rho_v_min"] == 0.0015 and low["ok"]
 
 
 def test_design_shear_reports_the_web_minimum_it_applied():
-    r = core.design_shear(vua=30.0, mua=100.0, mn=100.0, r=4.5, hm=18.0, lm=2.0, thickness=35.0, material=MAT,
+    r = core.design_shear(vua=20.0, mua=100.0, mn=100.0, r=4.5, hm=18.0, lm=2.0, thickness=35.0, material=MAT,
                           bar_area=0.71, layers=2)
-    assert r["rho_h_min"] == 0.0020 and r["vu_threshold"] == pytest.approx(87.46, abs=0.01)
+    assert r["rho_h_min"] == 0.0020 and r["vu_threshold"] == pytest.approx(27.39, abs=0.05)
     assert r["rho_h_provided"] >= r["rho_h"] - 1e-12 and r["spacing"] <= r["spacing_max"] == 40.0
 
 
@@ -83,7 +83,7 @@ def test_optimize_layout_rejects_web_layouts_below_the_minimum(fake_etabs, monke
             "web_spacings": [20]}  # rho_v = 0.00203
     above = srv.optimize_layout("P4", "N1", forces, str(fake_etabs / "a.json"), grid=weak, web_vu=120.0)
     assert above["found"] is False and above["web_rejected"] == 1 and above["total"] == 0
-    below = srv.optimize_layout("P4", "N1", forces, str(fake_etabs / "b.json"), grid=weak, web_vu=50.0)
+    below = srv.optimize_layout("P4", "N1", forces, str(fake_etabs / "b.json"), grid=weak, web_vu=20.0)
     assert below["found"] is True and below["web_rejected"] == 0  # 0.00203 >= 0.0015
 
     grid = {**weak, "web_spacings": [15, 20]}  # 3/8" @ 15: 0.00270 passes 0.0025
@@ -168,7 +168,7 @@ def test_memoria_lists_the_end_detail_and_the_web_minimum(tmp_path):
     ends = [{"end": "low", "c_max": 10.0, "governing": "N3 C1 Bottom", "c_limit": 66.7, "needs_by_displacement": False,
              "stress_max": 20.0, "needs_by_stress": False, "length": 5.0, "rho_end": 0.0076, "rho_ok": True,
              "needs_special": False, "detail": "ordinary", "rho_limit": 0.0068, "tie_spacing_max": 20.0}]
-    shear = {"rho_h": 0.002, "rho_h_min": 0.002, "rho_h_provided": 0.00203, "vu_threshold": 87.46,
+    shear = {"rho_h": 0.002, "rho_h_min": 0.002, "rho_h_provided": 0.00203, "vu_threshold": 27.39,
              "web_check": {"requirement": {"rho_h_min": 0.002, "rho_v_min": 0.0015, "spacing_max": 40.0},
                            "vertical": [{"t": 35.0, "bar": '3/8"', "spacing": 20.0, "rho_provided": 0.00203,
                                          "ok": True}], "ok": True}}

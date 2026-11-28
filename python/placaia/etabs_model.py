@@ -9,6 +9,10 @@ Units in the model: kN, m, °C (ETABS eUnits 6).
 from __future__ import annotations
 
 import json
+import locale
+import re
+from collections import Counter
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 KN_M_C = 6
@@ -142,10 +146,46 @@ def add_seismic(model, spectrum: list[tuple[float, float]], case_x: str = "SDX",
         _ok(model.LoadCases.ResponseSpectrum.SetEccentricity(name, eccentricity), f"excentricidad de {name}")
 
 
+_NUMBER = re.compile(r"^-?(\d+)([.,])(\d+)$")
+
+
+def _windows_decimal() -> str | None:
+    """The decimal separator of the Windows regional settings (HKCU, Control Panel, International, sDecimal),
+    which is what ETABS uses to read the cells of its editable tables; None off Windows."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\International") as key:
+            return winreg.QueryValueEx(key, "sDecimal")[0]
+    except (ImportError, OSError):
+        return None
+
+
+def decimal_separator(samples: Iterable = (), windows: Callable[[], str | None] | None = None) -> str:
+    """Decimal separator ETABS expects in the cells of its editable tables ("," or ".").
+
+    First choice: read it back from a number already in the table (what ETABS itself wrote, e.g.
+    "0,05" or "0.05"); a value like "1,000" is skipped because it may be a thousands group. Then
+    the Windows regional setting, then Python's locale, then ".". A fixed comma made an
+    English-locale ETABS read "0,02" as 2 (or reject it)."""
+    votes: Counter[str] = Counter()
+    for value in samples:
+        m = _NUMBER.match(str(value).strip()) if value not in (None, "") else None
+        if m and not (len(m.group(3)) == 3 and m.group(1).lstrip("-") != "0"):
+            votes[m.group(2)] += 1
+    if votes:
+        return votes.most_common(1)[0][0]
+    for sep in ((windows or _windows_decimal)(), locale.localeconv().get("decimal_point")):
+        if sep in (",", "."):
+            return sep
+    return "."
+
+
 def _set_user_function(model, name: str, t: list[float], sa: list[float]) -> None:
-    """User-defined spectrum through the editable tables, numbers in the Windows locale. The table
-    holds every user-defined function: the other functions' rows are kept as they are (applying
-    the table replaces all of them), only `name` is replaced."""
+    """User-defined spectrum through the editable tables, numbers in the decimal separator ETABS
+    reads (see `decimal_separator`). The table holds every user-defined function: the other
+    functions' rows are kept as they are (applying the table replaces all of them), only `name`
+    is replaced."""
     dt = model.DatabaseTables
     key = "Functions - Response Spectrum - User Defined"
     g = dt.GetTableForEditingArray(key, "All")
@@ -158,7 +198,8 @@ def _set_user_function(model, name: str, t: list[float], sa: list[float]) -> Non
         current = row[fields.index("Name")] or current
         if current != name:
             rows += row
-    loc = lambda v: f"{v:.10f}".replace(".", ",")  # noqa: E731
+    sep = decimal_separator(existing)
+    loc = lambda v: f"{v:.10f}".replace(".", sep)  # noqa: E731
     for i, (ti, si) in enumerate(zip(t, sa)):
         row = {"Name": name, "Period": loc(ti), "Value": loc(si), "DampRatio": loc(0.05) if i == 0 else "", "GUID": ""}
         rows += [row.get(f, "") for f in fields]
@@ -175,7 +216,8 @@ def add_mass_source(model, live_fraction: float, dead=("Dead", "CM"), live=("CV"
     key = "Mass Source Definition"
     g = dt.GetTableForEditingArray(key, "All")
     fields = list(g[1])
-    loc = lambda v: f"{v:.6f}".replace(".", ",")  # noqa: E731
+    sep = decimal_separator(g[3] or ())
+    loc = lambda v: f"{v:.6f}".replace(".", sep)  # noqa: E731
     pats = [(p, 1.0) for p in dead if p != "Dead"] + [(p, live_fraction) for p in live]
     rows = []
     for i, (pat, mult) in enumerate(pats):

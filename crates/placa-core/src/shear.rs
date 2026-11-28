@@ -360,7 +360,7 @@ mod web_minimum_tests {
     use super::*;
 
     fn wall(vua: f64) -> ShearInput {
-        // P4-like web: 35 x 200 cm, f'c 210 kg/cm²; threshold 0.27·√f'c·Acw = 87.46 tonf.
+        // P4-like web: 35 x 200 cm, f'c 210 kg/cm²; threshold 0.27·√f'c·Acw = 27.39 tonf.
         ShearInput {
             vua,
             mua: 100.0,
@@ -382,20 +382,20 @@ mod web_minimum_tests {
 
     #[test]
     fn low_shear_asks_only_for_rho_h_0_0020() {
-        // Vu 30 tonf <= 87.46 -> rho_h_min 0.0020 (11.10.10 article of the web module);
+        // Vu 20 tonf <= 27.39 -> rho_h_min 0.0020 (11.10.10 article of the web module);
         // vs = 0 since Vu/phi < Vc, so the floor sets the spacing: 2 x 0.71 / (35 x 0.002) = 20.3 -> 20 cm.
-        let r = design_shear(&wall(30.0));
+        let r = design_shear(&wall(20.0));
         assert_eq!(r.rho_h_min, 0.0020);
         assert!((r.rho_h - 0.0020).abs() < 1e-12);
         assert!((r.spacing_required - 20.2857).abs() < 1e-3);
         assert_eq!(r.spacing, 20.0);
         assert!((r.rho_h_provided.unwrap() - 2.0 * 0.71 / (35.0 * 20.0)).abs() < 1e-12);
-        assert!((r.vu_threshold - 87.46).abs() < 0.01);
+        assert!((r.vu_threshold - 27.39).abs() < 0.05);
     }
 
     #[test]
     fn high_shear_asks_for_rho_h_0_0025() {
-        // Vu 100 tonf > 87.46: floor 0.0025 -> 2 x 0.71 / (35 x 0.0025) = 16.2 -> 15 cm (or the shear demand governs)
+        // Vu 100 tonf > 27.39: floor 0.0025 -> 2 x 0.71 / (35 x 0.0025) = 16.2 -> 15 cm (or the shear demand governs)
         let r = design_shear(&wall(100.0));
         assert_eq!(r.rho_h_min, 0.0025);
         assert!(r.rho_h >= 0.0025 && r.rho_h_provided.unwrap() >= r.rho_h - 1e-12);

@@ -100,9 +100,14 @@ def test_impossible_demands_retry_the_extended_grid_and_name_the_stories(fake_et
     monkeypatch.setattr(srv, "etabs_export_pier_forces", huge)
     res = srv.design_pier("PX", str(fake_etabs / "imposible"), r=4.86, drift_factor=4.131, combos=["Comb1"],
                           seismic_cases=["SDX"])
-    assert res["found"] is False and res["complete"] is False and res["steel_total_kg"] == 0.0
+    assert res["found"] is False and res["complete"] is False
     assert res["extended_grid"] is True
     assert res["infeasible_stories"] == ["N2"] and "grilla" in res["advice"]
+    # The stories that do have a solution are still designed and reported; only N2 is a failed group.
+    failed = [g for g in res["groups"] if not g["found"]]
+    assert [g["stories"] for g in failed] == [["N2"]]
+    assert [s for g in res["groups"] for s in g["stories"]] == STORIES
+    assert res["steel_total_kg"] > 0 and all(g["found"] for g in res["groups"] if g["stories"] != ["N2"])
 
 
 def test_walls_starting_above_the_first_story_are_not_skipped(monkeypatch):
