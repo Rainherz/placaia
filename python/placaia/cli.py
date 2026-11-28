@@ -6,13 +6,18 @@ agent uses, so results, runs and files are identical.
     placaia building --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--piers P1,P3d]
     placaia status       [--json]
     placaia displacement --pier P1 --cases SDX,SDY [--json]
+    placaia watch    --out carpeta --config cfg.json [--interval 10] [--jsonl]
 
-`design`, `building`, `status` and `displacement` read the model open in ETABS (Windows, analysed).
+`design`, `building`, `status`, `displacement` and `watch` read the model open in ETABS (Windows, analysed).
 R, the design displacement factor, the combinations and the seismic cases are the engineer's.
 
 With `--json` stdout carries ONE JSON document and nothing else (whatever the tools print goes to
 stderr): that is the contract the desktop app relies on. Exit code 0 = ok / complete, 1 = designed
 but incomplete, 2 = failed; the JSON is then {"error": ..., "kind": "etabs_not_open" | "not_analysed" | "error"}.
+
+`watch` is the live mode: it keeps running while the engineer works in ETABS, re-designs only the
+piers whose analysis changed and prints one JSON event per line with --jsonl (see placaia.live).
+It never writes to ETABS and never approves anything.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ import argparse
 import contextlib
 import json
 import sys
+import threading
 from pathlib import Path
 
 SIGNS = ["as_exported", "inverted"]
@@ -111,6 +117,57 @@ def _displacement(pier: str, cases: list[str]) -> dict:
             "per_case": {c: d["top_elastic_displacement_cm"] for c, d in per_case.items()}}
 
 
+def _event_line(ev: dict) -> str:
+    """One human-readable line per live event (without --jsonl)."""
+    kind = ev["event"]
+    if kind == "model_opened":
+        return f"Modelo abierto: {ev['model']} ({'analizado' if ev['analysed'] else 'sin analizar'})"
+    if kind == "analysis_detected":
+        return f"Análisis nuevo: {ev['changed']} de {ev['piers']} placas cambiaron"
+    if kind in ("pier_designed", "pier_unchanged"):
+        state = "completo" if ev.get("complete") else "revisar"
+        what = "diseñada" if kind == "pier_designed" else "sin cambios"
+        return f"Placa {ev['pier']} {what}: {ev.get('kg', 0):.0f} kg · {state} · SIN APROBAR"
+    if kind == "error":
+        return f"Error ({ev['kind']}){' ' + ev['pier'] if ev.get('pier') else ''}: {ev['message']}"
+    if kind == "etabs_closed":
+        return "ETABS cerrado: reintentando"
+    return f"Latido: {ev['state']}"
+
+
+def _watch(args: argparse.Namespace) -> int:
+    from . import live
+
+    def emit(ev: dict) -> None:
+        sys.stdout.write((json.dumps(ev) if args.jsonl else _event_line(ev)) + "\n")
+        sys.stdout.flush()
+
+    try:
+        cfg = live.WatchConfig.load(args.config)
+    except (OSError, ValueError) as e:
+        if args.jsonl:
+            sys.stdout.write(json.dumps({"event": "error", "kind": "config", "message": str(e)}) + "\n")
+            sys.stdout.flush()
+        else:
+            print(f"placaia: {e}", file=sys.stderr)
+        return 2
+    stop = threading.Event()
+    if args.exit_on_stdin_close:
+        def watch_stdin() -> None:
+            with contextlib.suppress(Exception):
+                while sys.stdin.read(1024):
+                    pass
+            stop.set()
+
+        threading.Thread(target=watch_stdin, daemon=True).start()
+    watcher = live.Watcher(cfg, args.out, backend=live.EtabsBackend(), emit=emit, interval=args.interval)
+    try:
+        watcher.run(sleep=lambda s: stop.wait(s), should_stop=stop.is_set, max_polls=args.max_polls)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 def _print_report(cmd: str, pier: str | None, res: dict) -> None:
     if cmd == "design":
         print(f"Placa {pier}: hm {res['hm_m']:.2f} m · δu {res['delta_u_cm']:.2f} cm ({res['seismic_case']})")
@@ -155,7 +212,19 @@ def main(argv: list[str] | None = None) -> int:
     ds.add_argument("--cases", required=True, type=_list, help="casos o combinaciones sísmicas, separados por comas")
     _json_arg(ds)
 
+    w = sub.add_parser("watch", help="modo en vivo: rediseña las placas cuyo análisis cambió en ETABS abierto")
+    w.add_argument("--out", required=True, type=Path, help="carpeta de salida (bitácora, revisiones por placa)")
+    w.add_argument("--config", required=True, type=Path,
+                   help="JSON con r, drift_factor, combos, seismic_cases (y opcionales: signs, mua_at, ...)")
+    w.add_argument("--interval", type=float, default=10.0, help="segundos entre lecturas del modelo")
+    w.add_argument("--jsonl", action="store_true", help="un evento JSON por línea en stdout")
+    w.add_argument("--max-polls", type=int, default=0, help="detenerse tras N lecturas (0 = sin límite)")
+    w.add_argument("--exit-on-stdin-close", action="store_true",
+                   help="terminar si el proceso padre cierra la entrada estándar (lo usa la app de escritorio)")
+
     args = ap.parse_args(argv)
+    if args.cmd == "watch":
+        return _watch(args)
     from . import mcp_server as srv  # the same tools the agent calls
 
     if args.cmd == "check":

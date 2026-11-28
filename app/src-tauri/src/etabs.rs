@@ -93,7 +93,7 @@ fn error_for(kind: &str, message: &str) -> String {
     }
 }
 
-fn not_found(program: &str) -> String {
+pub(crate) fn not_found(program: &str) -> String {
     format!(
         "No se encontró el programa «{program}». Instala la herramienta de línea de comandos de PlacaIA \
          (el paquete Python placaia) o indica su ruta en «Ruta de placaia» o en la variable PLACAIA_CLI."
@@ -318,7 +318,7 @@ struct BuildingDoc {
     complete: bool,
 }
 
-fn validate(req: &DesignRequest) -> Result<(), String> {
+pub(crate) fn validate(req: &DesignRequest) -> Result<(), String> {
     if !(req.r.is_finite() && req.r >= 1.0) {
         return Err("R debe ser al menos 1.".into());
     }
