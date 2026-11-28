@@ -110,6 +110,14 @@ fn check_axis(d: &Diagram, mu: f64, pu: f64) -> AxisCheck {
 pub fn verify(sec: &Section, mat: &Material, forces: &[PierForce], sign: SignConvention) -> Verification {
     let strong = interaction(sec, mat, Axis::Strong);
     let weak = interaction(sec, mat, Axis::Weak);
+    verify_with(strong, weak, forces, sign)
+}
+
+/// [`verify`] on diagrams that were already computed. The diagrams depend only on the section and the
+/// material, never on the forces or the sign convention (a sign only flips the moments), so a caller that
+/// checks several signs or several force sets of one section builds them once and gets exactly the numbers
+/// `verify` would give.
+pub fn verify_with(strong: Diagram, weak: Diagram, forces: &[PierForce], sign: SignConvention) -> Verification {
     let k = sign.factor();
     let checks = forces
         .iter()
@@ -124,6 +132,22 @@ pub fn verify(sec: &Section, mat: &Material, forces: &[PierForce], sign: SignCon
         })
         .collect();
     Verification { strong, weak, checks }
+}
+
+/// Outcome of checking a set of force rows against already computed diagrams: whether every row passes and
+/// the worst demand/capacity ratio. Same numbers as `verify_with(..).passes()` / `.max_demand_capacity()`
+/// without allocating the per-row checks.
+pub fn summarize(strong: &Diagram, weak: &Diagram, forces: &[PierForce], sign: SignConvention) -> (bool, f64) {
+    let k = sign.factor();
+    let (mut passes, mut worst) = (true, 0.0_f64);
+    for f in forces {
+        let pu = -f.p;
+        let s = check_axis(strong, k * f.m3, pu);
+        let w = check_axis(weak, k * f.m2, pu);
+        passes &= s.inside && w.inside;
+        worst = worst.max(s.demand_capacity.max(w.demand_capacity));
+    }
+    (passes, worst)
 }
 
 #[cfg(test)]
@@ -150,5 +174,35 @@ mod tests {
         let j = serde_json::to_value(&v).unwrap();
         assert_eq!(j["checks"][0]["strong"]["demand_capacity"].as_f64(), Some(DC_CAP));
         assert_eq!(j["checks"][0]["strong"]["out_of_range"], true);
+    }
+
+    #[test]
+    fn shared_diagrams_and_the_summary_give_the_numbers_of_verify() {
+        let sec = Section {
+            rects: vec![Rect { x: 0.0, y: 0.0, w: 25.0, h: 300.0 }],
+            bars: (0..12)
+                .flat_map(|i| {
+                    let y = 6.0 + 288.0 * i as f64 / 11.0;
+                    [6.0, 19.0].map(|x| Bar { x, y, area: 1.99, designation: "5/8\"".into() })
+                })
+                .collect(),
+            web: None,
+        };
+        let mat = Material { fc: 210.0, fy: 4200.0 };
+        let rows: Vec<PierForce> = [(-80.0, 3.0, 150.0), (-300.0, 1.0, 900.0), (20.0, 0.5, 60.0)]
+            .iter()
+            .map(|&(p, m2, m3)| PierForce {
+                story: "N1".into(), pier: "P".into(), combo: "C".into(), location: "Bottom".into(),
+                p, v2: 0.0, v3: 0.0, t: 0.0, m2, m3,
+            })
+            .collect();
+        for sign in [SignConvention::AsExported, SignConvention::Inverted] {
+            let v = verify(&sec, &mat, &rows, sign);
+            let shared = verify_with(interaction(&sec, &mat, Axis::Strong), interaction(&sec, &mat, Axis::Weak), &rows, sign);
+            assert_eq!(v.checks, shared.checks);
+            let (passes, worst) = summarize(&v.strong, &v.weak, &rows, sign);
+            assert_eq!(passes, v.passes());
+            assert_eq!(worst.to_bits(), v.max_demand_capacity().to_bits());
+        }
     }
 }

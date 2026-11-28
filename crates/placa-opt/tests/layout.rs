@@ -2,7 +2,7 @@
 
 use placa_core::check::{PierForce, SignConvention, verify};
 use placa_core::section::{Bar, Material, Rect, Section};
-use placa_opt::{Candidate, OptError, Optimization, Strategy, optimize};
+use placa_opt::{Candidate, OptError, Optimization, Strategy, evaluate_many, optimize};
 
 const BOTH: [SignConvention; 2] = [SignConvention::AsExported, SignConvention::Inverted];
 
@@ -311,4 +311,79 @@ fn duplicate_signs_are_evaluated_once() {
     ];
     let r = optimize(&cands, &forces, &mat(), &signs, Strategy::Exhaustive).unwrap();
     assert!(r.table.iter().all(|e| e.per_sign.len() == 2));
+}
+
+/// 150 candidates of rising steel (cost order == index order), so a CostOrdered search crosses several
+/// parallel batches before the first one passes.
+fn long_ladder() -> Vec<Candidate> {
+    (0..150)
+        .map(|i| candidate(&format!("k{i:03}"), 2 + i / 6, 1.0 + 0.2 * (i % 6) as f64 + 0.05 * (i / 6) as f64))
+        .collect()
+}
+
+fn in_pool<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
+    rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(f)
+}
+
+#[test]
+fn results_do_not_depend_on_the_number_of_threads() {
+    let cands = long_ladder();
+    let forces = vec![force(-150.0, 330.0, 6.0), force(-60.0, 300.0, 3.0)];
+    for strategy in [Strategy::CostOrdered, Strategy::Exhaustive] {
+        let one = in_pool(1, || optimize(&cands, &forces, &mat(), &BOTH, strategy).unwrap());
+        for threads in [2, 3, 8] {
+            let many = in_pool(threads, || optimize(&cands, &forces, &mat(), &BOTH, strategy).unwrap());
+            assert_eq!(one, many, "{strategy:?} with {threads} threads");
+        }
+    }
+}
+
+#[test]
+fn cost_ordered_counts_exactly_the_candidates_up_to_the_first_pass() {
+    let cands = long_ladder();
+    let forces = vec![force(-150.0, 330.0, 6.0)];
+    let mut ordered: Vec<&Candidate> = cands.iter().collect();
+    ordered.sort_by(|a, b| a.cost.total_cmp(&b.cost).then_with(|| a.id.cmp(&b.id)));
+    let first = ordered
+        .iter()
+        .position(|c| BOTH.iter().all(|s| verify(&c.section, &mat(), &forces, *s).passes()))
+        .expect("some candidate passes");
+    assert!(first > 64, "the pass must lie beyond one parallel batch ({first})");
+    let r = optimize(&cands, &forces, &mat(), &BOTH, Strategy::CostOrdered).unwrap();
+    assert_eq!(r.evaluated, first + 1);
+    assert_eq!(r.table.len(), first + 1);
+    assert_eq!(best_id(&r).as_deref(), Some(ordered[first].id.as_str()));
+}
+
+#[test]
+fn evaluate_many_gives_the_numbers_of_verify_for_every_set_and_sign() {
+    let cands = ladder();
+    let sets = vec![
+        vec![force(-120.0, 180.0, 8.0), force(-300.0, 90.0, 2.0)],
+        vec![force(-40.0, 400.0, 1.0)],
+    ];
+    let out = evaluate_many(&cands, &sets, &mat(), &BOTH).unwrap();
+    assert_eq!(out.len(), cands.len());
+    for (c, per_set) in cands.iter().zip(&out) {
+        assert_eq!(per_set.len(), sets.len());
+        for (forces, per_sign) in sets.iter().zip(per_set) {
+            assert_eq!(per_sign.len(), BOTH.len());
+            for (sign, got) in BOTH.iter().zip(per_sign) {
+                let v = verify(&c.section, &mat(), forces, *sign);
+                assert_eq!(got.passes, v.passes());
+                assert_eq!(got.max_demand_capacity.to_bits(), v.max_demand_capacity().to_bits());
+            }
+        }
+    }
+    let one = in_pool(1, || evaluate_many(&cands, &sets, &mat(), &BOTH).unwrap());
+    let many = in_pool(5, || evaluate_many(&cands, &sets, &mat(), &BOTH).unwrap());
+    assert_eq!(one, many);
+}
+
+#[test]
+fn evaluate_many_rejects_empty_input() {
+    let cands = ladder();
+    assert_eq!(evaluate_many(&cands, &[vec![force(-1.0, 1.0, 1.0)]], &mat(), &[]).unwrap_err(), OptError::NoSigns);
+    assert_eq!(evaluate_many(&cands, &[vec![]], &mat(), &BOTH).unwrap_err(), OptError::NoForces);
+    assert_eq!(evaluate_many(&cands, &[], &mat(), &BOTH).unwrap_err(), OptError::NoForces);
 }

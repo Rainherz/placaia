@@ -187,6 +187,25 @@ fn check_biaxial(
     ))
 }
 
+/// Biaxial check of every pier-force row for several sign conventions in one call: the contour at each Pu
+/// is built once and shared by the signs. Returns a JSON list of verifications in the order of `signs`.
+#[pyfunction]
+fn check_biaxial_signs(
+    py: Python<'_>,
+    section: &str,
+    material: &str,
+    forces: &str,
+    signs: &str,
+    angles: usize,
+) -> PyResult<String> {
+    let sec: Section = parse("section", section)?;
+    let mat: Material = parse("material", material)?;
+    let forces: Vec<PierForce> = parse("pier forces", forces)?;
+    let signs: Vec<SignConvention> = parse("sign conventions", signs)?;
+    let out = py.detach(|| placa_core::biaxial::check_biaxial_signs(&sec, &mat, &forces, &signs, angles));
+    dump(&out)
+}
+
 /// Simply supported beam under a uniform load, solved by the stiffness method; `input_json`
 /// follows placa_core::beam::SimpleInput.
 #[pyfunction]
@@ -244,6 +263,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(takeoff, m)?)?;
     m.add_function(wrap_pyfunction!(dynamic_shear_check, m)?)?;
     m.add_function(wrap_pyfunction!(check_biaxial, m)?)?;
+    m.add_function(wrap_pyfunction!(check_biaxial_signs, m)?)?;
     m.add_function(wrap_pyfunction!(predim_slab, m)?)?;
     m.add_function(wrap_pyfunction!(predim_beam, m)?)?;
     m.add_function(wrap_pyfunction!(predim_wall, m)?)?;
