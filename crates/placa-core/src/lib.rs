@@ -3,11 +3,13 @@
 //! Units in: cm, kg/cm². Units out: tonf and tonf·m.
 
 pub mod articles;
+pub mod beam;
 pub mod biaxial;
 pub mod boundary;
 pub mod check;
 pub mod confinement;
 pub mod interaction;
+pub mod predim;
 pub mod rebar;
 pub mod section;
 pub mod shear;

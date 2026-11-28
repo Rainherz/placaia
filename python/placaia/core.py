@@ -65,3 +65,13 @@ def check_biaxial(wall: Wall, forces: list[dict], sign: Sign = "as_exported", an
     """Biaxial P-M2-M3 check by placa-core: demand/capacity along the demand direction at Pu."""
     out = _core.check_biaxial(json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), sign, angles)
     return json.loads(out)
+
+
+def beam_simple(length_m: float, w_kn_m: float, b_cm: float, h_cm: float, fc_mpa: float,
+                elements: int = 8) -> dict:
+    """Simply supported beam under a uniform total load (kN/m, self weight included), solved by
+    placa-core with the stiffness method: reactions, Vmax, Mmax and their positions, midspan
+    deflection (m) and the closed form beside it. Raises ValueError on invalid input."""
+    data = {"length_m": length_m, "w_kn_m": w_kn_m, "elements": elements,
+            "section": {"b_cm": b_cm, "h_cm": h_cm, "fc_mpa": fc_mpa}}
+    return json.loads(_core.beam_simple(json.dumps(data)))

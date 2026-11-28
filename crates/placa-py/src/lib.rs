@@ -136,8 +136,17 @@ fn check_biaxial(section: &str, material: &str, forces: &str, sign: &str, angles
     dump(&placa_core::biaxial::check_biaxial(&sec, &mat, &forces, sign, angles))
 }
 
+/// Simply supported beam under a uniform load, solved by the stiffness method; `input_json`
+/// follows placa_core::beam::SimpleInput.
+#[pyfunction]
+fn beam_simple(input_json: &str) -> PyResult<String> {
+    let i: placa_core::beam::SimpleInput = parse("beam input", input_json)?;
+    dump(&placa_core::beam::simple_report(&i).map_err(PyValueError::new_err)?)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(beam_simple, m)?)?;
     m.add_function(wrap_pyfunction!(interaction, m)?)?;
     m.add_function(wrap_pyfunction!(verify, m)?)?;
     m.add_function(wrap_pyfunction!(design_shear, m)?)?;
