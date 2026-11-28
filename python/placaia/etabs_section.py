@@ -43,6 +43,7 @@ class Layout:
     web_bar: str
     web_spacing: float
     cover: float = 6.0  # concrete face to bar centre
+    core_layers: int = 2  # 3 adds a middle layer of core bars (thick walls, hx across the wall)
 
     def __post_init__(self):
         for d in (self.core_bar, self.web_bar):
@@ -50,6 +51,8 @@ class Layout:
                 raise ValueError(f"diámetro desconocido {d}; usa uno de {', '.join(REBAR)}")
         if min(self.core_length, self.core_spacing, self.web_spacing, self.cover) <= 0:
             raise ValueError("longitudes y espaciamientos deben ser positivos")
+        if self.core_layers not in (2, 3):
+            raise ValueError("los núcleos llevan 2 o 3 capas de barras")
 
 
 # ---------- geometry (pure) ----------
@@ -181,7 +184,10 @@ def place_bars(segments: list[Segment], layout: Layout) -> list[dict]:
         for z in _stations(lo, hi, core_lo, core_hi, layout.core_spacing, layout.web_spacing):
             core = core_lo >= core_hi or z <= core_lo + TOL or z >= core_hi - TOL
             desig, area = (layout.core_bar, core_a) if core else (layout.web_bar, web_a)
-            for side in ((-off, off) if off > TOL else (0.0,)):
+            sides = (-off, off) if off > TOL else (0.0,)
+            if core and layout.core_layers == 3 and off > TOL:
+                sides = (-off, 0.0, off)  # middle layer of core bars
+            for side in sides:
                 x, y = (z, _line(s) + side) if _horizontal(s) else (_line(s) + side, z)
                 bars.append({"x": _r(x), "y": _r(y), "area": area, "designation": desig})
     return _dedupe(bars, tol=0.5 * min(layout.core_spacing, layout.web_spacing))

@@ -317,3 +317,19 @@ def test_upper_group_uses_the_base_group_section_for_the_factor(tmp_path):
     upper = srv.design_shear(top, str(forces), story="N2", base_cdb_path=base, **kw)
     at_base = srv.design_shear(base, str(forces), story="N1", **{**kw, "z_bottom_m": 0.0})
     assert upper["amplification"] == pytest.approx(at_base["amplification"])
+
+
+def test_middle_layer_of_core_bars_fixes_hx_across_thick_walls(tmp_path):
+    segs = [Segment((0, 0), (0, 300), 40)]
+    two = es.build_wall(segs, axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=Layout('1"', 60, 10, '3/8"', 20, cover=6))
+    three = es.build_wall(segs, axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200,
+                          layout=Layout('1"', 60, 10, '3/8"', 20, cover=6, core_layers=3))
+    xs = lambda w: sorted({b["x"] for b in w.bars if b["designation"] == '1"'})  # noqa: E731
+    assert xs(two) == [6.0, 34.0] and xs(three) == [6.0, 20.0, 34.0]
+    assert {b["x"] for b in three.bars if b["designation"] == '3/8"'} == {6.0, 34.0}  # web keeps 2 layers
+    conf2 = srv.core_confinement(two, '3/8"')
+    conf3 = srv.core_confinement(three, '3/8"')
+    assert all(c["needs_middle_layer"] for c in conf2 if c["s"] is not None)  # 28 cm > hx_max 26.7 cm
+    assert all(c["hx_ok"] and not c["needs_middle_layer"] for c in conf3 if c["s"] is not None)
+    with pytest.raises(ValueError, match="capas"):
+        Layout('1"', 60, 10, '3/8"', 20, core_layers=4)

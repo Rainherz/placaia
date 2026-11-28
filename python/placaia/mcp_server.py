@@ -296,6 +296,7 @@ def core_confinement(wall: Wall, tie: str) -> list[dict]:
         lines = [[(across[0], z), (across[-1], z)] if along_y else [(z, across[0]), (z, across[-1])] for z in cross]
         out.append({"core": k, "b": b_, "h": h_, "hx": round(hx, 2), "hx_max": round(hx_max, 2), "hx_ok": r["hx_ok"],
                     "s": r["s"], "crossties": len(cross), "needs_closer_bars": closer,
+                    "needs_middle_layer": across_gap > hx_max + 1e-9,
                     "legs_across_b": r["legs_across_b"], "legs_across_h": r["legs_across_h"], "run_id": r["run_id"],
                     "tie": {"bar": tie, "spacing": r["s"], "crossties": lines}})
     return out
@@ -337,6 +338,7 @@ def export_dxf(
         out["confinement"] = [{k: c.get(k) for k in keys} for c in report]
         out["cores_failing_hx"] = [c["core"] for c in report if c["hx_ok"] is False]
         out["cores_needing_closer_bars"] = [c["core"] for c in report if c.get("needs_closer_bars")]
+        out["cores_needing_middle_layer"] = [c["core"] for c in report if c.get("needs_middle_layer")]
     return out
 
 
@@ -416,15 +418,17 @@ def etabs_build_section(
     cover: float = 6.0,
     fy: float = 4200.0,
     stories: list[str] | None = None,
+    core_layers: int = 2,
 ) -> dict:
     """Build the wall section of `pier` at `story` from the open ETABS model's wall panels and save
     it as a section file (.json) usable as cdb_path by every tool. ETABS has no wall rebar, so the
     engineer gives the layout: core bars within core_length (cm) of every free end and L/T joint at
     core_spacing, web bars elsewhere at web_spacing, two layers, cover to bar centre (cm), fy kg/cm².
     `stories` is the group of floors this section stands for (default: just `story`); the wall
-    geometry must be identical in all of them. Never invent the layout: ask the engineer."""
+    geometry must be identical in all of them. core_layers = 3 adds a middle layer of core bars for
+    thick walls. Never invent the layout: ask the engineer."""
     model = etabs_live.connect()
-    layout = etabs_section.Layout(core_bar, core_length, core_spacing, web_bar, web_spacing, cover)
+    layout = etabs_section.Layout(core_bar, core_length, core_spacing, web_bar, web_spacing, cover, core_layers)
     group = list(stories) if stories else [story]
     if story not in group:
         group.insert(0, story)
@@ -469,7 +473,7 @@ def autocad_draw_detail(
 
 LAYOUT_GRID = {
     "core_bars": ['5/8"', '3/4"', '1"'], "core_lengths": [60, 80, 100, 120, 150], "core_spacings": [10, 15],
-    "web_bars": ['3/8"', '1/2"', '5/8"', '3/4"'], "web_spacings": [15, 20, 25],
+    "web_bars": ['3/8"', '1/2"', '5/8"', '3/4"'], "web_spacings": [15, 20, 25], "core_layers": [2],
 }
 
 
@@ -481,13 +485,14 @@ EXTENDED_GRID = {
 
 def _layouts(grid: dict | None, cover: float) -> list[etabs_section.Layout]:
     g = {**LAYOUT_GRID, **(grid or {})}
-    return [etabs_section.Layout(cb, L, sc, wb, sw, cover)
+    return [etabs_section.Layout(cb, L, sc, wb, sw, cover, nl)
             for cb in g["core_bars"] for L in g["core_lengths"] for sc in g["core_spacings"]
-            for wb in g["web_bars"] for sw in g["web_spacings"]]
+            for wb in g["web_bars"] for sw in g["web_spacings"] for nl in g.get("core_layers", [2])]
 
 
 def _layout_id(lay: etabs_section.Layout) -> str:
-    return f"{lay.core_bar}@{lay.core_spacing:g}x{lay.core_length:g}|{lay.web_bar}@{lay.web_spacing:g}"
+    layers = "" if lay.core_layers == 2 else f"x{lay.core_layers}c"
+    return f"{lay.core_bar}@{lay.core_spacing:g}x{lay.core_length:g}{layers}|{lay.web_bar}@{lay.web_spacing:g}"
 
 
 @mcp.tool()
@@ -530,7 +535,7 @@ def optimize_layout(
                 "biaxial_tried": tried}
     lay = layouts[best["id"]]
     built = etabs_build_section(out_path, pier, story, lay.core_bar, lay.core_length, lay.core_spacing,
-                                lay.web_bar, lay.web_spacing, cover, fy, stories=group)
+                                lay.web_bar, lay.web_spacing, cover, fy, stories=group, core_layers=lay.core_layers)
     return {"found": True, "layout": etabs_section.layout_dict(lay), "steel_kg_per_m": best["cost"],
             "max_demand_capacity": best["max_demand_capacity"], "per_sign": best["per_sign"],
             "evaluated": res["evaluated"], "total": res["total"], "section": built["path"],
@@ -702,9 +707,11 @@ def design_pier(
     for grp in groups:
         name = f"{grp[0]}-{grp[-1]}" if len(grp) > 1 else grp[0]
         sec = str(out / f"{pier}_{name}.json")
-        need, min_core, max_spacing, opt_res = 0.0, 0.0, None, None
-        for _ in range(6):
+        need, min_core, max_spacing, opt_res, layers3 = 0.0, 0.0, None, None, False
+        for _ in range(8):
             g_grid = dict(grid or {})
+            if layers3:
+                g_grid["core_layers"] = [3]
             if min_core:
                 lengths = g_grid.get("core_lengths", LAYOUT_GRID["core_lengths"]) + [120, 150, 180, 200, 250]
                 g_grid["core_lengths"] = sorted({L for L in lengths if L >= min_core})
@@ -720,7 +727,11 @@ def design_pier(
             if need > opt_res["layout"]["core_length"] + 1e-6:
                 min_core = need
                 continue
-            tight = [c for c in core_confinement(_wall(sec), tie_bar) if c.get("needs_closer_bars")]
+            conf = core_confinement(_wall(sec), tie_bar)
+            if any(c.get("needs_middle_layer") for c in conf) and not layers3:
+                layers3 = True  # layers too far apart for hx: add the middle layer of core bars
+                continue
+            tight = [c for c in conf if c.get("needs_closer_bars")]
             if not tight:
                 break
             limit = min(c["hx_max"] for c in tight)
