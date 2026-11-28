@@ -56,6 +56,7 @@ vi.mock("./api", () => ({
   openProject: (cdb: string, etabs: string | null, pier?: string) => openProject(cdb, etabs, pier),
   pickFile: (title: string, extensions: string[]) => pickFile(title, extensions),
   analyze: vi.fn(async () => verdict),
+  restoreRevision: async () => null,
   exampleInputs: vi.fn(async () => null),
   shear: vi.fn(),
   boundary: vi.fn(),

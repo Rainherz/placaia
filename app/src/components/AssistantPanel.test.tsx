@@ -44,3 +44,73 @@ describe("AssistantPanel", () => {
     expect(onAsk.mock.calls[0][0]).toMatch(/biaxial.*ambos signos/);
   });
 });
+
+describe("AssistantPanel formatting", () => {
+  it("renders the answer's markdown: tables, bold and lists, never raw HTML", async () => {
+    const md = "Resultado:\n\n| Extremo | c |\n|---|---|\n| izq. | **206.7 cm** |\n\n- uno\n- dos\n\n<img src=x onerror=alert(1)>";
+    render(<AssistantPanel hasKey onSaveKey={vi.fn()} onForgetKey={vi.fn()} onAsk={vi.fn(async () => md)} />);
+    fireEvent.change(screen.getByLabelText(/Pregunta/), { target: { value: "¿bordes?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preguntar" }));
+    const table = await screen.findByRole("table");
+    expect(table.textContent).toContain("206.7 cm");
+    expect(screen.getByText("206.7 cm").tagName).toBe("STRONG");
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(document.querySelector(".msg-text img")).toBeNull();
+  });
+
+  it("groups many engine calls into one foldable line and merges repeats", async () => {
+    const onAsk = vi.fn(async (_q: string, onTool: (e: ToolEvent) => void) => {
+      for (let i = 0; i < 6; i++) onTool({ name: "check_boundary_elements", input: {}, ok: true, summary: "N1: 2 de 2 extremos necesitan elemento de borde" });
+      onTool({ name: "get_results", input: {}, ok: true, summary: "cumple, D/C 0.94" });
+      return "Listo.";
+    });
+    render(<AssistantPanel hasKey onSaveKey={vi.fn()} onForgetKey={vi.fn()} onAsk={onAsk} />);
+    fireEvent.change(screen.getByLabelText(/Pregunta/), { target: { value: "x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preguntar" }));
+    await screen.findByText("Listo.");
+    expect(screen.getByText(/Motor: 7 cálculos/)).toBeTruthy();
+    expect(screen.getByText(/×6/)).toBeTruthy();
+    expect(document.querySelectorAll(".tool")).toHaveLength(2);
+  });
+});
+
+describe("AssistantPanel conversation", () => {
+  afterEach(() => localStorage.clear());
+  const answer = vi.fn(async () => "Respuesta guardada.");
+
+  it("keeps the conversation of a wall after closing and reopening", async () => {
+    const first = render(<AssistantPanel hasKey storageKey="placa-a" onSaveKey={vi.fn()} onForgetKey={vi.fn()} onAsk={answer} />);
+    fireEvent.click(screen.getByRole("button", { name: /menos acero/ }));
+    await waitFor(() => expect(screen.getByText("Respuesta guardada.")).toBeTruthy());
+    first.unmount();
+    render(<AssistantPanel hasKey storageKey="placa-a" onSaveKey={vi.fn()} onForgetKey={vi.fn()} onAsk={answer} />);
+    expect(screen.getByText("Respuesta guardada.")).toBeTruthy();
+    cleanup();
+    render(<AssistantPanel hasKey storageKey="placa-b" onSaveKey={vi.fn()} onForgetKey={vi.fn()} onAsk={answer} />);
+    expect(screen.queryByText("Respuesta guardada.")).toBeNull();
+  });
+
+  it("starts a new conversation on request", async () => {
+    const onReset = vi.fn();
+    render(<AssistantPanel hasKey storageKey="placa-a" onReset={onReset} onSaveKey={vi.fn()} onForgetKey={vi.fn()} onAsk={answer} />);
+    fireEvent.click(screen.getByRole("button", { name: /menos acero/ }));
+    await waitFor(() => expect(screen.getByText("Respuesta guardada.")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Nueva conversación" }));
+    expect(screen.queryByText("Respuesta guardada.")).toBeNull();
+    expect(onReset).toHaveBeenCalled();
+  });
+
+  it("places each proposal in the conversation where it was made; only the latest is live", async () => {
+    const card = (id: number, live: boolean) => <p>{live ? `tarjeta ${id}` : `rev. ${id} antigua`}</p>;
+    const props = { hasKey: true, onSaveKey: vi.fn(), onForgetKey: vi.fn(), onAsk: answer, renderProposal: card };
+    const { rerender, container } = render(<AssistantPanel {...props} proposalId={null} />);
+    fireEvent.click(screen.getByRole("button", { name: /menos acero/ }));
+    await waitFor(() => expect(screen.getByText("Respuesta guardada.")).toBeTruthy());
+    rerender(<AssistantPanel {...props} proposalId={5} />);
+    const log = container.querySelector(".chat-log")!;
+    expect(log.lastElementChild!.textContent).toBe("tarjeta 5"); // below the answer, not pinned on top
+    rerender(<AssistantPanel {...props} proposalId={6} />);
+    expect(screen.getByText("rev. 5 antigua")).toBeTruthy();
+    expect(log.lastElementChild!.textContent).toBe("tarjeta 6");
+  });
+});
