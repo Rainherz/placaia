@@ -58,6 +58,8 @@ pub struct CheckRow {
     pub dc_strong: f64,
     pub dc_weak: f64,
     pub passes: bool,
+    /// Strain state for M3 at this Pu (neutral axis, block, bars): what the section view draws.
+    pub state: Option<placa_core::interaction::SectionState>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -158,6 +160,13 @@ pub fn analyze(project: &Project, sign: SignConvention) -> Analysis {
             dc_strong: c.strong.demand_capacity,
             dc_weak: c.weak.demand_capacity,
             passes: c.passes(),
+            state: placa_core::interaction::section_state(
+                &w.section,
+                &w.material,
+                placa_core::interaction::Axis::Strong,
+                placa_core::interaction::End::for_moment(c.strong.mu),
+                c.pu,
+            ),
         })
         .collect();
     Analysis {
@@ -514,6 +523,23 @@ mod tests {
         assert_eq!(r.cdb, p.sources.cdb);
         assert_eq!(r.hm, Some(37.25));
         assert_eq!(crate::audit::list(&conn, 10).unwrap(), vec![r]);
+    }
+
+    #[test]
+    fn every_combination_carries_the_section_state_it_draws() {
+        let p = p1a();
+        let a = analyze(&p, SignConvention::AsExported);
+        let bars = p.wall.section.bars.len();
+        for c in &a.checks {
+            let st = c.state.as_ref().expect("Pu inside the diagram range");
+            assert_eq!(st.bars.len(), bars);
+            let high = c.m3 >= 0.0;
+            assert_eq!(st.end == placa_core::interaction::End::High, high, "compressed end follows the sign of M3");
+        }
+        // the failing N1 combination is in tension: most bars pulled
+        let worst = a.checks.iter().find(|c| !c.passes).unwrap();
+        let st = worst.state.as_ref().unwrap();
+        assert!(st.bars.iter().filter(|b| b.strain < 0.0).count() > bars / 2);
     }
 
     #[test]

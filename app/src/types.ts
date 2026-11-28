@@ -41,10 +41,18 @@ export interface Project {
 
 export interface Diagram { nominal: Point[]; design: Point[]; p0: number; pt: number; phi_pn_max: number }
 
+export interface BarState { strain: number; stress: number; yielded: boolean }
+/** Nominal strain state at a combination's Pu (M3): what the section view draws. */
+export interface SectionState {
+  end: "low" | "high"; c: number; a: number; edge: number; neutral_axis: number;
+  concrete_force: number; bars: BarState[];
+}
+
 export interface CheckRow {
   story: string; combo: string; location: string;
   pu: number; m3: number; m2: number;
   dc_strong: number; dc_weak: number; passes: boolean;
+  state?: SectionState | null;
 }
 
 export interface Summary {

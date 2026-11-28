@@ -16,7 +16,7 @@ import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
 import { TitleBlock } from "./components/TitleBlock";
-import type { Analysis, ApprovalRecord, ApprovalRequest, Axis, BoundaryParams, DesignHint, Project, ShearParams, Sign } from "./types";
+import { dcOf, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
@@ -55,6 +55,7 @@ export default function App() {
   const [sign, setSign] = useState<Sign | null>(null); // confirmed; drives the analysis
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [axis, setAxis] = useState<Axis>("strong");
+  const [picked, setPicked] = useState<number | null>(null); // combination shown in section and chart
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<Check>("flexure");
   const [etabsSeen, setEtabsSeen] = useState(false); // the ETABS step keeps its form and results once visited
@@ -87,6 +88,7 @@ export default function App() {
     setSign(null);
     setChoice(null);
     setAnalysis(null);
+    setPicked(null);
     setError(null);
     setCheck("flexure");
     setModelData({});
@@ -207,6 +209,13 @@ export default function App() {
     return () => { live = false; };
   }, [step, sign]);
 
+  // Shown combination: the one picked, else the governing one (largest D/C) so the view is never empty.
+  const governing = analysis
+    ? analysis.checks.reduce((best, c, i, all) => (dcOf(c) > dcOf(all[best]) ? i : best), 0)
+    : null;
+  const shownIndex = analysis && picked !== null && picked < analysis.checks.length ? picked : governing;
+  const current = analysis && shownIndex !== null ? analysis.checks[shownIndex] : null;
+
   return (
     <div className={`sheet${step === "results" ? " sheet-fit" : ""}`}>
       <header className="toolbar">
@@ -278,7 +287,11 @@ export default function App() {
                   )}
                 </span>
               </div>
-              <SectionView wall={project.wall} />
+              <SectionView
+                wall={project.wall}
+                state={current?.state ?? null}
+                label={current ? `${current.story} · ${current.combo} · ${current.location === "Bottom" ? "base" : "tope"} · Pu ${Math.round(current.pu)} t` : undefined}
+              />
             </section>
 
             <section className="panel panel-chart">
@@ -289,7 +302,7 @@ export default function App() {
                   <button aria-pressed={axis === "weak"} onClick={() => setAxis("weak")}>90° · M2</button>
                 </div>
               </div>
-              {analysis && <InteractionChart diagram={analysis[axis]} rows={analysis.checks} axis={axis} />}
+              {analysis && <InteractionChart diagram={analysis[axis]} rows={analysis.checks} axis={axis} selected={shownIndex} onSelect={setPicked} />}
               <p className="chart-key">
                 <span className="k k-design" />Diseño φPn–φMn
                 <span className="k k-nominal" />Nominal
@@ -307,7 +320,7 @@ export default function App() {
               {check === "flexure" && (
                 <>
                   <h2>Combinaciones <small>{project.forces.length} de ETABS</small></h2>
-                  {analysis && <CombosTable rows={analysis.checks} />}
+                  {analysis && <CombosTable rows={analysis.checks} selected={shownIndex} onSelect={setPicked} />}
                 </>
               )}
               {check === "biaxial" && (

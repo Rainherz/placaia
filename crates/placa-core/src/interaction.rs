@@ -86,6 +86,67 @@ pub fn neutral_axis_depth(sec: &Section, mat: &Material, axis: Axis, end: End, p
     Some(0.5 * (a + b))
 }
 
+/// Strain and stress of one bar at a given neutral axis (compression positive).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct BarState {
+    pub strain: f64,
+    /// Steel stress (kg/cm²), limited to ±fy.
+    pub stress: f64,
+    pub yielded: bool,
+}
+
+/// Nominal strain state of the section when it carries axial load `pu`: neutral axis, Whitney
+/// block and every bar, with the same assumptions as the interaction diagram. It is what the UI
+/// draws for a combination; the verdict itself comes from the diagram.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SectionState {
+    pub end: End,
+    /// Neutral-axis depth c and block depth a = β1·c (cm), from the compressed edge.
+    pub c: f64,
+    pub a: f64,
+    /// Coordinates (cm, along the bending axis) of the compressed edge and of the neutral axis.
+    pub edge: f64,
+    pub neutral_axis: f64,
+    /// Net concrete force (tonf): the block minus the concrete displaced by compressed bars.
+    pub concrete_force: f64,
+    /// Same order as `Section::bars`.
+    pub bars: Vec<BarState>,
+}
+
+pub fn section_state(sec: &Section, mat: &Material, axis: Axis, end: End, pu: f64) -> Option<SectionState> {
+    let c = neutral_axis_depth(sec, mat, axis, end, pu)?;
+    let dir = end.dir();
+    let (lo, hi) = axis.extents(sec);
+    let edge = if dir > 0.0 { hi } else { lo };
+    let a = beta1(mat.fc) * c;
+    let mut concrete = 0.0;
+    for rc in &sec.rects {
+        let (z_lo, len, wid) = match axis {
+            Axis::Strong => (rc.y, rc.h, rc.w),
+            Axis::Weak => (rc.x, rc.w, rc.h),
+        };
+        let z_hi = z_lo + len;
+        let (z0, z1) = if dir > 0.0 { (z_lo.max(edge - a), z_hi) } else { (z_lo, z_hi.min(edge + a)) };
+        if z1 > z0 {
+            concrete += 0.85 * mat.fc * wid * (z1 - z0);
+        }
+    }
+    let bars = sec
+        .bars
+        .iter()
+        .map(|b| {
+            let d = (edge - axis.coord(b.x, b.y)) * dir;
+            let strain = ECU * (c - d) / c;
+            let stress = (ES * strain).clamp(-mat.fy, mat.fy);
+            if d <= a && stress > 0.0 {
+                concrete -= 0.85 * mat.fc * b.area; // displaced concrete, as in the diagram
+            }
+            BarState { strain, stress, yielded: (ES * strain).abs() >= mat.fy }
+        })
+        .collect();
+    Some(SectionState { end, c, a, edge, neutral_axis: edge - dir * c, concrete_force: concrete / 1000.0, bars })
+}
+
 /// Closed interaction polygon, vertices as (M, P) in tonf·m and tonf. P > 0 is compression.
 #[derive(Debug, Clone, Serialize)]
 pub struct Diagram {
