@@ -44,3 +44,32 @@ describe("AssistantPanel", () => {
     expect(onAsk.mock.calls[0][0]).toMatch(/biaxial.*ambos signos/);
   });
 });
+
+describe("AssistantPanel formatting", () => {
+  it("renders the answer's markdown: tables, bold and lists, never raw HTML", async () => {
+    const md = "Resultado:\n\n| Extremo | c |\n|---|---|\n| izq. | **206.7 cm** |\n\n- uno\n- dos\n\n<img src=x onerror=alert(1)>";
+    render(<AssistantPanel hasKey onSaveKey={vi.fn()} onForgetKey={vi.fn()} onAsk={vi.fn(async () => md)} />);
+    fireEvent.change(screen.getByLabelText(/Pregunta/), { target: { value: "¿bordes?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preguntar" }));
+    const table = await screen.findByRole("table");
+    expect(table.textContent).toContain("206.7 cm");
+    expect(screen.getByText("206.7 cm").tagName).toBe("STRONG");
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(document.querySelector(".msg-text img")).toBeNull();
+  });
+
+  it("groups many engine calls into one foldable line and merges repeats", async () => {
+    const onAsk = vi.fn(async (_q: string, onTool: (e: ToolEvent) => void) => {
+      for (let i = 0; i < 6; i++) onTool({ name: "check_boundary_elements", input: {}, ok: true, summary: "N1: 2 de 2 extremos necesitan elemento de borde" });
+      onTool({ name: "get_results", input: {}, ok: true, summary: "cumple, D/C 0.94" });
+      return "Listo.";
+    });
+    render(<AssistantPanel hasKey onSaveKey={vi.fn()} onForgetKey={vi.fn()} onAsk={onAsk} />);
+    fireEvent.change(screen.getByLabelText(/Pregunta/), { target: { value: "x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preguntar" }));
+    await screen.findByText("Listo.");
+    expect(screen.getByText(/Motor: 7 cálculos/)).toBeTruthy();
+    expect(screen.getByText(/×6/)).toBeTruthy();
+    expect(document.querySelectorAll(".tool")).toHaveLength(2);
+  });
+});

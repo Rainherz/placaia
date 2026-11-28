@@ -1,5 +1,28 @@
 import { useState } from "react";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import type { ToolEvent } from "../assistant";
+
+/** Engine calls of one answer: repeats merged (×n); many of them folded into one line. */
+function ToolLog({ tools }: { tools: ToolEvent[] }) {
+  if (tools.length === 0) return null;
+  const merged: { t: ToolEvent; n: number }[] = [];
+  for (const t of tools) {
+    const same = merged.find((m) => m.t.summary === t.summary && m.t.ok === t.ok);
+    if (same) same.n += 1;
+    else merged.push({ t, n: 1 });
+  }
+  const lines = merged.map(({ t, n }, j) => (
+    <p key={j} className={`tool ${t.ok ? "" : "tool-error"}`}>Motor: {t.summary}{n > 1 ? ` ×${n}` : ""}</p>
+  ));
+  if (tools.length <= 3) return <>{lines}</>;
+  return (
+    <details className="tool-log">
+      <summary>Motor: {tools.length} cálculos{tools.some((t) => !t.ok) ? " (con avisos)" : ""}</summary>
+      {lines}
+    </details>
+  );
+}
 
 type Entry = { role: "user" | "assistant"; text: string; tools: ToolEvent[] };
 
@@ -73,10 +96,17 @@ export function AssistantPanel({ hasKey, onSaveKey, onForgetKey, onAsk }: {
         )}
         {entries.map((e, i) => (
           <div key={i} className={`msg msg-${e.role}`}>
-            {e.tools.map((t, j) => (
-              <p key={j} className={`tool ${t.ok ? "" : "tool-error"}`}>Motor: {t.summary}</p>
-            ))}
-            {e.text ? <p className="msg-text">{e.text}</p> : e.role === "assistant" && <p className="muted">Analizando…</p>}
+            <ToolLog tools={e.tools} />
+            {e.text ? (
+              e.role === "assistant" ? (
+                // the model writes markdown; react-markdown never runs raw HTML from it
+                <div className="msg-text md"><Markdown remarkPlugins={[remarkGfm]}>{e.text}</Markdown></div>
+              ) : (
+                <p className="msg-text">{e.text}</p>
+              )
+            ) : (
+              e.role === "assistant" && <p className="muted">Analizando…</p>
+            )}
           </div>
         ))}
       </div>
