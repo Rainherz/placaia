@@ -725,3 +725,14 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
   .report-body table, .report-figure { break-inside: avoid; }
   .report-body h2 { break-after: avoid; }
 }
+
+/* the report in the office style: serif text, bold numbered headings, captioned figures */
+.report-body { font-family: "Times New Roman", Times, serif; font-size: 15px; text-align: justify; }
+.report-body h1 { text-align: center; font-family: inherit; }
+.report-body h2, .report-body h3 { font-family: inherit; font-weight: 700; text-transform: uppercase; }
+.report-body h3 { font-size: 14.5px; border: 0; margin: 14px 0 4px; }
+.report-figure { margin: 14px auto; text-align: center; }
+.report-figure svg { max-width: 560px; max-height: 340px; width: 100%; }
+.report-figure figcaption { font: italic 13px "Times New Roman", Times, serif; color: var(--ink-2); margin-top: 4px; }
+@page { margin: 22mm 18mm; @bottom-center { content: "Página " counter(page) " | " counter(pages); font: 10px serif; color: #777; } }
+@media print { .report-figure .curve-design { stroke: #1d4ed8; } .report-figure .curve-nominal { stroke: #555; } }

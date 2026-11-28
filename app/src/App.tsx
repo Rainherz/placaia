@@ -4,7 +4,7 @@ import type { ModelData, ToolEvent, Turn } from "./assistant";
 import { ApprovalStep } from "./components/ApprovalStep";
 import { AssistantDrawer } from "./components/AssistantDrawer";
 import { AssistantPanel } from "./components/AssistantPanel";
-import { buildReport } from "./report";
+import { buildReport, figureText } from "./report";
 import { ReportView } from "./components/ReportView";
 import { BiaxialPanel } from "./components/BiaxialPanel";
 import { BoundaryPanel } from "./components/BoundaryPanel";
@@ -269,7 +269,7 @@ export default function App() {
   const saveReport = async () => {
     if (!report || !project) return;
     const name = `Memoria ${project.pier ?? project.name}.md`;
-    const saved = await api.saveText("Guardar memoria de cálculo", name, "Markdown", "md", report.markdown).catch(fail);
+    const saved = await api.saveText("Guardar memoria de cálculo", name, "Markdown", "md", figureText(report.markdown)).catch(fail);
     if (saved) setReport({ ...report, saved });
   };
 
@@ -567,10 +567,12 @@ export default function App() {
             </section>
           </main>
 
-          {report && <ReportView markdown={report.markdown} saved={report.saved} figure={analysis?.zones ? (
-            <ArmadoDrawing wall={project.wall} section={project.wall.section} zones={analysis.zones} ties={analysis.ties} ends={tieEnds}
-              title={`Placa ${project.name}`} subtitle={`(${stories[0] ?? ""} @ ${stories[stories.length - 1] ?? ""} Nivel)`} />
-          ) : null} onSave={saveReport} onClose={() => setReport(null)} />}
+          {report && <ReportView markdown={report.markdown} saved={report.saved} figures={analysis?.zones ? {
+            detalle: <ArmadoDrawing wall={project.wall} section={project.wall.section} zones={analysis.zones} ties={analysis.ties} ends={tieEnds}
+              title={`Placa ${project.name}`} subtitle={`(${stories[0] ?? ""} @ ${stories[stories.length - 1] ?? ""} Nivel)`} />,
+            "diagrama-0": <InteractionChart diagram={analysis.strong} rows={analysis.checks} axis="strong" />,
+            "diagrama-90": <InteractionChart diagram={analysis.weak} rows={analysis.checks} axis="weak" />,
+          } : {}} onSave={saveReport} onClose={() => setReport(null)} />}
           <AssistantDrawer open={chatOpen} onToggle={toggleChat}>
             <AssistantPanel
               hasKey={apiKey !== ""}

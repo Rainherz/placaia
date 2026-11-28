@@ -45,7 +45,7 @@ const TIE_COVER = 4; // cm, hoop inset from the concrete face
 export function tieLabel(t: CoreTies, detail: EndDetail = "special") {
   if (detail === "none") return null;
   if (detail === "ordinary") return ORDINARY;
-  return `□Ø${t.tie}: 1@.05, r@${metres(t.s)}`;
+  return `□Ø${t.tie}: 1@.05, r@${metres(t.s, 3)}`;
 }
 
 export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight = [], ties = [], ends = {} }: {

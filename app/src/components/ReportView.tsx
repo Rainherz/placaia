@@ -1,12 +1,13 @@
 import { useEffect, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { FIGURE } from "../report";
 
 /** The calculation report on screen, before the engineer saves it. */
-export function ReportView({ markdown, figure = null, saved = null, onSave, onClose }: {
+export function ReportView({ markdown, figures = {}, saved = null, onSave, onClose }: {
   markdown: string;
-  /** The detail drawing, placed after the title. */
-  figure?: ReactNode;
+  /** Drawings for the report's figure placeholders, by key (detalle, diagrama-0, diagrama-90). */
+  figures?: Record<string, ReactNode>;
   /** Where it was saved last, if it was. */
   saved?: string | null;
   onSave: () => void;
@@ -18,9 +19,21 @@ export function ReportView({ markdown, figure = null, saved = null, onSave, onCl
     return () => window.removeEventListener("keydown", esc);
   }, [onClose]);
 
-  // the drawing goes after the data section, before the checks
-  const cut = markdown.indexOf("\n## 2.");
-  const [head, rest] = cut < 0 ? [markdown, ""] : [markdown.slice(0, cut), markdown.slice(cut)];
+  // text and numbered figures, in the order of the report
+  const parts: ReactNode[] = [];
+  let last = 0, n = 0;
+  for (const m of markdown.matchAll(FIGURE)) {
+    parts.push(<Markdown key={`t${n}`} remarkPlugins={[remarkGfm]}>{markdown.slice(last, m.index)}</Markdown>);
+    n += 1;
+    parts.push(
+      <figure key={`f${n}`} className="report-figure">
+        {figures[m[1]] ?? null}
+        <figcaption>Figura {n} {m[2]}</figcaption>
+      </figure>,
+    );
+    last = m.index! + m[0].length;
+  }
+  parts.push(<Markdown key="end" remarkPlugins={[remarkGfm]}>{markdown.slice(last)}</Markdown>);
 
   return (
     <div className="report-backdrop" onClick={onClose}>
@@ -33,9 +46,7 @@ export function ReportView({ markdown, figure = null, saved = null, onSave, onCl
           <button className="secondary" onClick={onClose}>Cerrar</button>
         </header>
         <article className="report-body md">
-          <Markdown remarkPlugins={[remarkGfm]}>{head}</Markdown>
-          {figure && <figure className="report-figure">{figure}<figcaption>Detalle de armado</figcaption></figure>}
-          {rest && <Markdown remarkPlugins={[remarkGfm]}>{rest}</Markdown>}
+          {parts}
         </article>
       </div>
     </div>

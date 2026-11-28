@@ -19,8 +19,9 @@ describe("ReportView", () => {
 
   it("prints to PDF with the detail drawing on the page", () => {
     const print = vi.spyOn(window, "print").mockImplementation(() => {});
-    render(<ReportView markdown="# Memoria" figure={<svg data-testid="detalle" />} onSave={vi.fn()} onClose={vi.fn()} />);
+    render(<ReportView markdown={"# Memoria\n\n[[figura:detalle|Detalle de Placa P1]]\n\ntexto"} figures={{ detalle: <svg data-testid="detalle" /> }} onSave={vi.fn()} onClose={vi.fn()} />);
     expect(screen.getByTestId("detalle")).toBeTruthy();
+    expect(screen.getByText("Figura 1 Detalle de Placa P1")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /PDF/ }));
     expect(print).toHaveBeenCalled();
   });
