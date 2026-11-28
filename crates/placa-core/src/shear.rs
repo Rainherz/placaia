@@ -124,10 +124,15 @@ fn design_shear_ingeniero(i: &ShearInput) -> (ShearResult, Vec<Advertencia>) {
     let mut warns = Vec::new();
     let acw = i.web_area.unwrap_or(i.thickness * i.lm * 100.0);
     let d = 0.8 * acw / i.thickness;
+    // The sheet writes Vu_d = Vu·min(Mn/Mua, R) but does not say which Mua, nor up to what height.
+    // Project decision (2026-11-28): what the sheet leaves undefined is completed with E.060
+    // 21.9.5.3 — the base section's Mn/Mua, applied within the critical height and bounded to
+    // [1, R]. The sheet's Vc, Vs and s expressions are kept.
+    let factor = e060_amplification(i);
     let out = criterio::corte_alma(&criterio::CorteIn {
         vu: i.vua,
-        mn: i.mn,
-        mua: i.mua,
+        mn: factor,
+        mua: 1.0,
         r: i.r,
         fc: i.material.fc,
         fy: i.material.fy,
@@ -140,27 +145,12 @@ fn design_shear_ingeniero(i: &ShearInput) -> (ShearResult, Vec<Advertencia>) {
         let (m, v) = c.base.map_or((i.mua, i.vua), |b| (b.mua, b.vua));
         (critical_height(i.lm, m, v, c.two_stories), c.z_bottom)
     });
-    if let Some((h, z)) = critical_height
-        && z >= h
-    {
-        warns.push(Advertencia::info(
-            "CRIT-03-§1.2-2",
-            format!(
-                "El criterio amplifica el cortante en todos los niveles con el Mn/Mua propio; este piso (z = {z:.2} m) \
-                 está sobre la altura crítica ({h:.2} m) donde E.060 21.9.5.3 no lo amplifica (más conservador)."
-            ),
-        ));
-    }
-    if out.factor < 1.0 {
-        warns.push(Advertencia::e060(
-            "CRIT-03-§1.2-2",
-            "E060_2009.21.9.5.3",
-            format!(
-                "Mn/Mua = {:.2} es menor que 1: la hoja no acota el factor y el cortante de diseño queda por debajo del actuante.",
-                out.factor
-            ),
-        ));
-    }
+    warns.push(Advertencia::info(
+        "CRIT-03-§1.2-2",
+        "Factor de amplificación completado con E.060 21.9.5.3 (la hoja no define qué Mua ni hasta qué altura): \
+         Mn/Mua de la sección de la base, solo dentro de la altura crítica y acotado entre 1 y R."
+            .to_string(),
+    ));
     let top = criterio::ESPACIAMIENTOS_CM[criterio::ESPACIAMIENTOS_CM.len() - 1];
     let (spacing_required, spacing) = match out.s {
         Some(s) => match criterio::round_spacing_down(s) {
@@ -244,7 +234,7 @@ fn design_shear_ingeniero(i: &ShearInput) -> (ShearResult, Vec<Advertencia>) {
         spacing,
         within_max_strength,
         critical_height: critical_height.map(|(h, _)| h),
-        amplified: true,
+        amplified: factor_applies(i),
         criterio: Criterio::Ingeniero,
         d,
         av: out.av,
@@ -252,24 +242,35 @@ fn design_shear_ingeniero(i: &ShearInput) -> (ShearResult, Vec<Advertencia>) {
     (result, warns)
 }
 
-fn design_shear_e060(i: &ShearInput) -> ShearResult {
+/// Whether E.060 21.9.5.3 amplifies this story (inside the critical height, or no position given).
+fn factor_applies(i: &ShearInput) -> bool {
     let base = i.critical.and_then(|c| c.base);
-    let (ref_mua, ref_vua, ref_mn) = match base {
-        Some(b) => (b.mua, b.vua, b.mn),
-        None => (i.mua, i.vua, i.mn),
-    };
-    let critical_height = i
-        .critical
-        .map(|c| critical_height(i.lm, ref_mua, ref_vua, c.two_stories));
-    let amplified = match (i.critical, critical_height) {
-        (Some(c), Some(h)) => c.z_bottom < h,
-        _ => true,
-    };
-    let amplification = if amplified {
+    let (ref_mua, ref_vua) = base.map_or((i.mua, i.vua), |b| (b.mua, b.vua));
+    match i.critical {
+        Some(c) => c.z_bottom < critical_height(i.lm, ref_mua, ref_vua, c.two_stories),
+        None => true,
+    }
+}
+
+/// E.060 21.9.5.3 factor: the base section's Mn/Mua bounded to [1, R] within the critical height, 1 above.
+fn e060_amplification(i: &ShearInput) -> f64 {
+    let base = i.critical.and_then(|c| c.base);
+    let (ref_mua, ref_mn) = base.map_or((i.mua, i.mn), |b| (b.mua, b.mn));
+    if factor_applies(i) {
         (ref_mn / ref_mua.max(1e-6)).clamp(1.0, i.r)
     } else {
         1.0
-    };
+    }
+}
+
+fn design_shear_e060(i: &ShearInput) -> ShearResult {
+    let base = i.critical.and_then(|c| c.base);
+    let (ref_mua, ref_vua) = base.map_or((i.mua, i.vua), |b| (b.mua, b.vua));
+    let critical_height = i
+        .critical
+        .map(|c| critical_height(i.lm, ref_mua, ref_vua, c.two_stories));
+    let amplified = factor_applies(i);
+    let amplification = e060_amplification(i);
     let vu = i.vua * amplification;
     let acw = i.web_area.unwrap_or(i.thickness * i.lm * 100.0);
     let ratio = i.hm / i.lm;
@@ -612,7 +613,9 @@ mod criterio_tests {
         // 59.4 cm is above the list: its largest value, 25 cm.
         assert_eq!((r.spacing, r.spacing_max), (25.0, 25.0));
         assert!(r.amplified && r.within_max_strength);
-        assert!(warns.is_empty(), "{warns:?}");
+        // Only the note that the undefined amplification is completed with E.060 21.9.5.3.
+        assert_eq!(warns.len(), 1, "{warns:?}");
+        assert!(warns[0].tipo == TipoAdvertencia::Info && warns[0].mensaje.contains("21.9.5.3"));
     }
 
     #[test]
@@ -660,22 +663,24 @@ mod criterio_tests {
     }
 
     #[test]
-    fn a_factor_below_one_is_applied_and_reported_against_e060() {
-        // Mn < Mua is not capped from below by the sheet: Vu_d < Vu_act.
+    fn a_factor_below_one_is_bounded_to_one_by_e060() {
+        // The sheet does not bound Mn/Mua from below; completed with E.060 21.9.5.3 it is never under 1,
+        // so the design shear never drops below the acting one.
         let (r, warns) =
             design_shear_with(&ShearInput { mn: 80.0, mua: 100.0, ..p2c() }, Criterio::Ingeniero);
-        assert!((r.amplification - 0.8).abs() < 1e-12 && (r.vu - 22.84 * 0.8).abs() < 1e-9);
-        assert!(warns.iter().any(|w| w.articulo == Some("E060_2009.21.9.5.3")));
+        assert!((r.amplification - 1.0).abs() < 1e-12 && (r.vu - 22.84).abs() < 1e-9);
+        assert!(warns.iter().any(|w| w.mensaje.contains("21.9.5.3")));
     }
 
     #[test]
-    fn the_engineer_amplifies_at_every_level_and_says_where_e060_would_not() {
+    fn above_the_critical_height_the_engineer_profile_does_not_amplify_like_e060() {
         let high = ShearInput {
             critical: Some(CriticalHeight { z_bottom: 20.0, two_stories: 5.6, base: None }),
             ..p2c()
         };
         let (r, warns) = design_shear_with(&high, Criterio::Ingeniero);
-        assert!(r.amplified && r.amplification > 2.0);
+        // Completed with E.060 21.9.5.3: no amplification above the critical height (project decision).
+        assert!(!r.amplified && r.amplification == 1.0 && (r.vu - 22.84).abs() < 1e-9);
         assert!(warns.iter().any(|w| w.tipo == TipoAdvertencia::Info && w.mensaje.contains("21.9.5.3")));
         // The E.060 profile of the same input is today's behaviour: no amplification above the critical height.
         let (e, none) = design_shear_with(&high, Criterio::E060);
