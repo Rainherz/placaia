@@ -106,6 +106,7 @@ def time_stages(fn):
     targets = [(srv, n) for n in ("group_pier_stories", "optimize_layout", "check_wall", "check_wall_biaxial",
                                   "design_shear", "check_boundary_elements", "export_dxf", "export_memoria",
                                   "core_confinement", "etabs_build_section", "_built_wall")]
+    targets += [(es, "read_segments"), (etabs_live, "wall_height_and_top_displacement"), (etabs_live, "connect")]
     targets += [(runs, "record"), (etabs_section, "build_wall"), (opt, "optimize"), (core, "check_biaxial"),
                 (core, "verify")]
     totals: dict[str, list[float]] = {}

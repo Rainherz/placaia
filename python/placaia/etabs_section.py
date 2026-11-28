@@ -241,20 +241,35 @@ def _dedupe(bars: list[dict], tol: float) -> list[dict]:
 
 # ---------- wall assembly and file ----------
 
-def build_wall(segments_plan: list[Segment], axis_angle: float, fc_mpa: float, fy_kg_cm2: float,
-               layout: Layout) -> Wall:
-    """Section in cm with its origin at the lower-left corner of the outline."""
+def _normalised(segments_plan: list[Segment], axis_angle: float) -> tuple[list[Segment], float, float]:
+    """Merged local segments moved so the outline's lower-left corner is the origin, and that corner's offset."""
     segs = merge(to_local(segments_plan, axis_angle))
     raw = rectangles(segs)
     x0, y0 = min(r["x0"] for r in raw), min(r["y0"] for r in raw)
     segs = [Segment((_r(s.a[0] - x0), _r(s.a[1] - y0)), (_r(s.b[0] - x0), _r(s.b[1] - y0)), s.t) for s in segs]
+    return segs, x0, y0
+
+
+def _web_list(segs: list[Segment]) -> list[dict]:
+    return [{"t": s.t, "l": _r(_end(s) - _start(s) + _joint_extension(s, s.a, segs) + _joint_extension(s, s.b, segs))}
+            for s in segs if _vertical(s)]
+
+
+def wall_webs(segments_plan: list[Segment], axis_angle: float) -> list[dict]:
+    """The walls along local 2 ({t, l}, cm) that `build_wall` records in `Wall.webs`, without placing any bar:
+    they depend on the geometry only, so a check on the web steel can discard a layout before it is built."""
+    return _web_list(_normalised(segments_plan, axis_angle)[0])
+
+
+def build_wall(segments_plan: list[Segment], axis_angle: float, fc_mpa: float, fy_kg_cm2: float,
+               layout: Layout) -> Wall:
+    """Section in cm with its origin at the lower-left corner of the outline."""
+    segs, x0, y0 = _normalised(segments_plan, axis_angle)
     rects = [{k: _r(v) for k, v in r.items()} for r in disjoint(rectangles(segs))]
     webs = {(_line(s), s.t) for s in segs if _vertical(s)}  # walls along local 2 resist V2
-    web_list = [{"t": s.t, "l": _r(_end(s) - _start(s) + _joint_extension(s, s.a, segs) + _joint_extension(s, s.b, segs))}
-                for s in segs if _vertical(s)]
     return Wall(rects=rects, bars=place_bars(segs, layout), polygon=outline(rects), cores=core_zones(segs, layout),
                 material={"fc": round(fc_mpa * KG_CM2_PER_MPA, 1), "fy": fy_kg_cm2},
-                web=next(iter(webs))[1] if len(webs) == 1 else None, webs=web_list,
+                web=next(iter(webs))[1] if len(webs) == 1 else None, webs=_web_list(segs),
                 placement={"axis_angle_deg": axis_angle, "offset_cm": [_r(x0), _r(y0)]})
 
 
