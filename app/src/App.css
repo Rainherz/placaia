@@ -577,6 +577,9 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
 .ar-label line { stroke: #e9edf2; stroke-width: 1.2; }
 .ar-label text { font: 21px var(--font-body); fill: #e9edf2; }
 .ar-title { font: 600 32px var(--font-body); fill: #86efac; text-decoration: underline; }
+.ar-tie-hoop { fill: none; stroke: #f59e0b; stroke-width: 1.3; }
+.ar-tie-cross { stroke: #f59e0b; stroke-width: 1; }
+.ar-label .ar-tie-label { fill: #fbbf24; }
 .ar-sub { font: 26px var(--font-body); fill: #86efac; text-decoration: underline; }
 @media (max-width: 1100px) { .versions { grid-template-columns: 1fr; } }
 /* ================= modelo 3D ================= */
@@ -716,6 +719,8 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
   .report-figure .ar-title, .report-figure .ar-sub { fill: #111; }
   .report-figure .ar-core { stroke: #1d4ed8; }
   .report-figure .ar-concrete { stroke: #b91c1c; }
+  .report-figure .ar-tie-hoop, .report-figure .ar-tie-cross { stroke: #b45309; }
+  .report-figure .ar-label .ar-tie-label { fill: #92400e; }
   .report-body { overflow: visible; padding: 0; }
   .report-body table, .report-figure { break-inside: avoid; }
   .report-body h2 { break-after: avoid; }

@@ -1,3 +1,4 @@
+import { tieLabel } from "./components/ArmadoDrawing";
 import type { Analysis, ApprovalRecord, EndCheck, Project, Revision, Sign, WallShear } from "./types";
 
 /** What the calculation report is made of. Every number comes from the engine; `notes` is the
@@ -75,6 +76,18 @@ export function buildReport(r: ReportInput): string {
     }
   } else {
     out.push("No verificado en esta memoria: ingresa hm y δu del modelo en la pestaña Elementos de borde.", "");
+  }
+
+  if (a.ties?.length) {
+    out.push("Refuerzo transversal de los núcleos (E.060 21.9.7.6 / 21.6.4):", "");
+    for (const t of a.ties) {
+      const end = t.zone === "low_end" ? "low" : "high";
+      const detail = r.boundary?.find((e) => e.end === end)?.detail ?? "special";
+      const label = tieLabel(t, detail);
+      const legs = t.pieces.map((p) => `${p.legs_l} ramas en ${n1(p.l)} cm`).join(" + ");
+      out.push(`- Extremo ${end === "low" ? "izquierdo" : "derecho"}: ${label ?? "solo el refuerzo horizontal del alma"}${detail === "special" ? ` (${legs}; hx ${t.hx_ok ? "≤" : ">"} máximo)` : ""}`);
+    }
+    out.push("");
   }
 
   out.push("## 4. Corte (E.060 21.9)", "");

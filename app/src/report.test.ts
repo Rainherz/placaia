@@ -77,4 +77,10 @@ describe("calculation report", () => {
     expect(md).toContain("Vu = 210.4 t");
     expect(md).toContain("15 cm (requerido 19.7 cm, máximo 40.0 cm)");
   });
+
+  it("lists the core ties in the office format", () => {
+    const withTies = { ...analysis, ties: [{ zone: "low_end", tie: '1/2"', s: 10, hx_ok: true, legs_fit: true, smallest_bar: '3/4"', pieces: [{ x: 0, y: 0, w: 30, h: 120, b: 30, l: 120, hx: 10, hx_ok: true, s: 10, legs_b: 2, legs_l: 7, rows_b: 3, rows_l: 12 }] }] } as unknown as Analysis;
+    const md = buildReport({ project, sign: "as_exported", analysis: withTies, date: "2026-11-28" });
+    expect(md).toContain('Extremo izquierdo: □Ø1/2": 1@.05, r@.10 (7 ramas en 120.0 cm');
+  });
 });

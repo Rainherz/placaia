@@ -1,4 +1,4 @@
-import type { Wall, Zone } from "../types";
+import type { CoreTies, EndDetail, Wall, Zone } from "../types";
 
 type Section = Wall["section"];
 const PAD = 130;
@@ -37,7 +37,18 @@ export function labels(section: Section, zones: Zone[]) {
 
 /** Plan detail of a wall with the office's annotations: core bars, web bar and spacing, zone
  * lengths in metres and the title "Placa … (… Nivel)". */
-export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight = [] }: {
+/** Ordinary ties at an end without a special boundary element (E.060 21.9.7.6). */
+const ORDINARY = '□Ø3/8"@.20';
+const TIE_COVER = 4; // cm, hoop inset from the concrete face
+
+/** Ties of a core in the office format: the first one at .05, the rest at s. */
+export function tieLabel(t: CoreTies, detail: EndDetail = "special") {
+  if (detail === "none") return null;
+  if (detail === "ordinary") return ORDINARY;
+  return `□Ø${t.tie}: 1@.05, r@${metres(t.s)}`;
+}
+
+export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight = [], ties = [], ends = {} }: {
   wall: Wall;
   section: Section;
   zones: Zone[];
@@ -45,6 +56,10 @@ export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight
   subtitle: string;
   /** Zones whose bars changed: drawn emphasised. */
   highlight?: Zone[];
+  /** Confinement ties of each core, as the engine designed them. */
+  ties?: CoreTies[];
+  /** What each end needs, once boundary elements were checked (default: special). */
+  ends?: { low?: EndDetail; high?: EndDetail };
 }) {
   const xs = wall.polygon.map(([x]) => x);
   const ys = wall.polygon.map(([, y]) => y);
@@ -80,12 +95,47 @@ export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight
   const low = coreBox("low_end");
   const high = coreBox("high_end");
 
+  // hoops and crossties: in each stretch the crossties run across its thickness
+  const detailOf = (z: Zone) => (z === "low_end" ? ends.low : ends.high) ?? "special";
+  const tieShapes = ties.flatMap((t) => {
+    const d = detailOf(t.zone);
+    if (d === "none") return [];
+    return t.pieces.map((p, k) => {
+      const [ax, ay] = P(p.x + TIE_COVER, p.y + TIE_COVER);
+      const [bx, by] = P(p.x + p.w - TIE_COVER, p.y + p.h - TIE_COVER);
+      const r = { x: Math.min(ax, bx), y: Math.min(ay, by), w: Math.abs(bx - ax), h: Math.abs(by - ay) };
+      const extra = d === "special" ? Math.max(0, p.legs_l - 2) : 0;
+      const alongScreenX = r.w >= r.h; // the stretch runs left-right in the drawing
+      const cross = Array.from({ length: extra }, (_, i) => {
+        const f = (i + 1) / (extra + 1);
+        return alongScreenX
+          ? { x1: r.x + f * r.w, y1: r.y, x2: r.x + f * r.w, y2: r.y + r.h }
+          : { x1: r.x, y1: r.y + f * r.h, x2: r.x + r.w, y2: r.y + f * r.h };
+      });
+      return { key: `${t.zone}-${k}`, r, cross };
+    });
+  });
+  const tieText = (z: Zone) => {
+    const t = ties.find((x) => x.zone === z);
+    return t ? tieLabel(t, detailOf(z)) : null;
+  };
+  const lowTie = tieText("low_end");
+  const highTie = tieText("high_end");
+
   return (
     <svg className="armado" viewBox={`0 0 ${vbW} ${vbH}`} role="img" aria-label={`Detalle de armado ${title}`}>
       <polygon className="ar-concrete" points={wall.polygon.map(([x, y]) => P(x, y).join(",")).join(" ")} />
       {[low, high].map((b, i) => b && (
         <rect key={i} className={`ar-core${highlight.includes(i ? "high_end" : "low_end") ? " ar-changed" : ""}`} x={b.x} y={b.y} width={b.w} height={b.h} />
       ))}
+      <g className="ar-ties">
+        {tieShapes.map(({ key, r, cross }) => (
+          <g key={key}>
+            <rect className="ar-tie-hoop" x={r.x} y={r.y} width={r.w} height={r.h} rx={2} />
+            {cross.map((c, i) => <line key={i} className="ar-tie-cross" {...c} />)}
+          </g>
+        ))}
+      </g>
       {section.bars.map((b, i) => {
         const [cx, cy] = P(b.x, b.y);
         const r = Math.max(1.4, Math.sqrt(b.area / Math.PI) * 1.2);
@@ -108,12 +158,19 @@ export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight
           <>
             <line x1={low.x} y1={low.y + low.h / 2} x2={PAD - 12} y2={low.y + low.h / 2} />
             {l.low.map((t, i) => <text key={t} x={PAD - 14} y={low.y + low.h / 2 + 6 + i * (TXT + 4)} textAnchor="end">{t}</text>)}
+            {lowTie && (
+              <>
+                <line x1={low.x + 6} y1={low.y + low.h + 6} x2={low.x + 6} y2={PAD + width + 64} />
+                <text className="ar-tie-label" x={low.x} y={PAD + width + 62 + TXT + 4} textAnchor="start">{lowTie}</text>
+              </>
+            )}
           </>
         )}
         {high && (
           <>
             <line x1={high.x + high.w} y1={high.y + high.h + 6} x2={high.x + high.w + 10} y2={PAD + width + 40} />
             {l.high.map((t, i) => <text key={t} x={high.x + high.w - 10} y={PAD + width + 62 + i * (TXT + 4)} textAnchor="end">{t}</text>)}
+            {highTie && <text className="ar-tie-label" x={high.x + high.w - 10} y={PAD + width + 62 + l.high.length * (TXT + 4)} textAnchor="end">{highTie}</text>}
           </>
         )}
         {l.web && (

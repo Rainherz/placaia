@@ -23,7 +23,7 @@ import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
 import { TitleBlock } from "./components/TitleBlock";
-import { dcOf, type EndCheck, type WallShear, type Proposal, type Revision, type RedesignOptions, type SizeLimits, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
+import { dcOf, type EndCheck, type EndDetail, type WallShear, type Proposal, type Revision, type RedesignOptions, type SizeLimits, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
@@ -386,6 +386,8 @@ export default function App() {
   const shownAnalysis = previewing ? proposal!.analysis_after : analysis;
   // The original curve stays visible behind the proposal (pending or accepted) for comparison.
   const comparing = !!(baseline && proposal && (previewing || proposal.revision.applied));
+  // What each end needs once boundary elements were checked (until then, a special element).
+  const tieEnds = Object.fromEntries((lastBoundary ?? []).filter((e) => e.detail).map((e) => [e.end, e.detail])) as { low?: EndDetail; high?: EndDetail };
   // Zones for the detail drawing: the proposal's own when it is shown or applied, else the engine's reading.
   const detailZones = proposal && (previewing || proposal.revision.applied) ? proposal.revision.after.zones : shownAnalysis?.zones ?? null;
   const shownWall = project && previewing ? { ...project.wall, section: proposal!.revision.section_after } : project?.wall;
@@ -499,6 +501,8 @@ export default function App() {
                     wall={shownWall!}
                     section={shownWall!.section}
                     zones={detailZones}
+                    ties={shownAnalysis?.ties}
+                    ends={previewing ? {} : tieEnds}
                     title={`Placa ${project.name}`}
                     subtitle={`(${stories[0] ?? ""} @ ${stories[stories.length - 1] ?? ""} Nivel)`}
                     highlight={previewing && proposal ? [...new Set(proposal.revision.steps.steps.map((x) => x.zone))] : []}
@@ -564,7 +568,7 @@ export default function App() {
           </main>
 
           {report && <ReportView markdown={report.markdown} saved={report.saved} figure={analysis?.zones ? (
-            <ArmadoDrawing wall={project.wall} section={project.wall.section} zones={analysis.zones}
+            <ArmadoDrawing wall={project.wall} section={project.wall.section} zones={analysis.zones} ties={analysis.ties} ends={tieEnds}
               title={`Placa ${project.name}`} subtitle={`(${stories[0] ?? ""} @ ${stories[stories.length - 1] ?? ""} Nivel)`} />
           ) : null} onSave={saveReport} onClose={() => setReport(null)} />}
           <AssistantDrawer open={chatOpen} onToggle={toggleChat}>
