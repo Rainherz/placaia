@@ -690,6 +690,90 @@ def design_pier(
     return result
 
 
+def _classify_pier(model, pier: str, story: str) -> str | None:
+    """None when the pier is an orthogonal wall the engine can design, else the reason it is skipped."""
+    try:
+        segs, angle, _ = etabs_section.read_segments(model, pier, story)
+        etabs_section.merge(etabs_section.to_local(segs, angle))
+    except ValueError as e:
+        return str(e)
+    return None
+
+
+def _write_takeoff_book(path: Path, project: str, rows: list[dict]) -> Path:
+    """Building steel take-off workbook; it only lays out numbers the engine returned."""
+    import openpyxl
+    from openpyxl.styles import Font
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Metrado"
+    ws.append([f"Metrado de acero en placas — {project}"])
+    ws["A1"].font = Font(bold=True, size=13)
+    ws.append(["Diseño propuesto por PlacaIA: SIN APROBAR hasta la firma del ingeniero"])
+    ws.append([])
+    head = ["Placa", "Pisos", "Longitudinal (kg)", "Horizontal (kg)", "Confinamiento (kg)", "Total (kg)",
+            "Concreto (m³)", "kg/m³", "Cumple", "Memoria"]
+    ws.append(head)
+    for c in ws[4]:
+        c.font = Font(bold=True)
+    for r in rows:
+        ws.append([r["pier"], r["title"], round(r["longitudinal_kg"], 1), round(r["horizontal_kg"], 1),
+                   round(r["confinement_kg"], 1), round(r["total_kg"], 1), round(r["concrete_m3"], 2),
+                   round(r["kg_per_m3"], 1), "Sí" if r["complete"] else "Revisar", r["memoria"]])
+    ws.append([])
+    total = sum(r["total_kg"] for r in rows)
+    concrete = sum(r["concrete_m3"] for r in rows)
+    ws.append(["TOTAL", "", "", "", "", round(total, 1), round(concrete, 2), round(total / concrete, 1) if concrete else None])
+    for col, width in zip("ABCDEFGHIJ", (8, 30, 16, 16, 18, 12, 13, 9, 9, 40)):
+        ws.column_dimensions[col].width = width
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
+    return path
+
+
+@mcp.tool()
+def design_building(
+    out_dir: str, r: float, drift_factor: float, combos: list[str], seismic_cases: list[str],
+    piers: list[str] | None = None, max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0,
+    project: str = "", signs: list[Sign] | None = None,
+) -> dict:
+    """Design every wall pier of the open ETABS model (or `piers`) with design_pier and write a
+    building steel take-off workbook. Columns and non-orthogonal piers are skipped with the reason.
+    r, drift_factor, combos and seismic_cases are the engineer's: always ask. Each pier keeps its
+    own traced runs, DXF and SIN APROBAR report; nothing is approved here."""
+    model = etabs_live.connect()
+    info = etabs_live.status(model)
+    first_story = info["stories"][-1] if info["stories"] else None  # GetNameList lists stories top-down
+    names = piers or info["piers"]
+    designed, skipped, rows = {}, {}, []
+    for pier in names:
+        reason = _classify_pier(model, pier, first_story) if first_story else "modelo sin pisos"
+        if reason:
+            skipped[pier] = reason
+            continue
+        try:
+            res = design_pier(pier, str(Path(out_dir) / pier), r=r, drift_factor=drift_factor, combos=combos,
+                              seismic_cases=seismic_cases, max_groups=max_groups, tie_bar=tie_bar, waste=waste,
+                              project=project, signs=signs)
+        except (ValueError, RuntimeError) as e:
+            skipped[pier] = str(e)
+            continue
+        designed[pier] = {"complete": res["complete"], "found": res["found"], "run_id": res["run_id"],
+                          "steel_total_kg": res["steel_total_kg"], "infeasible_stories": res.get("infeasible_stories"),
+                          "groups": [{k: g.get(k) for k in ("title", "stories", "layout", "max_demand_capacity",
+                                                              "shear_ok", "cores_failing_hx", "steel")} for g in res["groups"]]}
+        for g in res["groups"]:
+            if g.get("found"):
+                rows.append({"pier": pier, "title": g["title"], **g["steel"],
+                             "complete": g["flexure_ok"] and g["shear_ok"] and not g["cores_failing_hx"],
+                             "memoria": Path(g["memoria"]).name})
+    book = _write_takeoff_book(Path(out_dir) / "metrado_acero_placas.xlsx", project or info["model"], rows)
+    return {"model": info["model"], "designed": designed, "skipped": skipped, "takeoff": str(book),
+            "steel_total_kg": sum(r["total_kg"] for r in rows),
+            "complete": all(d["complete"] for d in designed.values()) and bool(designed)}
+
+
 def main() -> None:
     mcp.run()
 

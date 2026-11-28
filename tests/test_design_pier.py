@@ -65,3 +65,25 @@ def test_takeoff_binding_matches_hand_count():
     assert t["longitudinal_kg"] == pytest.approx(235.5)
     assert t["horizontal_kg"] == pytest.approx(16 * 2 * 4.0 * 0.71 * 0.785)
     assert t["confinement_kg"] == 0.0
+
+
+def test_design_building_skips_columns_and_writes_the_takeoff(fake_etabs, monkeypatch):
+    monkeypatch.setattr(etabs_live, "status", lambda model: {
+        "model": "fake.EDB", "piers": ["PX", "C1", "PZ"], "stories": list(reversed(STORIES))})
+    real = es.read_segments
+
+    def segments(model, pier, story):
+        if pier == "C1":
+            raise ValueError("el pier C1 no tiene muros en el piso N1")
+        if pier == "PZ":
+            return [Segment((0, 0), (100, 50), 25)], 90.0, 20.6  # not orthogonal
+        return real(model, pier, story)
+
+    monkeypatch.setattr(es, "read_segments", segments)
+    res = srv.design_building(str(fake_etabs / "edificio"), r=4.86, drift_factor=4.131, combos=["Comb1", "Comb2"],
+                              seismic_cases=["SDX"], project="Prueba")
+    assert set(res["designed"]) == {"PX"} and set(res["skipped"]) == {"C1", "PZ"}
+    assert "ortogonal" in res["skipped"]["PZ"]
+    book = openpyxl.load_workbook(res["takeoff"])["Metrado"]
+    assert "SIN APROBAR" in book["A2"].value
+    assert res["steel_total_kg"] == pytest.approx(res["designed"]["PX"]["steel_total_kg"])
