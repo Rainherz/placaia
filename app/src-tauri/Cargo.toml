@@ -24,3 +24,5 @@ tauri-plugin-log = "2"
 tauri-plugin-dialog = "2"
 placa-core = { path = "../../crates/placa-core" }
 placa-io = { path = "../../crates/placa-io" }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+sha2 = "0.11.2"

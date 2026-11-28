@@ -1,9 +1,11 @@
-import type { Sign, Summary } from "../types";
+import type { ApprovalRecord, Sign, Summary } from "../types";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "M como ETABS", inverted: "M invertido" };
 
 /** The drawing title block doubles as the verdict: stamp, governing ratio, and pending signature. */
-export function TitleBlock({ name, summary, sign, fc }: { name: string; summary: Summary; sign: Sign; fc: number }) {
+export function TitleBlock({ name, summary, sign, fc, approved = null }: {
+  name: string; summary: Summary; sign: Sign; fc: number; approved?: ApprovalRecord | null;
+}) {
   return (
     <section className="titleblock" aria-label="Rótulo y resultado">
       <div className="tb-cell tb-name">
@@ -35,7 +37,11 @@ export function TitleBlock({ name, summary, sign, fc }: { name: string; summary:
       </div>
       <div className="tb-cell tb-sign">
         <span className="tb-label">Ingeniero responsable</span>
-        <span className="muted">Pendiente de firma</span>
+        {approved ? (
+          <span className="tb-signed">{approved.engineer}<small>{approved.cip ? `CIP ${approved.cip} · ` : ""}registro N° {approved.id}</small></span>
+        ) : (
+          <span className="muted">Pendiente de firma</span>
+        )}
       </div>
     </section>
   );

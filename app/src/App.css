@@ -424,3 +424,27 @@ tr[data-state="fail"] .dc-bar span { background: var(--steel); }
 @media (max-width: 700px) {
   .slots, .sign-options, .ends { grid-template-columns: 1fr; }
 }
+
+/* ================= approval ================= */
+.approval .approval-summary { margin: 0 0 16px; padding: 12px 14px; border: 1px solid var(--rule); background: var(--paper); }
+.approval-form { display: grid; grid-template-columns: 1fr 180px; gap: 14px 16px; align-items: end; margin-top: 14px; }
+.approval-form .field { flex-direction: column; align-items: flex-start; gap: 6px; }
+.approval-form .field.wide, .approval-form .check, .approval-form .error, .approval-form .primary { grid-column: 1 / -1; }
+.approval-form .primary { justify-self: end; }
+.approval-form input:not([type="checkbox"]) {
+  width: 100%;
+  font: 14px var(--font-body);
+  padding: 8px 10px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.check { display: flex; gap: 10px; align-items: center; font-size: 13.5px; cursor: pointer; }
+.check input { width: 16px; height: 16px; accent-color: var(--ink); }
+.history-title { font: 700 16px var(--font-display); text-transform: uppercase; letter-spacing: 0.05em; margin: 26px 0 8px; }
+.table-wrap.history { max-height: 260px; flex: none; }
+.tb-signed { display: flex; flex-direction: column; font-weight: 600; }
+.tb-signed small { font: 400 11.5px var(--font-mono); color: var(--ink-2); }
+@media (max-width: 700px) { .approval-form { grid-template-columns: 1fr; } }

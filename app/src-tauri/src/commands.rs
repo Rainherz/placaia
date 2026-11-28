@@ -5,11 +5,15 @@ use std::sync::Mutex;
 use placa_core::check::SignConvention;
 use tauri::State;
 
-use crate::service::{self, Analysis, BoundaryParams, Project, WallShear, WallShearParams};
+use crate::audit::ApprovalRecord;
+use crate::service::{self, Analysis, ApprovalRequest, BoundaryParams, Project, WallShear, WallShearParams};
 use placa_core::boundary::EndCheck;
 
 #[derive(Default)]
 pub struct AppState(pub Mutex<Option<Project>>);
+
+/// Approval log, opened at start-up in the app's data folder.
+pub struct Db(pub Mutex<rusqlite::Connection>);
 
 #[tauri::command]
 pub fn open_project(
@@ -57,4 +61,21 @@ pub fn analyze_alternative(
     replace: std::collections::BTreeMap<String, String>,
 ) -> Result<Analysis, String> {
     with_project(&state, |p| service::analyze_alternative(p, sign, &replace))
+}
+
+#[tauri::command]
+pub fn approve(
+    state: State<'_, AppState>,
+    db: State<'_, Db>,
+    sign: SignConvention,
+    request: ApprovalRequest,
+) -> Result<ApprovalRecord, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    with_project(&state, |p| service::approve(&conn, p, sign, &request))
+}
+
+#[tauri::command]
+pub fn list_approvals(db: State<'_, Db>) -> Result<Vec<ApprovalRecord>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    crate::audit::list(&conn, 50).map_err(|e| e.to_string())
 }

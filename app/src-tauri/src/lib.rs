@@ -1,3 +1,4 @@
+pub mod audit;
 mod commands;
 pub mod service;
 
@@ -12,9 +13,16 @@ pub fn run() {
             commands::shear,
             commands::boundary,
             commands::export_dxf,
-            commands::analyze_alternative
+            commands::analyze_alternative,
+            commands::approve,
+            commands::list_approvals
         ])
         .setup(|app| {
+            use tauri::Manager;
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let conn = audit::open(&dir.join("placaia.sqlite"))?;
+            app.manage(commands::Db(std::sync::Mutex::new(conn)));
             if cfg!(debug_assertions) {
                 app.handle()
                     .plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())?;

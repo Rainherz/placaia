@@ -4,6 +4,7 @@ import type { Analysis, Project, Sign } from "./types";
 
 const project: Project = {
   name: "P1a",
+  sources: { cdb: { name: "P1A.CDB", sha256: "0".repeat(64) }, etabs: { name: "f.xlsx", sha256: "1".repeat(64) } },
   pier: "P1a",
   piers: ["P1a"],
   wall: {
@@ -37,6 +38,8 @@ vi.mock("./api", () => ({
   boundary: vi.fn(),
   exportDxf: vi.fn(),
   alternative: vi.fn(),
+  approve: vi.fn(),
+  listApprovals: vi.fn(async () => []),
 }));
 
 const { default: App } = await import("./App");
@@ -53,6 +56,17 @@ describe("guided flow", () => {
     expect((step(/Signo de M/) as HTMLButtonElement).disabled).toBe(true);
     expect((step(/Resultados/) as HTMLButtonElement).disabled).toBe(true);
     expect((step(/Aprobación/) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("unlocks the approval step once there is a verdict", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Usar archivos de ejemplo/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continuar" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Ver resultados" }));
+    await waitFor(() => expect((step(/Aprobación/) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(step(/Aprobación/));
+    expect(screen.getByRole("heading", { name: /Aprueba el diseño de la placa P1a/ })).toBeTruthy();
   });
 
   it("loads the example, summarises what was read, then asks for the sign with no default", async () => {

@@ -16,6 +16,10 @@ Qué comparar y cómo reportar: **[guía de prueba](docs/guia-prueba-ingeniero.m
 
 En **Resultados → Asistente IA** ingresas tu clave de API de Anthropic (se guarda solo en tu equipo). El asistente explica resultados y propone armados, pero **cada número sale del motor**: verifica alternativas, corte y bordes con herramientas, y usa los hm y δu que tú ingresaste. No puede aprobar.
 
+### Aprobación
+
+En el paso **4 · Aprobación** ingresas tu nombre (y CIP, opcional) y confirmas que revisaste la convención de signo. PlacaIA **vuelve a verificar** la placa y solo registra la aprobación si cumple. Cada registro guarda la fecha, el resultado, hm y δu usados y la **huella SHA-256** de tu `.CDB` y tu Excel, en una base SQLite local (`placaia.sqlite`, en la carpeta de datos de la app).
+
 ### Datos que debes confirmar tú
 
 | Dato | Por qué importa |
@@ -74,5 +78,5 @@ CI corre las pruebas **en Windows** en cada push y publica el instalador.
 - [ ] Estribos en el DXF
 - [ ] Confirmar con un ingeniero: amplificación Mn/Mua del corte en la base y en la altura crítica (E.060)
 - [x] Asistente de IA dentro de la app (Claude Opus 5 con herramientas del motor; sin herramienta para aprobar)
-- [ ] Aprobación con firma y trazabilidad en SQLite
+- [x] Aprobación con firma y trazabilidad en SQLite (huella SHA-256 de los archivos; el motor re-verifica antes de guardar)
 - [ ] Probar con más placas además de la P1A

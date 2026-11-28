@@ -7,16 +7,26 @@ use placa_core::{
     interaction::Diagram,
 };
 pub use placa_core::shear::{WallShear, WallShearParams};
+
+use crate::audit::{self, ApprovalRecord, NewApproval, SourceFile};
 use placa_io::cdb::Wall;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Project {
     pub name: String,
+    /// Input files with their SHA-256, recorded with every approval.
+    pub sources: Sources,
     pub wall: Wall,
     pub piers: Vec<String>,
     pub pier: Option<String>,
     pub forces: Vec<PierForce>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Sources {
+    pub cdb: SourceFile,
+    pub etabs: SourceFile,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,7 +73,12 @@ pub fn load_project(cdb: &str, etabs: &str, pier: Option<&str>) -> Result<Projec
     }
     let forces = placa_io::etabs::read(etabs, pier.as_deref()).map_err(|e| e.to_string())?;
     let name = pier.clone().unwrap_or_else(|| file_stem(cdb));
-    Ok(Project { name, wall, piers, pier, forces })
+    let source = |path: &str| -> Result<SourceFile, String> {
+        let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+        Ok(SourceFile { name, sha256: audit::sha256_file(path)? })
+    };
+    let sources = Sources { cdb: source(cdb)?, etabs: source(etabs)? };
+    Ok(Project { name, sources, wall, piers, pier, forces })
 }
 
 pub fn analyze(project: &Project, sign: SignConvention) -> Analysis {
@@ -167,6 +182,65 @@ pub fn export_dxf(project: &Project, path: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("No se pudo guardar {path}: {e}"))
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ApprovalRequest {
+    pub engineer: String,
+    pub cip: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+    /// The engineer states they checked the sign convention against the pier's local axis.
+    pub sign_confirmed: bool,
+    pub hm: Option<f64>,
+    pub delta_u: Option<f64>,
+}
+
+/// Record the engineer's approval. The verdict is recomputed here, so an approval can only be
+/// stored for a design the engine says passes.
+pub fn approve(
+    conn: &rusqlite::Connection,
+    project: &Project,
+    sign: SignConvention,
+    req: &ApprovalRequest,
+) -> Result<ApprovalRecord, String> {
+    if req.engineer.trim().is_empty() {
+        return Err("Ingresa el nombre del ingeniero responsable.".into());
+    }
+    if !req.sign_confirmed {
+        return Err("Confirma que revisaste la convención de signo con el eje local del pier.".into());
+    }
+    let a = analyze(project, sign);
+    if !a.summary.passes {
+        return Err(format!(
+            "No se puede aprobar: {} de {} combinaciones quedan fuera del diagrama (D/C máx {:.2}).",
+            a.summary.failures, a.summary.combinations, a.summary.max_demand_capacity
+        ));
+    }
+    let sign = match sign {
+        SignConvention::AsExported => "as_exported",
+        SignConvention::Inverted => "inverted",
+    };
+    audit::insert(
+        conn,
+        &NewApproval {
+            pier: project.name.clone(),
+            sign: sign.into(),
+            passes: true,
+            max_demand_capacity: a.summary.max_demand_capacity,
+            failures: a.summary.failures,
+            combinations: a.summary.combinations,
+            steel_area: a.summary.steel_area,
+            engineer: req.engineer.clone(),
+            cip: req.cip.clone(),
+            notes: req.notes.clone(),
+            cdb: project.sources.cdb.clone(),
+            etabs: project.sources.etabs.clone(),
+            hm: req.hm,
+            delta_u: req.delta_u,
+        },
+    )
+    .map_err(|e| format!("No se pudo registrar la aprobación: {e}"))
+}
+
 fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map_or_else(|| "placa".into(), |s| s.to_string_lossy().into_owned())
 }
@@ -238,6 +312,45 @@ mod tests {
         assert_eq!(p.wall.section.bars.iter().filter(|b| b.designation == "1\"").count(), 40);
         let bad = std::collections::BTreeMap::from([("1\"".to_string(), "7/8\"".to_string())]);
         assert!(analyze_alternative(&p, SignConvention::Inverted, &bad).is_err());
+    }
+
+    fn request(engineer: &str, confirmed: bool) -> ApprovalRequest {
+        ApprovalRequest { engineer: engineer.into(), cip: None, notes: String::new(), sign_confirmed: confirmed, hm: Some(37.25), delta_u: None }
+    }
+
+    #[test]
+    fn records_file_fingerprints_when_loading() {
+        let p = p1a();
+        assert_eq!(p.sources.cdb.name, "P1A.CDB");
+        assert_eq!(p.sources.etabs.name, "diseno_P1A.xlsx");
+        assert!(p.sources.cdb.sha256.len() == 64 && p.sources.etabs.sha256.len() == 64);
+    }
+
+    #[test]
+    fn approval_is_refused_when_the_engine_says_it_fails() {
+        let conn = crate::audit::open_in_memory().unwrap();
+        let e = approve(&conn, &p1a(), SignConvention::AsExported, &request("Ing. Ana Quispe", true)).unwrap_err();
+        assert!(e.contains("No se puede aprobar") && e.contains("2 de 90"), "{e}");
+        assert!(crate::audit::list(&conn, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn approval_needs_a_name_and_the_sign_confirmation() {
+        let conn = crate::audit::open_in_memory().unwrap();
+        let p = p1a();
+        assert!(approve(&conn, &p, SignConvention::Inverted, &request("  ", true)).unwrap_err().contains("nombre"));
+        assert!(approve(&conn, &p, SignConvention::Inverted, &request("Ing. Ana Quispe", false)).unwrap_err().contains("signo"));
+    }
+
+    #[test]
+    fn passing_design_is_recorded_with_its_sources() {
+        let conn = crate::audit::open_in_memory().unwrap();
+        let p = p1a();
+        let r = approve(&conn, &p, SignConvention::Inverted, &request("Ing. Ana Quispe", true)).unwrap();
+        assert_eq!((r.engineer.as_str(), r.sign.as_str(), r.passes, r.combinations), ("Ing. Ana Quispe", "inverted", true, 90));
+        assert_eq!(r.cdb, p.sources.cdb);
+        assert_eq!(r.hm, Some(37.25));
+        assert_eq!(crate::audit::list(&conn, 10).unwrap(), vec![r]);
     }
 
     #[test]

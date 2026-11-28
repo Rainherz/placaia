@@ -1,7 +1,7 @@
 // Backend access. The desktop app calls the Rust commands. The bundled P1A example (also used in a
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Analysis, BoundaryParams, EndCheck, Project, ShearParams, Sign, WallShear } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, BoundaryParams, EndCheck, Project, ShearParams, Sign, WallShear } from "./types";
 
 export const desktop = isTauri();
 
@@ -70,4 +70,15 @@ export async function exportDxf(name: string): Promise<string | null> {
   if (!path) return null;
   await invoke("export_dxf", { path });
   return path;
+}
+
+/** Record the engineer's approval; the backend re-verifies before saving. Desktop only. */
+export async function approve(sign: Sign, request: ApprovalRequest): Promise<ApprovalRecord> {
+  if (demoMode()) throw new Error("La aprobación se registra en la app de escritorio.");
+  return invoke<ApprovalRecord>("approve", { sign, request });
+}
+
+export async function listApprovals(): Promise<ApprovalRecord[]> {
+  if (demoMode()) return [];
+  return invoke<ApprovalRecord[]>("list_approvals");
 }

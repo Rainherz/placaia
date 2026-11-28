@@ -20,6 +20,7 @@ export interface PierForce {
 
 export interface Project {
   name: string;
+  sources: { cdb: { name: string; sha256: string }; etabs: { name: string; sha256: string } };
   wall: Wall;
   piers: string[];
   pier: string | null;
@@ -58,3 +59,15 @@ export interface EndCheck {
 }
 
 export const BARS = ['3/8"', '1/2"', '5/8"', '3/4"', '1"'];
+
+export interface SourceFile { name: string; sha256: string }
+export interface ApprovalRequest {
+  engineer: string; cip: string | null; notes: string; sign_confirmed: boolean;
+  hm: number | null; delta_u: number | null;
+}
+export interface ApprovalRecord {
+  id: number; created_at: string; engine_version: string; pier: string; sign: Sign;
+  passes: boolean; max_demand_capacity: number; failures: number; combinations: number; steel_area: number;
+  engineer: string; cip: string | null; notes: string; cdb: SourceFile; etabs: SourceFile;
+  hm: number | null; delta_u: number | null;
+}

@@ -46,7 +46,9 @@ Anota también:
 ## Qué todavía no hace esta versión
 
 - Exportar IFC y dibujar los estribos en el DXF.
-- Aprobación con firma.
+## Aprobación
+
+En el paso **4 · Aprobación**, prueba aprobar tu placa. Si no cumple, la app no te deja aprobar. Dinos si el registro guarda lo que tu oficina necesita para la trazabilidad.
 
 ## Asistente de IA (opcional)
 

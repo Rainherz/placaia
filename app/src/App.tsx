@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import * as api from "./api";
 import type { ModelData, ToolEvent, Turn } from "./assistant";
+import { ApprovalStep } from "./components/ApprovalStep";
 import { AssistantDrawer } from "./components/AssistantDrawer";
 import { AssistantPanel } from "./components/AssistantPanel";
 import { BoundaryPanel } from "./components/BoundaryPanel";
@@ -12,7 +13,7 @@ import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
 import { TitleBlock } from "./components/TitleBlock";
-import type { Analysis, Axis, BoundaryParams, Project, ShearParams, Sign } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, Axis, BoundaryParams, Project, ShearParams, Sign } from "./types";
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
@@ -46,6 +47,8 @@ export default function App() {
   const [modelData, setModelData] = useState<ModelData>({});
   const [chat, setChat] = useState<Turn[]>([]);
   const [chatOpen, setChatOpen] = useState(readChatOpen);
+  const [approved, setApproved] = useState<ApprovalRecord | null>(null);
+  const [history, setHistory] = useState<ApprovalRecord[]>([]);
   const toggleChat = () => setChatOpen((o) => {
     try { localStorage.setItem(CHAT_STORE, o ? "0" : "1"); } catch { /* private mode */ }
     return !o;
@@ -55,8 +58,9 @@ export default function App() {
     const s = new Set<StepId>(["files"]);
     if (project) s.add("sign");
     if (project && sign) s.add("results");
+    if (project && sign && analysis) s.add("approval");
     return s;
-  }, [project, sign]);
+  }, [project, sign, analysis]);
 
   // A new project invalidates the confirmed sign and the verdict.
   const adopt = (p: Project) => {
@@ -68,6 +72,7 @@ export default function App() {
     setCheck("flexure");
     setModelData({});
     setChat([]);
+    setApproved(null);
     api.exampleInputs().then((ex) => {
       setExample(ex);
       if (ex) setModelData({ hm: ex.boundary.hm, delta_u: ex.boundary.delta_u }); // demo: template example values
@@ -134,11 +139,22 @@ export default function App() {
     }
   };
 
-  // The conversation is about one sign convention; changing it starts over.
-  useEffect(() => setChat([]), [sign]);
+  // The conversation and any approval belong to one sign convention; changing it starts over.
+  useEffect(() => { setChat([]); setApproved(null); }, [sign]);
 
   useEffect(() => {
-    if (step !== "results" || !sign) return;
+    if (step === "approval") api.listApprovals().then(setHistory, fail);
+  }, [step]);
+
+  const approve = async (request: ApprovalRequest) => {
+    const record = await api.approve(sign!, request);
+    setApproved(record);
+    setHistory((h) => [record, ...h]);
+    return record;
+  };
+
+  useEffect(() => {
+    if ((step !== "results" && step !== "approval") || !sign) return;
     let live = true;
     api.analyze(sign).then((a) => live && setAnalysis(a), fail);
     return () => { live = false; };
@@ -176,11 +192,24 @@ export default function App() {
         />
       )}
 
+      {step === "approval" && project && sign && analysis && (
+        <ApprovalStep
+          project={project}
+          summary={analysis.summary}
+          sign={sign}
+          modelData={modelData}
+          history={history}
+          approved={approved}
+          locked={demo}
+          onApprove={approve}
+        />
+      )}
+
       {step === "results" && project && sign && (
         <div className="workspace" data-chat={chatOpen ? "open" : "closed"}>
           <main className="board">
             {analysis && (
-              <TitleBlock name={project.name} summary={analysis.summary} sign={sign} fc={project.wall.material.fc} />
+              <TitleBlock name={project.name} summary={analysis.summary} sign={sign} fc={project.wall.material.fc} approved={approved} />
             )}
 
             <section className="panel panel-section">

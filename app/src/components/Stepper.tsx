@@ -4,7 +4,7 @@ export const STEPS: { id: StepId; label: string; hint: string }[] = [
   { id: "files", label: "Archivos", hint: "Sección y fuerzas" },
   { id: "sign", label: "Signo de M", hint: "Eje local del pier" },
   { id: "results", label: "Resultados", hint: "Verificación E.060" },
-  { id: "approval", label: "Aprobación", hint: "Próximamente" },
+  { id: "approval", label: "Aprobación", hint: "Firma del ingeniero" },
 ];
 
 /** The design flow is a real sequence, so steps are numbered; later steps unlock as data is ready. */
