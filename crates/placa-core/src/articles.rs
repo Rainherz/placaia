@@ -4,8 +4,9 @@
 //!
 //! The registry only describes what the engine applies; it never computes anything. Doc
 //! comments in the other modules cite articles as "E.060 <number>", and the tests below keep
-//! those citations and this table in sync. The spectrum articles are owned by
-//! `spectrum::ARTICLES` and are reused here as they are.
+//! those citations and this table in sync. The spectrum, biaxial, beam and predimensioning
+//! articles are owned by their modules' `ARTICLES` and are reused here as they are (a test
+//! scans `src/` so a new module exposing `ARTICLES` cannot be left out of the registry).
 
 pub use crate::spectrum::Article;
 
@@ -106,9 +107,17 @@ const ENTRIES: [Entry; 11] = [
 pub fn registry() -> Vec<Article> {
     let mut all: Vec<Article> = ENTRIES.iter().map(|e| e.article.clone()).collect();
     all.extend(crate::spectrum::ARTICLES.iter().cloned());
-    for a in crate::biaxial::ARTICLES.iter() {
-        if !all.iter().any(|x| x.code == a.code) {
-            all.push(a.clone()); // 9.3.2 is shared with the uniaxial diagram
+    // Modules that own their article lists; a code already registered (9.3.2 is shared with the
+    // uniaxial diagram) is not repeated.
+    for list in [
+        &crate::biaxial::ARTICLES[..],
+        &crate::beam::ARTICLES[..],
+        &crate::predim::ARTICLES[..],
+    ] {
+        for a in list {
+            if !all.iter().any(|x| x.code == a.code) {
+                all.push(a.clone());
+            }
         }
     }
     all
@@ -122,6 +131,12 @@ pub fn for_module(name: &str) -> Vec<Article> {
     }
     if name == "biaxial" {
         return crate::biaxial::ARTICLES.to_vec();
+    }
+    if name == "beam" {
+        return crate::beam::ARTICLES.to_vec();
+    }
+    if name == "predim" {
+        return crate::predim::ARTICLES.to_vec();
     }
     ENTRIES
         .iter()
@@ -274,6 +289,61 @@ mod tests {
             }
         }
         assert_eq!(for_module("spectrum"), crate::spectrum::ARTICLES.to_vec());
+    }
+
+    /// Every `src/*.rs` that declares `pub const ARTICLES` must be reachable through the registry
+    /// (`for_module(<file stem>)`) with all of its articles, so a new module cannot be forgotten.
+    #[test]
+    fn every_module_exposing_articles_is_in_the_registry() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let all = registry();
+        let mut seen = Vec::new();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let module = path.file_stem().unwrap().to_str().unwrap().to_string();
+            let text = std::fs::read_to_string(&path).unwrap();
+            if module == "articles" || !text.contains("pub const ARTICLES") {
+                continue; // this file quotes the declaration in its own test
+            }
+            let own = for_module(&module);
+            assert!(!own.is_empty(), "{module} exposes ARTICLES but for_module is empty");
+            for a in &own {
+                // by code: 9.3.2 is shared with the uniaxial diagram and registered once
+                assert!(
+                    all.iter().any(|x| x.code == a.code),
+                    "{module}: {} missing from registry()",
+                    a.code
+                );
+            }
+            seen.push(module);
+        }
+        seen.sort();
+        assert_eq!(seen, ["beam", "biaxial", "predim", "spectrum"]);
+    }
+
+    #[test]
+    fn beam_and_predimensioning_articles_are_registered_unverified_with_references() {
+        for (module, codes) in [
+            ("beam", vec!["E060_2009.8.5.5"]),
+            (
+                "predim",
+                vec![
+                    "E060_2009.9.6.3",
+                    "E060_2009.9.6.2",
+                    "E060_2009.21.5.1",
+                    "E060_2009.21.9.3",
+                    "E030_2018.16",
+                    "E060_2009.10.3.6",
+                ],
+            ),
+        ] {
+            let got = for_module(module);
+            assert_eq!(got.iter().map(|a| a.code).collect::<Vec<_>>(), codes, "{module}");
+            assert!(got.iter().all(|a| !a.verified && a.reference.contains("por contrastar")));
+        }
     }
 
     #[test]
