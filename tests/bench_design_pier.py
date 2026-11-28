@@ -30,7 +30,7 @@ class FakeModel:
         return "fake.EDB"
 
 
-def forces_rows() -> list[str]:
+def forces_rows(m2_scale: float = 1.0) -> list[str]:
     rows = ["Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3"]
     n = len(STORIES)
     for k, st in enumerate(STORIES):
@@ -40,7 +40,7 @@ def forces_rows() -> list[str]:
             for loc in ("Top", "Bottom"):
                 f = 1.0 + 0.07 * ci + (0.12 if loc == "Bottom" else 0.0)
                 rows.append(f"{st},PX,{combo},{loc},{-95 * scale * f:.3f},{sgn * 22 * scale * f:.3f},{2 + ci},0,"
-                            f"{sgn * (6 + ci) * f:.3f},{sgn * 260 * scale * f:.3f}")
+                            f"{float(f'{sgn * (6 + ci) * f:.3f}') * m2_scale:.3f},{sgn * 260 * scale * f:.3f}")
     return rows
 
 

@@ -137,6 +137,24 @@ def check_biaxial_signs(wall: Wall, forces: list[dict], signs: Sequence[Sign] = 
     return {sg: json.loads(found[sg]) for sg in signs}
 
 
+def biaxial_first_failure(wall: Wall, forces: list[dict], signs: Sequence[Sign] = ("as_exported", "inverted"),
+                          angles: int = 72) -> int | None:
+    """Index in `forces` of the first row that fails the biaxial check under any of `signs`, or None when every row
+    passes: the verdict of `check_biaxial` without computing the rows after the first failure. For screening many
+    candidate sections; put the rows most likely to fail first."""
+    return _core.biaxial_first_failure(
+        json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), json.dumps(list(signs)), angles)
+
+
+def biaxial_first_failures(sections: Sequence[str], material: dict, forces: list[dict],
+                           signs: Sequence[Sign] = ("as_exported", "inverted"), angles: int = 72) -> list[int | None]:
+    """`biaxial_first_failure` for several sections (each given as its section JSON) against the same rows, in one
+    parallel engine call: one entry per section, in order."""
+    out = _core.biaxial_first_failures(
+        "[" + ",".join(sections) + "]", json.dumps(material), json.dumps(forces), json.dumps(list(signs)), angles)
+    return json.loads(out)
+
+
 def beam_simple(length_m: float, w_kn_m: float, b_cm: float, h_cm: float, fc_mpa: float,
                 elements: int = 8) -> dict:
     """Simply supported beam under a uniform total load (kN/m, self weight included), solved by

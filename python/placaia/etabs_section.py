@@ -227,13 +227,38 @@ def _even(a: float, b: float, s: float) -> list[float]:
 def _dedupe(bars: list[dict], tol: float) -> list[dict]:
     """Bars of joined walls that land on the same spot become one (the larger one is kept)."""
     out: list[dict] = []
-    cells: dict[tuple[int, int], list[dict]] = {}  # kept bars by tol-sized cell: only neighbours can be within tol
+    # Merge only bars of DIFFERENT walls meeting at a joint; the curtains of one wall stay apart however thin
+    # the wall is. A bar can only meet a bar of another wall inside that wall's bounding box grown by `tol`, so
+    # the neighbour search runs for those bars only; the others (and a lone wall) go straight through.
+    boxes: dict = {}
+    for b in bars:
+        box = boxes.setdefault(b.get("_seg"), [b["x"], b["y"], b["x"], b["y"]])
+        box[0], box[1] = min(box[0], b["x"]), min(box[1], b["y"])
+        box[2], box[3] = max(box[2], b["x"]), max(box[3], b["y"])
+    reach = tol + 1e-6
+    joined = len(boxes) > 1
+    cells: dict[tuple[int, int], list[dict]] = {}  # kept bars by tol-sized cell, only those that can meet another wall's
+    floor, hypot = math.floor, math.hypot
     for b in sorted(bars, key=lambda b: (-b["area"], b["y"], b["x"])):
-        i, j = math.floor(b["x"] / tol), math.floor(b["y"] / tol)
-        # Merge only bars of DIFFERENT walls meeting at a joint; the curtains of one wall stay
-        # apart however thin the wall is.
-        near = (o for di in (-1, 0, 1) for dj in (-1, 0, 1) for o in cells.get((i + di, j + dj), ()))
-        if all(math.hypot(b["x"] - o["x"], b["y"] - o["y"]) > tol or b.get("_seg") == o.get("_seg") for o in near):
+        bx, by, seg = b["x"], b["y"], b.get("_seg")
+        if not joined or not any(
+                other != seg and x0 - reach <= bx <= x1 + reach and y0 - reach <= by <= y1 + reach
+                for other, (x0, y0, x1, y1) in boxes.items()):
+            out.append(b)
+            continue
+        i, j = floor(bx / tol), floor(by / tol)
+        clash = False
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                for o in cells.get((i + di, j + dj), ()):
+                    if o.get("_seg") != seg and hypot(bx - o["x"], by - o["y"]) <= tol:
+                        clash = True
+                        break
+                if clash:
+                    break
+            if clash:
+                break
+        if not clash:
             out.append(b)
             cells.setdefault((i, j), []).append(b)
     return sorted(out, key=lambda b: (b["y"], b["x"]))
