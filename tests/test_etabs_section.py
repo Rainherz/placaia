@@ -227,3 +227,64 @@ def test_cores_get_crossties_drawn_and_flagged_when_bars_must_be_closer(tmp_path
     assert set(out["cores_needing_closer_bars"]) == {c["core"] for c in by_b[20.0]}
     ties_layer = ezdxf.readfile(tmp_path / "w.dxf").modelspace().query('LWPOLYLINE[layer=="ESTRIBOS"]')
     assert len(ties_layer) > len(wall.cores)  # hoops plus crossties
+
+
+class _IndexModel:
+    """Minimal ETABS stand-in counting COM calls, to check the area index is read once."""
+
+    def __init__(self):
+        self.calls = 0
+        self.prop = "PL30"
+        self.AreaObj = self
+        self.PointObj = self
+        self.PropArea = self
+        self.PropMaterial = self
+        self.DatabaseTables = self
+
+    def GetModelFilename(self, full):
+        return "m.EDB"
+
+    def GetPresentUnits(self):
+        return 9
+
+    def GetNameList(self):
+        return [2, ("A1", "A2"), 0]
+
+    def GetPier(self, a):
+        self.calls += 1
+        return ["PX", 0]
+
+    def GetLabelFromName(self, a):
+        return [a, "N1", 0]
+
+    def GetPoints(self, a):
+        return [4, (f"{a}a", f"{a}b"), 0]
+
+    def GetCoordCartesian(self, q):
+        y = {"A1a": 0, "A1b": 1500, "A2a": 1500, "A2b": 3000}[q]
+        return [0.0, float(y), 0.0, 0]
+
+    def GetProperty(self, a):
+        return [self.prop, 0]
+
+    def GetWall(self, prop):
+        return [1, 1, "C", 250.0 if prop == "PL30" else 400.0, 0, "", "", 0]
+
+    def GetTableForDisplayArray(self, *a):
+        return [0, 1, ("Story", "Pier", "AxisAngle"), 1, ("N1", "PX", "90"), 0]
+
+    def GetOConcrete_1(self, mat):
+        return [21.0, 0]
+
+
+def test_area_index_is_read_once_and_properties_stay_live():
+    es.clear_cache()
+    m = _IndexModel()
+    segs, angle, fc = es.read_segments(m, "PX", "N1")
+    assert len(segs) == 2 and angle == 90 and fc == 21.0 and segs[0].t == 25.0
+    calls = m.calls
+    es.read_segments(m, "PX", "N1")
+    assert m.calls == calls  # geometry served from the index
+    m.prop = "PL40"
+    assert es.read_segments(m, "PX", "N1")[0][0].t == 40.0  # thickness read live
+    es.clear_cache()

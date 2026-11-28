@@ -341,7 +341,9 @@ def export_ifc(
 @mcp.tool()
 def etabs_status() -> dict:
     """Live ETABS (must be open): model file, version, whether it is analysed, piers, stories and
-    load combinations. Read-only."""
+    load combinations. Read-only. Also refreshes the cached geometry index, so call it after
+    editing the model in ETABS."""
+    etabs_section.clear_cache()
     return etabs_live.status(etabs_live.connect())
 
 

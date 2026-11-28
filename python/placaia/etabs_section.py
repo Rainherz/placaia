@@ -274,15 +274,41 @@ def layout_dict(layout: Layout) -> dict:
 
 # ---------- ETABS (COM, read-only) ----------
 
+_INDEX: dict[tuple, dict[tuple[str, str], list[tuple[str, list[tuple[float, float, float]]]]]] = {}
+
+
+def clear_cache() -> None:
+    """Forget the cached area index (call after editing the model geometry in ETABS)."""
+    _INDEX.clear()
+
+
+def _area_index(model) -> dict[tuple[str, str], list[tuple[str, list[tuple[float, float, float]]]]]:
+    """(pier, story) -> [(area, joint coordinates)] for every area object, read once per model.
+    Keyed by model file and area names, so adding or deleting areas rebuilds it; properties are
+    always read live, so reassigning a wall thickness never uses stale data."""
+    names = tuple(model.AreaObj.GetNameList()[1] or ())
+    key = (model.GetModelFilename(True), names)
+    if key not in _INDEX:
+        index: dict[tuple[str, str], list] = {}
+        for a in names:
+            p = model.AreaObj.GetPier(a)[0]
+            if p in ("", "None"):
+                continue
+            story = model.AreaObj.GetLabelFromName(a)[1]
+            pts = [tuple(model.PointObj.GetCoordCartesian(q)[:3]) for q in model.AreaObj.GetPoints(a)[1]]
+            index.setdefault((p, story), []).append((a, pts))
+        _INDEX.clear()
+        _INDEX[key] = index
+    return _INDEX[key]
+
+
 def read_segments(model, pier: str, story: str) -> tuple[list[Segment], float, float]:
     """Wall panels of `pier` at `story` as plan segments (cm), the pier axis angle and f'c (MPa)."""
     from .etabs_live import UNITS, _num
 
     n_per, mm = UNITS[model.GetPresentUnits()]
     segs, materials, thick = [], set(), {}
-    for a in model.AreaObj.GetNameList()[1]:
-        if model.AreaObj.GetPier(a)[0] != pier or model.AreaObj.GetLabelFromName(a)[1] != story:
-            continue
+    for a, pts in _area_index(model).get((pier, story), []):
         prop = model.AreaObj.GetProperty(a)[0]
         if prop not in thick:
             w = model.PropArea.GetWall(prop)
@@ -290,7 +316,6 @@ def read_segments(model, pier: str, story: str) -> tuple[list[Segment], float, f
                 raise ValueError(f"el área {a} ({prop}) no es un muro")
             thick[prop] = w[3] * mm / 10
             materials.add(w[2])
-        pts = [model.PointObj.GetCoordCartesian(q)[:3] for q in model.AreaObj.GetPoints(a)[1]]
         plan = sorted({(_r(x * mm / 10), _r(y * mm / 10)) for x, y, _ in pts})
         if len(plan) != 2:
             raise ValueError(f"el área {a} del pier {pier} no es un panel vertical")
