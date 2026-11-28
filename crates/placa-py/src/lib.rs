@@ -119,6 +119,13 @@ fn articles(module: &str) -> PyResult<String> {
     dump(&list)
 }
 
+/// Steel take-off of a story group (kg); `input` follows placa_core::takeoff::TakeoffInput.
+#[pyfunction]
+fn takeoff(input: &str) -> PyResult<String> {
+    let i: placa_core::takeoff::TakeoffInput = parse("takeoff input", input)?;
+    dump(&placa_core::takeoff::takeoff(&i).map_err(PyValueError::new_err)?)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(interaction, m)?)?;
@@ -128,6 +135,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_boundaries, m)?)?;
     m.add_function(wrap_pyfunction!(design_confinement, m)?)?;
     m.add_function(wrap_pyfunction!(spectrum, m)?)?;
+    m.add_function(wrap_pyfunction!(takeoff, m)?)?;
     m.add_function(wrap_pyfunction!(articles, m)?)?;
     opt::register(m)?;
     Ok(())

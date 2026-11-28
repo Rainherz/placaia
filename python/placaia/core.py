@@ -54,3 +54,8 @@ def spectrum(z: float, u: float, s: float, tp: float, tl: float, r: float, g: fl
 def articles(module: str = "all") -> list[dict]:
     """Code articles applied by the engine (all, or one module such as "shear"), each with its verification state."""
     return json.loads(_core.articles(module))
+
+
+def takeoff(**inputs) -> dict:
+    """Steel take-off (kg) of a story group, computed by placa-core (see crates/placa-core/src/takeoff.rs)."""
+    return json.loads(_core.takeoff(json.dumps(inputs)))
