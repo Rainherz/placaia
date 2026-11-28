@@ -48,19 +48,13 @@ pub struct ConfinementResult {
 }
 
 pub fn design_confinement(i: &ConfinementInput) -> ConfinementResult {
-    design_confinement_in_core(i, None)
-}
-
-/// Same as [`design_confinement`] for one rectangular stretch of a larger core (an L or C corner):
-/// `ag_ach` is the gross-to-confined area ratio of the whole core, not of the stretch alone.
-pub fn design_confinement_in_core(i: &ConfinementInput, ag_ach: Option<f64>) -> ConfinementResult {
     let (fc, fy) = (i.material.fc, i.material.fy);
     let hx_max = (2.0 * i.b.min(i.h) / 3.0).min(35.0);
     let so = so(i.hx);
     let s_max = (6.0 * i.db_long).min(i.b.min(i.h) / 3.0).min(so);
     let s = (s_max / 2.5).floor() * 2.5;
     let (bc, hc) = (i.b - 2.0 * i.cover_to_tie, i.h - 2.0 * i.cover_to_tie);
-    let ag_ach = ag_ach.unwrap_or((i.b * i.h) / (bc * hc));
+    let ag_ach = (i.b * i.h) / (bc * hc);
     let ash = |dim: f64| {
         (
             0.3 * (ag_ach - 1.0) * fc / fy * s * dim,
