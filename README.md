@@ -70,6 +70,37 @@ El servidor MCP **no tiene herramienta para aprobar**, a propósito, y una prueb
 
 CI corre las pruebas **en Windows** en cada push y publica el instalador.
 
+## Agente MCP: ETABS y AutoCAD en vivo
+
+Con ETABS (v22+) y AutoCAD (2025+) abiertos en Windows, el servidor `placaia-mcp` permite que un agente (Claude Code, Claude Desktop) diseñe las placas de un modelo analizado de punta a punta. Todos los números salen de `placa-core`, cada resultado trae su `run_id` y nada se aprueba ni se escribe en AutoCAD sin la firma del ingeniero.
+
+```bash
+claude mcp add placaia -- .venv/Scripts/placaia-mcp.exe   # Windows
+```
+
+| Paso | Herramienta | Qué hace |
+|------|-------------|----------|
+| 1 | `etabs_status` | Modelo abierto, ¿analizado?, piers, pisos y combinaciones |
+| 2 | `design_pier` / `design_building` | Fuerzas → grupos de pisos (programación dinámica) → armado más liviano que cumple con ambos signos → elemento de borde → corte en la altura crítica con el factor Mn/Mua de la base → estribos y trabas → **metrado de acero** → DXF y memoria Excel (SIN APROBAR) |
+| 3 | La app | El ingeniero aprueba con nombre y CIP; se guarda la huella SHA-256 de la sección y las fuerzas |
+| 4 | `autocad_draw_detail` | Dibuja el detalle aprobado en el plano abierto (capas `PLACAIA-*`, un solo deshacer) |
+
+R, el factor del desplazamiento de diseño, las combinaciones y los casos sísmicos los indica el ingeniero; el agente debe preguntarlos.
+
+Herramientas de bajo nivel para revisar o rehacer un paso: `etabs_export_pier_forces` (CSV con huella), `etabs_build_section` (sección desde la geometría del modelo, con el armado que indica el ingeniero), `etabs_wall_displacement` (hm, desplazamiento elástico en el tope, cotas de pisos), `optimize_layout`, `group_pier_stories`, `check_wall`, `design_shear`, `check_boundary_elements`, `design_confinement`, `export_dxf`, `export_memoria`.
+
+Trazabilidad:
+
+- **Corridas inmutables.** Cada llamada al motor queda en `placaia-runs.sqlite`, con disparadores que impiden UPDATE y DELETE. Guarda la huella SHA-256 de entradas y archivos y los artículos aplicados.
+- **Artículos.** El registro de artículos (E.060 y E.030) los reporta con `verified: false` hasta contrastarlos con el texto oficial.
+- **Espectro.** El espectro E.030 del motor (`core.spectrum`) reproduce el del ingeniero, incluida la rama de periodos cortos.
+
+Límites actuales:
+
+- Secciones ortogonales; P2 y P3a–c se omiten con el motivo.
+- Flexión verificada por eje (no superficie biaxial).
+- Revit solo vía IFC.
+
 ## Qué falta
 
 - [x] Paneles de corte y elementos de borde en la app
@@ -79,4 +110,5 @@ CI corre las pruebas **en Windows** en cada push y publica el instalador.
 - [ ] Confirmar con un ingeniero: amplificación Mn/Mua del corte en la base y en la altura crítica (E.060)
 - [x] Asistente de IA dentro de la app (Claude Opus 5 con herramientas del motor; sin herramienta para aprobar)
 - [x] Aprobación con firma y trazabilidad en SQLite (huella SHA-256 de los archivos; el motor re-verifica antes de guardar)
+- [x] Diseño de punta a punta desde ETABS en vivo (`design_pier`, `design_building`) con metrado de acero
 - [ ] Probar con más placas además de la P1A

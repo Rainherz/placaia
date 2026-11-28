@@ -22,10 +22,19 @@ Sign = Literal["as_exported", "inverted"]
 mcp = MCPServer(
     "placaia",
     instructions=(
-        "Tools for checking reinforced-concrete shear walls under the Peruvian E.060 code. "
-        "Never compute capacities yourself: call check_wall or design_shear. "
-        "The ETABS-to-section moment sign must be confirmed by the engineer; report both if unsure. "
-        "You can propose alternatives with replace_diameters, but only the engineer approves a design."
+        "Structural design assistant for reinforced-concrete shear walls (Peruvian E.060 / E.030). "
+        "Every number comes from the placa-core engine through these tools; never compute capacities, "
+        "ratios, spacings or steel weights yourself, and cite the run_id each result carries. "
+        "Workflow: etabs_status (model, analysed?) -> ask the engineer for the design combinations, the "
+        "seismic cases, R and the design-displacement factor -> design_pier for one wall or "
+        "design_building for all -> review groups, shear, cores and steel take-off with the engineer -> "
+        "the engineer approves in the PlacaIA app (name + CIP) -> autocad_draw_detail with that approval. "
+        "Lower-level tools (etabs_export_pier_forces, etabs_build_section, optimize_layout, check_wall, "
+        "design_shear, check_boundary_elements, design_confinement, export_dxf, export_memoria) let you "
+        "inspect or redo any step. Rules: the moment sign must be confirmed by the engineer (design for "
+        "both signs until then); articles reported with verified=false must be flagged as unverified; "
+        "never invent reinforcement layouts, combinations or code factors, ask; there is deliberately no "
+        "approval tool: only the engineer approves, and nothing is written to ETABS or AutoCAD without it."
     ),
 )
 
