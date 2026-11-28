@@ -14,7 +14,7 @@ from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 
-from . import acad_live, approvals, core, csicol, dxf, etabs, etabs_live, etabs_section, ifc, memoria, opt, runs
+from . import acad_live, approvals, core, csicol, dxf, etabs, etabs_live, etabs_model, etabs_section, ifc, memoria, opt, runs
 from .model import REBAR, Wall
 
 Sign = Literal["as_exported", "inverted"]
@@ -369,6 +369,47 @@ def export_ifc(
     wall = _load(cdb_path, replace_diameters)
     path = ifc.write_wall(wall, out_path, name=name, height=height, storey=storey)
     return {"path": str(path), "bars": len(wall.bars)}
+
+
+@mcp.tool()
+@runs.traced("etabs_create_model", norm="E030_2018", articles=lambda r: r.get("articles", []), files=("proposal_path",))
+def etabs_create_model(
+    proposal_path: str, out_edb: str, approved_by: str, cip: str,
+    seismic: dict | None = None, live_mass_fraction: float | None = None,
+    combinations: dict[str, dict[str, float]] | None = None, run: bool = True,
+) -> dict:
+    """Create a NEW ETABS model from a structural proposal (placaia-proposal/1) and optionally
+    analyse it. It replaces the model open in ETABS (save that one first). Writing into ETABS
+    needs the engineer who accepts the proposal: approved_by and cip must not be empty.
+    seismic = {"z","u","s","tp","tl","r","short_period"} builds the E.030 spectrum with the engine
+    and SDX/SDY cases; live_mass_fraction and combinations ({"Comb1": {"Dead": 1.4, "CM": 1.4,
+    "CV": 1.7}, ...}) are the engineer's. Never invent them: ask."""
+    if not approved_by.strip() or not cip.strip():
+        raise PermissionError("crear el modelo en ETABS requiere el nombre y el CIP del ingeniero que acepta la propuesta")
+    proposal = etabs_model.load(proposal_path)
+    model = etabs_live.connect()
+    created = etabs_model.build(model, proposal)
+    articles = []
+    if seismic:
+        spec = core.spectrum(seismic["z"], seismic["u"], seismic["s"], seismic["tp"], seismic["tl"], seismic["r"],
+                             t_max=6.0, dt=0.02, short_period=bool(seismic.get("short_period", True)))
+        etabs_model.add_seismic(model, [(p["t"], p["sa"]) for p in spec["points"]])
+        articles = spec["articles"]
+    if live_mass_fraction is not None:
+        etabs_model.add_mass_source(model, live_mass_fraction)
+    if combinations:
+        etabs_model.add_combinations(model, combinations)
+    out = Path(out_edb)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    etabs_live._check(model.File.Save(str(out)), "guardar el modelo")
+    analysed = False
+    if run:
+        etabs_live._check(model.Analyze.RunAnalysis(), "analizar el modelo")
+        analysed = bool(model.GetModelIsLocked())
+    etabs_section.clear_cache()
+    return {"model": str(out), "created": created, "analysed": analysed, "seismic": bool(seismic),
+            "approved_by": approved_by, "cip": cip, "articles": articles,
+            "piers": sorted({w["pier"] for w in proposal.get("walls", [])})}
 
 
 @mcp.tool()
