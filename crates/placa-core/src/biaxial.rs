@@ -9,7 +9,7 @@
 
 use serde::Serialize;
 
-use crate::check::{PierForce, SignConvention};
+use crate::check::{PierForce, SignConvention, serialize_dc};
 use crate::section::{Material, Section, beta1};
 use crate::spectrum::Article;
 
@@ -52,15 +52,21 @@ pub struct BiaxialCheck {
     pub mu3: f64,
     /// Design capacity |φMn| along the demand direction at Pu (0 when Pu is out of range).
     pub capacity: f64,
+    #[serde(serialize_with = "serialize_dc")]
     pub demand_capacity: f64,
     pub inside: bool,
+    /// Pu is beyond the design range (no contour): the ratio is infinite in memory, capped on the wire.
+    pub out_of_range: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BiaxialVerification {
     pub checks: Vec<BiaxialCheck>,
+    #[serde(serialize_with = "serialize_dc")]
     pub max_demand_capacity: f64,
     pub passes: bool,
+    /// Some combination has no capacity at all (see [`BiaxialCheck::out_of_range`]).
+    pub out_of_range: bool,
     pub angles: usize,
     pub articles: Vec<Article>,
 }
@@ -330,12 +336,14 @@ pub fn check_biaxial(
                 capacity,
                 demand_capacity: ratio,
                 inside: ratio <= 1.0,
+                out_of_range: !ratio.is_finite(),
             }
         })
         .collect();
     let max_demand_capacity = checks.iter().map(|c| c.demand_capacity).fold(0.0, f64::max);
     BiaxialVerification {
         passes: checks.iter().all(|c| c.inside),
+        out_of_range: checks.iter().any(|c| c.out_of_range),
         max_demand_capacity,
         checks,
         angles,
@@ -499,5 +507,28 @@ mod tests {
             b.max_demand_capacity.to_bits()
         );
         assert!(a.articles.iter().all(|x| !x.verified));
+    }
+
+    #[test]
+    fn no_capacity_is_flagged_and_serialises_as_a_finite_capped_ratio() {
+        // A combination far above the pure-compression capacity Po has no contour: the in-memory
+        // ratio is infinite, but the JSON must carry a finite value plus an explicit flag
+        // (serde_json would otherwise write null and crash every consumer).
+        let sec = rect_wall(30.0, 300.0, 12);
+        let v = check_biaxial(
+            &sec,
+            &MAT,
+            &[force(-1e5, 10.0, 10.0), force(-100.0, 0.0, 1.0)],
+            SignConvention::AsExported,
+            36,
+        );
+        assert!(!v.passes && v.checks[0].out_of_range && !v.checks[1].out_of_range);
+        let j = serde_json::to_value(&v).unwrap();
+        let dc = j["checks"][0]["demand_capacity"].as_f64().expect("not null");
+        assert_eq!(dc, crate::check::DC_CAP);
+        assert_eq!(j["max_demand_capacity"].as_f64(), Some(crate::check::DC_CAP));
+        assert_eq!(j["checks"][0]["out_of_range"], true);
+        assert_eq!(j["out_of_range"], true);
+        assert!(j["checks"][1]["demand_capacity"].as_f64().unwrap() < 1.0);
     }
 }

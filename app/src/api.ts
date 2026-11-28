@@ -1,7 +1,9 @@
 // Backend access. The desktop app calls the Rust commands. The bundled P1A example (also used in a
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Analysis, ApprovalRecord, ApprovalRequest, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsStatus, Project, ShearParams, Sign, SignRequest, WallShear, Revision } from "./types";
+import { stampEvent, type LaunchInfo, type LiveEvent, type LiveRequest } from "./live";
+import type { BuildingModel, IfcExport } from "./model3d/types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear , Revision } from "./types";
 
 export const desktop = isTauri();
 
@@ -96,6 +98,18 @@ export async function approve(sign: Sign, request: ApprovalRequest): Promise<App
   return invoke<ApprovalRecord>("approve", { sign, request });
 }
 
+/** One signature over several story groups; each group is re-verified and recorded as its own approval. */
+export async function approveGroups(sign: Sign, request: ApprovalRequest, sections: string[]): Promise<ApprovalRecord[]> {
+  needDesktop(APPROVE_DESKTOP);
+  return invoke<ApprovalRecord[]>("approve_groups", { sign, request, sections });
+}
+
+/** Send approved groups to the open AutoCAD (a DXF when it is closed). Never draws without a signature. */
+export async function autocadDraw(items: AutocadItem[]): Promise<AutocadOutcome> {
+  needDesktop(AUTOCAD_DESKTOP);
+  return invoke<AutocadOutcome>("autocad_draw", { items });
+}
+
 export async function listApprovals(): Promise<ApprovalRecord[]> {
   if (demoMode()) return [];
   return invoke<ApprovalRecord[]>("list_approvals");
@@ -104,7 +118,9 @@ export async function listApprovals(): Promise<ApprovalRecord[]> {
 // ---- "Desde ETABS": the backend runs the PlacaIA command line against the model open in ETABS ----
 
 const NEEDS_DESKTOP = "Leer ETABS está disponible en la app de escritorio, con ETABS abierto en este equipo.";
-const needDesktop = () => { if (!desktop) throw new Error(NEEDS_DESKTOP); };
+const APPROVE_DESKTOP = "La aprobación se registra en la app de escritorio.";
+const AUTOCAD_DESKTOP = "Dibujar en AutoCAD está disponible en la app de escritorio, con AutoCAD abierto en este equipo.";
+function needDesktop(message: string = NEEDS_DESKTOP): void { if (!desktop) throw new Error(message); }
 
 /** Where the `placaia` command line is looked for (env PLACAIA_CLI, saved setting, or PATH). */
 export async function etabsCliInfo(): Promise<CliInfo> {
@@ -124,6 +140,18 @@ export async function etabsStatus(): Promise<EtabsStatus> {
   return invoke<EtabsStatus>("etabs_status");
 }
 
+/** R and the δu factor last used with this model file (null if never designed). */
+export async function etabsLastUsed(model: string): Promise<LastUsed | null> {
+  needDesktop();
+  return invoke<LastUsed | null>("etabs_last_used_get", { model });
+}
+
+/** Remember R and the δu factor of a design for next time. */
+export async function etabsSaveLastUsed(model: string, used: LastUsed): Promise<void> {
+  needDesktop();
+  return invoke<void>("etabs_last_used_set", { model, used });
+}
+
 /** hm and elastic top displacement of one wall for the seismic cases the engineer names. */
 export async function etabsDisplacement(pier: string, cases: string[]): Promise<EtabsDisplacement> {
   needDesktop();
@@ -134,6 +162,34 @@ export async function etabsDisplacement(pier: string, cases: string[]): Promise<
 export async function etabsDesign(request: EtabsDesignRequest): Promise<EtabsDesign> {
   needDesktop();
   return invoke<EtabsDesign>("etabs_design", { request });
+}
+
+// ---- "Modo en vivo": `placaia watch` as a long-lived child; its lines arrive as "live-event" ----
+
+/** Start (or restart with the form's current values) the live watcher. It only reads ETABS. */
+export async function liveStart(request: LiveRequest): Promise<LaunchInfo> {
+  needDesktop();
+  return invoke<LaunchInfo>("live_start", { request });
+}
+
+export async function liveStop(): Promise<void> {
+  needDesktop();
+  await invoke("live_stop");
+}
+
+/** Subscribe to the watcher's events; resolves to the function that unsubscribes. */
+export async function liveListen(onEvent: (event: LiveEvent) => void): Promise<() => void> {
+  needDesktop();
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<LiveEvent>("live-event", (e) => {
+    if (typeof e.payload?.event === "string") onEvent(stampEvent(e.payload));
+  });
+}
+
+/** Alternatives to a designed wall, evaluated by the engine (minutes). Nothing is applied or approved. */
+export async function etabsImprove(request: EtabsImproveRequest): Promise<EtabsImprovement> {
+  needDesktop();
+  return invoke<EtabsImprovement>("etabs_improve", { request });
 }
 
 /** Ask for the output folder. Returns the path, or null if the engineer cancelled. */
@@ -167,4 +223,25 @@ export async function revertRevision(id: number): Promise<Project> {
     return (await loadDemo()).project;
   }
   return invoke<Project>("revert_revision", { id });
+}
+
+// ---- "Modelo 3D": the command line assembles the building from a design output folder (no ETABS needed) ----
+
+/** The whole designed building placed in 3D, read from the output folder of a design. */
+export async function model3dLoad(dir: string): Promise<BuildingModel> {
+  needDesktop();
+  return invoke<BuildingModel>("model3d_load", { dir });
+}
+
+/** Write one IFC4 file for the whole building (Revit opens it). */
+export async function model3dExportIfc(dir: string, out: string): Promise<IfcExport> {
+  needDesktop();
+  return invoke<IfcExport>("model3d_export_ifc", { dir, out });
+}
+
+/** Ask where to save a file. Returns the path, or null if the engineer cancelled. */
+export async function pickSavePath(title: string, defaultPath: string, label: string, extensions: string[]): Promise<string | null> {
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const path = await save({ title, defaultPath, filters: [{ name: label, extensions }] });
+  return path ?? null;
 }

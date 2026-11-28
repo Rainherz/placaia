@@ -30,6 +30,7 @@ pub enum Strategy {
 pub struct SignResult {
     pub sign: SignConvention,
     pub passes: bool,
+    #[serde(serialize_with = "placa_core::check::serialize_dc")]
     pub max_demand_capacity: f64,
 }
 
@@ -41,6 +42,7 @@ pub struct Evaluation {
     /// True only when every evaluated sign passes.
     pub passes: bool,
     /// Worst demand/capacity over the evaluated signs.
+    #[serde(serialize_with = "placa_core::check::serialize_dc")]
     pub max_demand_capacity: f64,
     /// Signs in the order requested. Under `CostOrdered` a failing candidate stops at the first
     /// failing sign, so later signs are absent from its entry.

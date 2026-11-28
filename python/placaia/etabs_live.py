@@ -9,10 +9,13 @@ never decides which ones govern.
 from __future__ import annotations
 
 import csv
+import hashlib
 import math
+import os
 from pathlib import Path
 
 TONF = 9806.65  # N
+G_MM_S2 = 9806.65  # standard gravity, mm/s²
 # ETABS eUnits -> (newtons per force unit, millimetres per length unit). Temperature is irrelevant.
 UNITS = {
     1: (4.4482216152605, 25.4), 2: (4.4482216152605, 304.8), 3: (4448.2216152605, 25.4),
@@ -22,6 +25,8 @@ UNITS = {
 }
 HEADER = ["Story", "Pier", "Output Case", "Location", "P", "V2", "V3", "T", "M2", "M3"]
 TABLE = "Pier Forces"
+USER_LOADS_TABLE = "Load Pattern Definitions - Auto Seismic - User Loads"
+REACTIONS_TABLE = "Base Reactions"
 
 
 class EtabsNotOpen(RuntimeError):
@@ -39,7 +44,10 @@ def connect():
 
 
 def status(model) -> dict:
-    """Open model, ETABS version, units and whether analysis results exist."""
+    """Open model, ETABS version, units and whether analysis results exist, plus `suggested`: read-only
+    hints (combinations, seismic cases, walls) for the app to pre-fill. The engineer confirms them."""
+    from . import etabs_suggest
+
     return {
         "model": model.GetModelFilename(True),
         "version": model.GetVersion()[0],
@@ -48,6 +56,7 @@ def status(model) -> dict:
         "piers": list(_names(model.PierLabel.GetNameList())),
         "stories": list(_names(model.Story.GetNameList())),
         "combos": list(_names(model.RespCombo.GetNameList())),
+        "suggested": etabs_suggest.suggest(model),
     }
 
 
@@ -95,8 +104,61 @@ def read_pier_forces(model, combos: list[str], piers: list[str] | None = None) -
     return out
 
 
-def _pier_geometry(model, pier: str):
-    """Area points of the pier walls and the stories they sit on, in model length units."""
+def case_name(label: str) -> str:
+    """The ETABS load case or combination behind a pier-force combo label. `read_pier_forces` appends
+    the envelope step (" Max" / " Min") to the output case, so "Comb1 Max" is the Max of "Comb1":
+    only the latter exists as a case or combination for the results selection of the model."""
+    for step in (" Max", " Min"):
+        if label.endswith(step) and len(label) > len(step):
+            return label[:-len(step)]
+    return label
+
+
+def probe(model, combos: list[str], piers: list[str] | None = None) -> dict:
+    """One cheap, read-only look at the open model for live mode: file name and time, object
+    counts, whether results exist and, per pier, a hash of its forces for the design combinations.
+    Two probes with the same hashes mean the analysis did not change for that pier."""
+    name = model.GetModelFilename(True) or ""
+    analysed = bool(model.GetModelIsLocked())
+    hashes: dict[str, str] = {}
+    if analysed and combos:
+        by_pier: dict[str, list] = {}
+        for r in read_pier_forces(model, combos, piers):
+            by_pier.setdefault(r["pier"], []).append(r)
+        for pier, rows in by_pier.items():
+            canon = sorted((r["story"], r["combo"], r["location"], repr(r["p"]), repr(r["v2"]), repr(r["v3"]),
+                            repr(r["t"]), repr(r["m2"]), repr(r["m3"])) for r in rows)
+            hashes[pier] = hashlib.sha256(repr(canon).encode("utf-8")).hexdigest()[:16]
+    return {"model": name, "analysed": analysed, "mtime": _mtime(name), "counts": _counts(model),
+            "pier_hashes": hashes}
+
+
+def _mtime(path: str) -> float | None:
+    try:
+        return os.stat(path).st_mtime if path else None
+    except OSError:
+        return None
+
+
+def _counts(model) -> dict:
+    out = {}
+    for key, api in (("areas", "AreaObj"), ("frames", "FrameObj"), ("points", "PointObj")):
+        try:
+            out[key] = int(getattr(model, api).Count())
+        except Exception:  # an API without Count(): the fingerprint just loses this part
+            out[key] = None
+    return out
+
+
+def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
+    """Total pier height hm (m) and the largest elastic displacement (cm) of its top joints along
+    the pier length (local 2) for one load case or combination. Read-only.
+
+    The value is elastic, straight from the analysis: turning it into the design displacement
+    (E.030 factor on R) is the engineer's decision, as is the choice of case."""
+    if not model.GetModelIsLocked():
+        raise RuntimeError("el modelo no tiene resultados: ejecuta el análisis en ETABS")
+    mm = UNITS[model.GetPresentUnits()][1]
     st = model.Story.GetStories_2()
     base, names, elev = st[0], list(st[2]), list(st[3])
     pts: dict[str, float] = {}
@@ -109,40 +171,7 @@ def _pier_geometry(model, pier: str):
             pts[q] = model.PointObj.GetCoordCartesian(q)[2]
     if not pts:
         raise ValueError(f"el pier {pier} no tiene muros")
-    return base, names, elev, pts, floors
-
-
-def story_levels(model, pier: str) -> dict:
-    """Total pier height hm (m) and its story bottoms and tops above the wall base (m), lowest
-    first. Geometry only: needs no load case and no analysis results."""
-    mm = UNITS[model.GetPresentUnits()][1]
-    base, names, elev, pts, floors = _pier_geometry(model, pier)
     z_top, z_bot = max(pts.values()), min(pts.values())
-    order = sorted(floors, key=lambda n: elev[names.index(n)])
-    levels = {}
-    for n in order:
-        k = names.index(n)
-        bottom = elev[k - 1] if k > 0 else base  # GetStories_2 lists stories bottom-up with their top elevation
-        levels[n] = [round((bottom - z_bot) * mm / 1000, 6), round((elev[k] - z_bot) * mm / 1000, 6)]
-    return {
-        "pier": pier, "hm_m": (z_top - z_bot) * mm / 1000, "base_m": z_bot * mm / 1000,
-        "top_story": order[-1], "model_base_m": base * mm / 1000, "stories_m": levels,
-        "two_stories_m": levels[order[1]][1] if len(order) > 1 else levels[order[0]][1],
-    }
-
-
-def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
-    """Story levels (see story_levels) plus the largest elastic displacement (cm) of the pier's top
-    joints along its length (local 2) for one load case or combination. Read-only.
-
-    The value is elastic, straight from the analysis: turning it into the design displacement
-    (E.030 factor on R) is the engineer's decision, as is the choice of case."""
-    if not model.GetModelIsLocked():
-        raise RuntimeError("el modelo no tiene resultados: ejecuta el análisis en ETABS")
-    mm = UNITS[model.GetPresentUnits()][1]
-    levels = story_levels(model, pier)
-    _, _, _, pts, _ = _pier_geometry(model, pier)
-    z_top = max(pts.values())
     top = sorted(q for q, z in pts.items() if abs(z - z_top) < 1e-6 * max(1.0, abs(z_top)) + 1e-3)
 
     setup = model.Results.Setup
@@ -161,11 +190,94 @@ def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
             u = abs(r[6][k] * c + r[7][k] * s_) * mm / 10  # cm along local 2
             if u > best:
                 best, at = u, {"joint": q, "step": r[4][k]}
+    top_story = max(floors, key=lambda n: elev[names.index(n)])
+    # Story bottoms and tops above the wall base (m), lowest first.
+    order = sorted(floors, key=lambda n: elev[names.index(n)])
+    levels = {}
+    for n in order:
+        k = names.index(n)
+        bottom = elev[k - 1] if k > 0 else base  # GetStories_2 lists stories bottom-up with their top elevation
+        levels[n] = [round((bottom - z_bot) * mm / 1000, 6), round((elev[k] - z_bot) * mm / 1000, 6)]
     return {
-        **levels, "output": output, "axis_angle": angle,
-        "top_elastic_displacement_cm": best, "at": at,
+        "pier": pier, "output": output, "axis_angle": angle,
+        "hm_m": (z_top - z_bot) * mm / 1000, "base_m": z_bot * mm / 1000, "top_story": top_story,
+        "top_elastic_displacement_cm": best, "at": at, "model_base_m": base * mm / 1000,
+        "stories_m": levels,
+        "two_stories_m": levels[order[1]][1] if len(order) > 1 else levels[order[0]][1],
         "note": "desplazamiento elástico del análisis; el factor de la E.030 para δu lo fija el ingeniero",
     }
+
+
+def read_auto_seismic_loads(model, patterns: list[str]) -> dict[str, dict]:
+    """Lateral load applied by each auto-seismic pattern defined as User Loads: {pattern: {"fx", "fy"}}
+    in kN (sum over the story rows). Patterns that are not User Loads (or a model without that
+    table) are left out: their load can only be seen through the base reactions. Read-only."""
+    r = model.DatabaseTables.GetTableForDisplayArray(USER_LOADS_TABLE, [], "All")
+    if r[-1] != 0 or not r[3]:
+        return {}
+    fields, n, data = list(r[2]), r[3], r[4]
+    col = {f.upper(): i for i, f in enumerate(fields)}  # ETABS writes Fx in one table, FX in another
+    for f in ("NAME", "FX", "FY"):
+        if f not in col:
+            raise ValueError(f"la tabla {USER_LOADS_TABLE} no trae la columna {f}: {fields}")
+    kn = _kn_per_force_unit(model)
+    width, wanted = len(fields), set(patterns)
+    out: dict[str, dict] = {}
+    for i in range(n):
+        row = data[i * width:(i + 1) * width]
+        name = row[col["NAME"]]
+        if name in wanted:
+            acc = out.setdefault(name, {"fx": 0.0, "fy": 0.0})
+            acc["fx"] += _num0(row[col["FX"]]) * kn
+            acc["fy"] += _num0(row[col["FY"]]) * kn
+    return out
+
+
+def read_base_reactions(model, cases: list[str], dynamic: list[str] = ()) -> dict[str, dict]:
+    """Base reactions {case: {"fx", "fy"}} in kN with ETABS signs, for load cases. For the cases
+    listed in `dynamic` (response spectrum) the StepType Max row is used. Read-only."""
+    if not model.GetModelIsLocked():
+        raise RuntimeError("el modelo no tiene resultados: ejecuta el análisis en ETABS")
+    kn = _kn_per_force_unit(model)
+    known = set(_names(model.LoadCases.GetNameList()))
+    missing = [c for c in cases if c not in known]
+    if missing:
+        raise ValueError(f"casos de carga inexistentes en el modelo: {missing}")
+    tables = model.DatabaseTables
+    _check(tables.SetLoadCombinationsSelectedForDisplay([]), "deseleccionar combinaciones")
+    _check(tables.SetLoadCasesSelectedForDisplay(list(cases)), "seleccionar casos de carga")
+    r = tables.GetTableForDisplayArray(REACTIONS_TABLE, [], "All")
+    _check(r[-1], f"leer la tabla {REACTIONS_TABLE}")
+    fields, n, data = list(r[2]), r[3], r[4]
+    col = {f.upper(): i for i, f in enumerate(fields)}  # ETABS writes Fx in one table, FX in another
+    for f in ("OUTPUTCASE", "FX", "FY"):
+        if f not in col:
+            raise ValueError(f"la tabla {REACTIONS_TABLE} no trae la columna {f}: {fields}")
+    width = len(fields)
+    rows = [data[i * width:(i + 1) * width] for i in range(n)]
+    out: dict[str, dict] = {}
+    for case in cases:
+        mine = [row for row in rows if row[col["OUTPUTCASE"]] == case]
+        if case in dynamic and "STEPTYPE" in col:
+            mine = [row for row in mine if row[col["STEPTYPE"]] == "Max"] or mine
+        if not mine:
+            raise ValueError(f"ETABS no devolvió reacciones en la base para {case}")
+        values = {k: [_num0(row[col[k.upper()]]) * kn for row in mine] for k in ("fx", "fy")}
+        # A static case has one row; several Max rows (modal combinations) keep the largest magnitude.
+        out[case] = {k: max(v, key=abs) if case in dynamic else v[0] for k, v in values.items()}
+    return out
+
+
+def _kn_per_force_unit(model) -> float:
+    units = model.GetPresentUnits()
+    if units not in UNITS:
+        raise ValueError(f"unidades de ETABS desconocidas: {units}")
+    return UNITS[units][0] / 1000.0
+
+
+def _num0(text) -> float:
+    """Like `_num`, with an empty cell read as zero."""
+    return 0.0 if str(text).strip() == "" else _num(text)
 
 
 def _ret(r) -> int:

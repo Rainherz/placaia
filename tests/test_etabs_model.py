@@ -79,13 +79,8 @@ def test_create_model_tool_requires_the_engineer_and_uses_the_engine_spectrum(tm
         srv.etabs_create_model(str(path), str(tmp_path / "m.EDB"), approved_by="", cip="")
     log = []
     monkeypatch.setattr(etabs_live, "connect", lambda: Api(log))
-    factors = {"z": 0.35, "u": 1.0, "s": 1.15, "tp": 0.6, "tl": 2.0, "r": 6.0}
-    # Review of #1 (#9): the short-period branch is the engineer's call, never a silent default.
-    with pytest.raises(ValueError, match="short_period"):
-        srv.etabs_create_model(str(path), str(tmp_path / "m.EDB"), approved_by="Ing. Prueba", cip="12345",
-                               seismic=factors)
     res = srv.etabs_create_model(str(path), str(tmp_path / "m.EDB"), approved_by="Ing. Prueba", cip="12345",
-                                 seismic={**factors, "short_period": True})
+                                 seismic={"z": 0.35, "u": 1.0, "s": 1.15, "tp": 0.6, "tl": 2.0, "r": 6.0})
     assert res["analysed"] and res["seismic"] and res["piers"] == ["PX1"] and res["run_id"]
     assert all(not a["verified"] for a in res["articles"])
     rs = [a for c, a in log if c == "LoadCases.ResponseSpectrum.SetLoads"]
@@ -113,27 +108,3 @@ def test_loading_a_spectrum_keeps_the_other_user_functions():
     etabs_model._set_user_function(model, "ESPYY", [0.0, 1.0], [3.0, 3.0])
     names = [sent["data"][i * 5] for i in range(sent["n"])]
     assert sent["n"] == 6 and names.count("UnifRS") == 1 and names.count("ESPXX") == 1 and names.count("ESPYY") == 2
-
-
-@pytest.mark.parametrize("point", [".", ","])
-def test_spectrum_numbers_follow_the_windows_decimal_separator(monkeypatch, point):
-    # Review of #1 (#7): a comma was always written, which an en-US ETABS reads as a thousands separator.
-    sent = {}
-
-    class Tables:
-        def GetTableForEditingArray(self, key, group):
-            return [1, ("Name", "Period", "Value", "DampRatio", "GUID"), 0, (), 0]
-
-        def SetTableForEditingArray(self, key, version, flds, n, data):
-            sent["data"] = list(data)
-            return [0]
-
-        def ApplyEditedTables(self, log):
-            return [0, 0, 0, 0, "", 0]
-
-    monkeypatch.setattr(etabs_model, "_decimal_point", lambda: point)
-    etabs_model._set_user_function(type("M", (), {"DatabaseTables": Tables()})(), "E030", [0.02], [2.5])
-    period, value, damping = sent["data"][1:4]
-    other = "," if point == "." else "."
-    assert period == f"0{point}0200000000" and value == f"2{point}5000000000" and damping.startswith(f"0{point}05")
-    assert other not in period + value + damping

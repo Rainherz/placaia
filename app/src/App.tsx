@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "./api";
 import type { ModelData, ToolEvent, Turn } from "./assistant";
 import { ApprovalStep } from "./components/ApprovalStep";
@@ -7,9 +7,10 @@ import { AssistantPanel } from "./components/AssistantPanel";
 import { BiaxialPanel } from "./components/BiaxialPanel";
 import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
-import { EtabsStep, type EtabsEngine, type OpenTarget } from "./components/EtabsStep";
+import { EtabsStep, type EtabsBridge, type EtabsEngine, type LiveEngine, type OpenTarget } from "./components/EtabsStep";
 import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
+import { Model3DStep, type Model3DEngine, type OpenGroup } from "./components/Model3DStep";
 import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
 import { RedesignPanel } from "./components/RedesignPanel";
 import { SectionView } from "./components/SectionView";
@@ -46,7 +47,25 @@ const etabsEngine: EtabsEngine = {
   status: () => api.etabsStatus(),
   displacement: (pier, cases) => api.etabsDisplacement(pier, cases),
   design: (request) => api.etabsDesign(request),
+  lastUsed: (model) => api.etabsLastUsed(model),
+  saveLastUsed: (model, used) => api.etabsSaveLastUsed(model, used),
+  improve: (request) => api.etabsImprove(request),
   pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
+  approveGroups: (sign, request, sections) => api.approveGroups(sign, request, sections),
+  autocadDraw: (items) => api.autocadDraw(items),
+};
+
+const liveEngine: LiveEngine = {
+  listen: (onEvent) => api.liveListen(onEvent),
+  start: (request) => api.liveStart(request),
+  stop: () => api.liveStop(),
+};
+
+const model3dEngine: Model3DEngine = {
+  load: (dir) => api.model3dLoad(dir),
+  exportIfc: (dir, out) => api.model3dExportIfc(dir, out),
+  pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
+  pickIfcPath: (name) => api.pickSavePath("Guardar IFC del edificio", name, "IFC", ["ifc"]),
 };
 
 const HINT_NOTE = "Valores del diseño desde ETABS: hm del modelo y δu = factor × desplazamiento elástico. Puedes editarlos.";
@@ -66,6 +85,8 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<Check>("flexure");
   const [etabsSeen, setEtabsSeen] = useState(false); // the ETABS step keeps its form and results once visited
+  const [model3dSeen, setModel3dSeen] = useState(false); // so does the 3D model (camera, selection, cut)
+  const [designDir, setDesignDir] = useState<string | null>(null); // output folder of the last design in this session
   const [hint, setHint] = useState<DesignHint | null>(null);
   const [example, setExample] = useState<{ shear: ShearParams; boundary: BoundaryParams } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -73,6 +94,7 @@ export default function App() {
   const [modelData, setModelData] = useState<ModelData>({});
   const [chat, setChat] = useState<Turn[]>([]);
   const [chatOpen, setChatOpen] = useState(readChatOpen);
+  const etabsBridge = useRef<EtabsBridge | null>(null); // lets the assistant ask for the improvement the "Mejorar" button runs
   const [approved, setApproved] = useState<ApprovalRecord | null>(null);
   const [history, setHistory] = useState<ApprovalRecord[]>([]);
   const toggleChat = () => setChatOpen((o) => {
@@ -81,7 +103,7 @@ export default function App() {
   });
 
   const reachable = useMemo(() => {
-    const s = new Set<StepId>(["etabs", "files"]);
+    const s = new Set<StepId>(["etabs", "files", "model3d"]);
     if (project) s.add("sign");
     if (project && sign) s.add("results");
     if (project && sign && analysis) s.add("approval");
@@ -123,6 +145,7 @@ export default function App() {
 
   const go = (s: StepId) => {
     if (s === "etabs") setEtabsSeen(true);
+    if (s === "model3d") setModel3dSeen(true);
     setStep(s);
   };
 
@@ -132,6 +155,19 @@ export default function App() {
       const p = await api.openProject(section, null);
       setFiles({ cdb: section, etabs: null });
       const designed = pier.hm_m !== null && pier.delta_u_cm !== null ? { hm: pier.hm_m, delta_u: pier.delta_u_cm, r: request.r } : null;
+      adopt(p, designed);
+      setStep("sign");
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  // A wall group picked in the 3D model opens like a group from the ETABS step.
+  const openFromModel = async ({ section, group }: OpenGroup) => {
+    try {
+      const p = await api.openProject(section, null);
+      setFiles({ cdb: section, etabs: null });
+      const designed = group.hm_m !== null && group.delta_u_cm !== null ? { hm: group.hm_m, delta_u: group.delta_u_cm, r: null } : null;
       adopt(p, designed);
       setStep("sign");
     } catch (e) {
@@ -187,7 +223,7 @@ export default function App() {
         client: createClient(apiKey),
         history: chat,
         question,
-        ctx: { project, sign, modelData, onTool, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary, biaxial: api.checkBiaxial } },
+        ctx: { project, sign, modelData, onTool, etabs: etabsBridge, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary, biaxial: api.checkBiaxial } },
       });
       setChat(r.history);
       return r.text;
@@ -224,6 +260,9 @@ export default function App() {
     return record;
   };
 
+  // The signed approval and the exact section file it covers go to AutoCAD; the backend checks both again.
+  const drawApproved = (record: ApprovalRecord) => api.autocadDraw([{ approval_id: record.id, section: files.cdb! }]);
+
   useEffect(() => {
     if ((step !== "results" && step !== "approval") || !sign) return;
     let live = true;
@@ -250,7 +289,13 @@ export default function App() {
 
       {etabsSeen && (
         <div hidden={step !== "etabs"}>
-          <EtabsStep desktop={api.desktop} engine={etabsEngine} onOpen={openFromEtabs} />
+          <EtabsStep desktop={api.desktop} engine={etabsEngine} onOpen={openFromEtabs} live={api.desktop ? liveEngine : undefined} onDesigned={setDesignDir} bridge={etabsBridge} />
+        </div>
+      )}
+
+      {model3dSeen && (
+        <div hidden={step !== "model3d"}>
+          <Model3DStep desktop={api.desktop} engine={model3dEngine} folder={designDir} onOpen={openFromModel} />
         </div>
       )}
 
@@ -286,6 +331,7 @@ export default function App() {
           approved={approved}
           locked={demo}
           onApprove={approve}
+          onDraw={api.desktop && !demo && files.cdb ? drawApproved : undefined}
         />
       )}
 

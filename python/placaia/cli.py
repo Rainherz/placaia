@@ -4,15 +4,31 @@ agent uses, so results, runs and files are identical.
     placaia check    --cdb P1A.CDB|seccion.json --etabs fuerzas.xlsx|.csv --pier P1a [--biaxial] [--dxf P1A.dxf]
     placaia design   --pier P1 --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY
     placaia building --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--piers P1,P3d]
+    placaia improve  --pier P4 --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--baseline resultado_design.json]
     placaia status       [--json]
     placaia displacement --pier P1 --cases SDX,SDY [--json]
+    placaia seismic --static SISMOX,SISMOY --dynamic SX,SY --regular yes|no [--json]
+    placaia draw     --section P1_N1-N2.json --approval approval.json [--all-from resultado_design.json] [--json]
+    placaia watch    --out carpeta --config cfg.json [--interval 10] [--jsonl]
+    placaia model3d      --from carpeta [--ifc edificio.ifc] [--json]
 
-`design`, `building`, `status` and `displacement` read the model open in ETABS (Windows, analysed).
+`design`, `building`, `improve`, `status`, `displacement`, `seismic` and `watch` read the model open in ETABS (Windows, analysed).
+`improve` compares the current design of a pier with engine-made alternatives (more story groups, extended grid,
+both Mua criteria, the web thickness a shear over Vn max would need); it never applies or approves anything.
+`model3d` reads the output folder of a design (no ETABS): the whole building placed in 3D, and its IFC4 for Revit.
 R, the design displacement factor, the combinations and the seismic cases are the engineer's.
 
 With `--json` stdout carries ONE JSON document and nothing else (whatever the tools print goes to
 stderr): that is the contract the desktop app relies on. Exit code 0 = ok / complete, 1 = designed
-but incomplete, 2 = failed; the JSON is then {"error": ..., "kind": "etabs_not_open" | "not_analysed" | "error"}.
+but incomplete (for `seismic`: some direction needs the E.030 29.4 scale factor), 2 = failed; the JSON is
+then {"error": ..., "kind": "etabs_not_open" | "not_analysed" | "approval_refused" | "error"}.
+
+`draw` writes into AutoCAD only with a signed approval file (engineer name + CIP) that names the exact
+section files; without AutoCAD open it writes one DXF instead and says so ("mode": "dxf").
+
+`watch` is the live mode: it keeps running while the engineer works in ETABS, re-designs only the
+piers whose analysis changed and prints one JSON event per line with --jsonl (see placaia.live).
+It never writes to ETABS and never approves anything.
 """
 
 from __future__ import annotations
@@ -21,6 +37,7 @@ import argparse
 import contextlib
 import json
 import sys
+import threading
 from pathlib import Path
 
 SIGNS = ["as_exported", "inverted"]
@@ -28,6 +45,11 @@ SIGNS = ["as_exported", "inverted"]
 
 def _list(text: str) -> list[str]:
     return [x.strip() for x in text.split(",") if x.strip()]
+
+
+def _point(text: str) -> tuple[float, float]:
+    x, y = (float(v) for v in text.split(","))
+    return x, y
 
 
 def _json_arg(p: argparse.ArgumentParser) -> None:
@@ -69,9 +91,34 @@ def _print_groups(res: dict) -> None:
         print(f"    acero {g['steel']['total_kg']:.0f} kg · {g['dxf']}")
 
 
+def _print_improvement(res: dict) -> None:
+    """Human report of `improve`: the ranking with what changed, then the structural suggestion."""
+    by_id = {a["id"]: a for a in [res["baseline"], *res["alternatives"]]}
+    print(f"Placa {res['pier']}: {len(res['alternatives'])} alternativas frente al diseño actual")
+    for pos, i in enumerate(res["ranking"], 1):
+        a = by_id[i]
+        state = ("completo" if a["complete"] else "revisar") + (", corte OK" if a["shear_ok"] else ", corte NO")
+        flag = "  [requiere decisión del ingeniero]" if a["requires_engineer_decision"] else ""
+        print(f"  {pos}. {a['label']}: {a['steel_total_kg']:.0f} kg ({a['delta_steel_kg']:+.0f}) · "
+              f"D/C máx {a['max_demand_capacity']:.2f} ({a['delta_max_demand_capacity']:+.2f}) · {state}{flag}")
+        for c in a["changes"]:
+            print(f"       {c}")
+    for n in res["notes"]:
+        print(f"  Nota: {n}")
+    sc = res.get("section_change")
+    if sc:
+        for g in sc["groups"]:
+            need = f"{g['needed_thickness_cm']:g} cm" if g["found"] else f"más de {g['current_thickness_cm'] + sc['max_extra_cm']:g} cm"
+            print(f"  Cambio estructural sugerido ({g['stories'][0]}-{g['stories'][-1]}): espesor "
+                  f"{g['current_thickness_cm']:g} cm -> {need} (decisión del ingeniero; no se aplica)")
+    print("Todo SIN APROBAR: la decisión y la firma son del ingeniero.")
+
+
 def _error_kind(e: Exception) -> str:
     from . import etabs_live
 
+    if isinstance(e, PermissionError):
+        return "approval_refused"
     if isinstance(e, etabs_live.EtabsNotOpen):
         return "etabs_not_open"
     if "no tiene resultados" in str(e):
@@ -80,10 +127,7 @@ def _error_kind(e: Exception) -> str:
 
 
 def _emit(doc: dict) -> None:
-    from .core import json_safe
-
-    # ASCII-only: safe on any console code page. No Infinity/NaN: the app parses this with serde_json.
-    sys.stdout.write(json.dumps(json_safe(doc), allow_nan=False) + "\n")
+    sys.stdout.write(json.dumps(doc) + "\n")  # ASCII-only: safe on any console code page
     sys.stdout.flush()
 
 
@@ -114,6 +158,77 @@ def _displacement(pier: str, cases: list[str]) -> dict:
             "per_case": {c: d["top_elastic_displacement_cm"] for c, d in per_case.items()}}
 
 
+def _event_line(ev: dict) -> str:
+    """One human-readable line per live event (without --jsonl)."""
+    kind = ev["event"]
+    if kind == "model_opened":
+        return f"Modelo abierto: {ev['model']} ({'analizado' if ev['analysed'] else 'sin analizar'})"
+    if kind == "analysis_detected":
+        return f"Análisis nuevo: {ev['changed']} de {ev['piers']} placas cambiaron"
+    if kind in ("pier_designed", "pier_unchanged"):
+        state = "completo" if ev.get("complete") else "revisar"
+        what = "diseñada" if kind == "pier_designed" else "sin cambios"
+        return f"Placa {ev['pier']} {what}: {ev.get('kg', 0):.0f} kg · {state} · SIN APROBAR"
+    if kind == "error":
+        return f"Error ({ev['kind']}){' ' + ev['pier'] if ev.get('pier') else ''}: {ev['message']}"
+    if kind == "etabs_closed":
+        return "ETABS cerrado: reintentando"
+    return f"Latido: {ev['state']}"
+
+
+def _watch(args: argparse.Namespace) -> int:
+    from . import live
+
+    def emit(ev: dict) -> None:
+        sys.stdout.write((json.dumps(ev) if args.jsonl else _event_line(ev)) + "\n")
+        sys.stdout.flush()
+
+    try:
+        cfg = live.WatchConfig.load(args.config)
+    except (OSError, ValueError) as e:
+        if args.jsonl:
+            sys.stdout.write(json.dumps({"event": "error", "kind": "config", "message": str(e)}) + "\n")
+            sys.stdout.flush()
+        else:
+            print(f"placaia: {e}", file=sys.stderr)
+        return 2
+    stop = threading.Event()
+    if args.exit_on_stdin_close:
+        def watch_stdin() -> None:
+            with contextlib.suppress(Exception):
+                while sys.stdin.read(1024):
+                    pass
+            stop.set()
+
+        threading.Thread(target=watch_stdin, daemon=True).start()
+    watcher = live.Watcher(cfg, args.out, backend=live.EtabsBackend(), emit=emit, interval=args.interval)
+    try:
+        watcher.run(sleep=lambda s: stop.wait(s), should_stop=stop.is_set, max_polls=args.max_polls)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+def _print_seismic(res: dict) -> None:
+    kind = "regular" if res["regular"] else "irregular"
+    print(f"Cortante basal mínimo E.030 art. 29.4 · estructura {kind} (artículo por contrastar)")
+    for d in res["directions"]:
+        c = d["min_dynamic_shear"]
+        print(f"Dirección {d['direction']}: estático {d['static_case']} · dinámico {d['dynamic_case']}")
+        if d["applied_kn"]:
+            a, t = d["applied_kn"], d["applied_tonf"]
+            print(f"  carga aplicada: Fx {a['fx']:.1f} kN ({t['fx']:.1f} tonf) · Fy {a['fy']:.1f} kN ({t['fy']:.1f} tonf)")
+        for label, key in (("reacción estática", "static_reaction"), ("reacción dinámica", "dynamic_reaction")):
+            r, t = d[f"{key}_kn"], d[f"{key}_tonf"]
+            print(f"  {label}: FX {r['fx']:.1f} kN ({t['fx']:.1f} tonf) · FY {r['fy']:.1f} kN ({t['fy']:.1f} tonf)")
+        print(f"  Vs {d['v_static_kn']:.1f} kN ({d['v_static_tonf']:.1f} tonf) · "
+              f"Vd {d['v_dynamic_kn']:.1f} kN ({d['v_dynamic_tonf']:.1f} tonf) · "
+              f"Vd/Vs {c['ratio']:.4f} (mínimo {c['required_ratio']:.2f}) -> "
+              f"{'CUMPLE' if c['ok'] else 'NO CUMPLE, factor de escala ' + format(c['scale_factor'], '.4f')}")
+    for w in res["warnings"]:
+        print(f"AVISO: {w['message']}")
+    print(f"corrida: {res['run_id']}")
+
+
 def _print_report(cmd: str, pier: str | None, res: dict) -> None:
     if cmd == "design":
         print(f"Placa {pier}: hm {res['hm_m']:.2f} m · δu {res['delta_u_cm']:.2f} cm ({res['seismic_case']})")
@@ -128,6 +243,45 @@ def _print_report(cmd: str, pier: str | None, res: dict) -> None:
     for name, why in res["skipped"].items():
         print(f"{name}: omitido ({why})")
     print(f"Acero total {res['steel_total_kg']:.0f} kg · metrado: {res['takeoff']} · SIN APROBAR")
+
+
+def _print_draw(res: dict) -> None:
+    n = res["drawn"]
+    noun = "detalle" if n == 1 else "detalles"
+    if res["mode"] == "autocad":
+        print(f"Dibujado en AutoCAD: {n} {noun} ({res['drawing']})")
+    else:
+        print(f"AutoCAD no está abierto: se generó DXF en {res['dxf']} ({n} {noun})")
+    for d in res["details"]:
+        print(f"  {d['title']} · aprobación {d['approval_id']}")
+    for s in res["skipped"]:
+        print(f"  omitido {s['stories']}: {s['reason']}")
+    if res.get("warning"):
+        print(f"  aviso: {res['warning']}")
+    print(f"Aprobado por {res['engineer']} (CIP {res['cip']})")
+
+
+def _model3d(args: argparse.Namespace) -> int:
+    from . import building_model
+
+    def assemble() -> dict:
+        model = building_model.build(args.src, story_height=args.story_height)
+        if args.ifc:
+            model["ifc"] = building_model.write_ifc(model, args.ifc)
+        return model
+
+    if args.json:
+        return _run_json(lambda: (assemble(), 0))
+    model = assemble()
+    s = model["summary"]
+    print(f"{len(model['piers'])} placas · {len(model['stories'])} pisos · {s['groups']} grupos: "
+          f"{s['complete']} completos, {s['revisar']} por revisar, {s['aprobado']} aprobados")
+    for w in model["warnings"]:
+        print(f"  aviso: {w}")
+    if args.ifc:
+        i = model["ifc"]
+        print(f"IFC: {i['path']} ({i['walls']} muros, {i['bars']} barras)")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -150,6 +304,11 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--piers", type=_list, help="solo estos piers (por defecto, todos)")
     _design_args(b)
 
+    im = sub.add_parser("improve", help="alternativas para mejorar una placa ya diseñada (solo con el motor)")
+    im.add_argument("--pier", required=True)
+    im.add_argument("--baseline", type=Path, help="resultado_design.json previo de la misma placa (evita diseñarla de nuevo)")
+    _design_args(im)
+
     st = sub.add_parser("status", help="modelo abierto en ETABS: archivo, análisis, piers, pisos y combinaciones")
     _json_arg(st)
 
@@ -158,7 +317,46 @@ def main(argv: list[str] | None = None) -> int:
     ds.add_argument("--cases", required=True, type=_list, help="casos o combinaciones sísmicas, separados por comas")
     _json_arg(ds)
 
+    w = sub.add_parser("watch", help="modo en vivo: rediseña las placas cuyo análisis cambió en ETABS abierto")
+    w.add_argument("--out", required=True, type=Path, help="carpeta de salida (bitácora, revisiones por placa)")
+    w.add_argument("--config", required=True, type=Path,
+                   help="JSON con r, drift_factor, combos, seismic_cases (y opcionales: signs, mua_at, ...)")
+    w.add_argument("--interval", type=float, default=10.0, help="segundos entre lecturas del modelo")
+    w.add_argument("--jsonl", action="store_true", help="un evento JSON por línea en stdout")
+    w.add_argument("--max-polls", type=int, default=0, help="detenerse tras N lecturas (0 = sin límite)")
+    w.add_argument("--exit-on-stdin-close", action="store_true",
+                   help="terminar si el proceso padre cierra la entrada estándar (lo usa la app de escritorio)")
+
+
+    sm = sub.add_parser("seismic", help="cortante basal estático vs dinámico y mínimo E.030 29.4 (ETABS abierto)")
+    sm.add_argument("--static", required=True, type=_list, help="casos sísmicos estáticos, p. ej. SISMOX,SISMOY")
+    sm.add_argument("--dynamic", required=True, type=_list,
+                    help="casos dinámicos emparejados en orden con los estáticos, p. ej. SX,SY")
+    sm.add_argument("--regular", required=True, choices=["yes", "no"],
+                    help="estructura regular (80 %% del cortante estático) o irregular (90 %%)")
+    _json_arg(sm)
+    dr = sub.add_parser("draw", help="dibujar en AutoCAD los detalles aprobados por el ingeniero (DXF si AutoCAD está cerrado)")
+    dr.add_argument("--section", action="append", default=[], type=Path, help="sección (.json o .CDB) a dibujar; se puede repetir")
+    dr.add_argument("--approval", required=True, type=Path, help="archivo de aprobación firmado (nombre + CIP + huella de cada sección)")
+    dr.add_argument("--all-from", type=Path, help="resultado_design.json o resultado_building.json: dibuja todos sus grupos")
+    dr.add_argument("--scale", type=float, default=0.01, help="unidades de dibujo por cm del detalle (0.01 = metros)")
+    dr.add_argument("--origin", type=_point, help="punto de inserción X,Y (por defecto, a la derecha de lo ya dibujado)")
+    dr.add_argument("--dimstyle", default="ESCALA 1-25", help="estilo de cota del dibujo")
+    dr.add_argument("--tie", default='3/8"', help='diámetro de estribos de los núcleos, p. ej. 3/8"')
+    dr.add_argument("--dxf-out", type=Path, help="DXF de respaldo si AutoCAD no está abierto")
+    _json_arg(dr)
+
+    m3 = sub.add_parser("model3d", help="modelo 3D de lo diseñado (carpeta de salida de design/building) y su IFC para Revit")
+    m3.add_argument("--from", dest="src", required=True, type=Path, help="carpeta de salida de un diseño (resultado_*.json)")
+    m3.add_argument("--ifc", type=Path, help="escribir un IFC4 del edificio completo en este archivo")
+    m3.add_argument("--story-height", type=float, default=3.0, help="altura de piso (m) si el resultado no trae las elevaciones")
+    _json_arg(m3)
+
     args = ap.parse_args(argv)
+    if args.cmd == "watch":
+        return _watch(args)
+    if args.cmd == "model3d":  # reads files only: no engine, no ETABS
+        return _model3d(args)
     from . import mcp_server as srv  # the same tools the agent calls
 
     if args.cmd == "check":
@@ -193,6 +391,35 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Combinaciones: {', '.join(info['combos'])}")
         return 0
 
+    if args.cmd == "seismic":
+        def seismic_work() -> tuple[dict, int]:
+            res = srv.etabs_check_seismic(args.static, args.dynamic, args.regular == "yes")
+            return res, 0 if res["ok"] else 1
+
+        if args.json:
+            return _run_json(seismic_work)
+        res, code = seismic_work()
+        _print_seismic(res)
+        return code
+
+    if args.cmd == "draw":
+        from . import autocad_draw
+
+        def work() -> tuple[dict, int]:
+            return autocad_draw.draw(
+                args.section, args.approval, all_from=args.all_from, scale=args.scale, origin=args.origin,
+                dimstyle=args.dimstyle, tie_bar=args.tie, dxf_out=args.dxf_out), 0
+
+        if args.json:
+            return _run_json(work)
+        try:
+            res = work()[0]
+        except (RuntimeError, ValueError, OSError, KeyError) as e:
+            print(f"placaia: {e}", file=sys.stderr)
+            return 2
+        _print_draw(res)
+        return 0
+
     if args.cmd == "displacement":
         if args.json:
             return _run_json(lambda: (_displacement(args.pier, args.cases), 0))
@@ -200,6 +427,31 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Placa {disp['pier']}: hm {disp['hm_m']:.2f} m · desplazamiento elástico "
               f"{disp['top_elastic_displacement_cm']:.3f} cm ({disp['seismic_case']})")
         return 0
+
+    if args.cmd == "improve":
+        def improve() -> dict:
+            res = srv.improve_pier(args.pier, str(args.out), r=args.r, drift_factor=args.drift, combos=args.combos,
+                                   seismic_cases=args.seismic, max_groups=args.max_groups, tie_bar=args.tie,
+                                   waste=args.waste, project=args.project, signs=args.sign, mua_at=args.mua,
+                                   baseline_path=str(args.baseline) if args.baseline else None)
+            Path(args.out).mkdir(parents=True, exist_ok=True)
+            (Path(args.out) / "resultado_improve.json").write_text(
+                json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
+            return res
+
+        def exit_code(res: dict) -> int:
+            best = next(a for a in [res["baseline"], *res["alternatives"]] if a["id"] == res["ranking"][0])
+            return 0 if best["complete"] else 1
+
+        if args.json:
+            def work_improve() -> tuple[dict, int]:
+                res = improve()
+                return res, exit_code(res)
+
+            return _run_json(work_improve)
+        res = improve()
+        _print_improvement(res)
+        return exit_code(res)
 
     common = dict(r=args.r, drift_factor=args.drift, combos=args.combos, seismic_cases=args.seismic,
                   max_groups=args.max_groups, tie_bar=args.tie, waste=args.waste, project=args.project,

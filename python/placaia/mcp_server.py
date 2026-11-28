@@ -15,7 +15,7 @@ from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 
-from . import acad_live, approvals, core, csicol, dxf, etabs, etabs_live, etabs_model, etabs_section, ifc, memoria, opt, runs
+from . import acad_live, approvals, core, csicol, dxf, etabs, etabs_live, etabs_model, etabs_section, ifc, improve, memoria, opt, runs, seismic
 from .model import REBAR, Wall
 
 Sign = Literal["as_exported", "inverted"]
@@ -26,9 +26,10 @@ mcp = MCPServer(
         "Structural design assistant for reinforced-concrete shear walls (Peruvian E.060 / E.030). "
         "Every number comes from the placa-core engine through these tools; never compute capacities, "
         "ratios, spacings or steel weights yourself, and cite the run_id each result carries. "
-        "Workflow: etabs_status (model, analysed?) -> ask the engineer for the design combinations, the "
+        "Workflow: etabs_status (model, analysed?) -> check the seismic cases with etabs_check_seismic "
+        "(static vs dynamic base shear, E.030 minimum; ask whether the building is regular) -> ask the engineer for the design combinations, the "
         "seismic cases, R and the design-displacement factor -> design_pier for one wall or "
-        "design_building for all -> review groups, shear, cores and steel take-off with the engineer -> "
+        "design_building for all -> optionally improve_pier (alternatives; Mua criterion and thickness are the engineer's decision) -> review groups, shear, cores and steel take-off with the engineer -> "
         "the engineer approves in the PlacaIA app (name + CIP) -> autocad_draw_detail with that approval. "
         "Lower-level tools (etabs_export_pier_forces, etabs_build_section, optimize_layout, check_wall, "
         "design_shear, check_boundary_elements, design_confinement, export_dxf, export_memoria) let you "
@@ -126,17 +127,21 @@ def check_wall(
             failures.append({
                 "story": f["story"], "combo": f["combo"], "location": f["location"], "pu_t": round(c["pu"], 1),
                 "dc_strong": round(c["strong"]["demand_capacity"], 3), "dc_weak": round(c["weak"]["demand_capacity"], 3),
+                # Pu beyond the design range (e.g. above the pure-compression capacity): no capacity exists,
+                # the engine reports a capped ratio and this flag instead of an infinite value.
+                "out_of_range": c["strong"]["out_of_range"] or c["weak"]["out_of_range"],
             })
-    return core.json_safe({
+    return {
         "passes": r["passes"],
         "combinations": len(forces),
         "max_demand_capacity": r["max_demand_capacity"],
+        "out_of_range": r["out_of_range"],
         "failures": failures,
         "steel_area_cm2": round(wall.steel_area, 2),
         "rho": wall.steel_area / wall.concrete_area,
         "sign": sign,
         "stories": sorted({f["story"] for f in forces}),
-    })
+    }
 
 
 def _stories(cdb_path: str, requested: list[str] | None) -> list[str] | None:
@@ -167,13 +172,14 @@ def check_wall_biaxial(
         raise ValueError(f"no hay combinaciones para los pisos {stories}")
     r = core.check_biaxial(wall, forces, sign=sign, angles=angles)
     worst = sorted(r["checks"], key=lambda c: -c["demand_capacity"])[:5]
-    return core.json_safe({
+    return {
         "passes": r["passes"], "max_demand_capacity": r["max_demand_capacity"], "combinations": len(forces),
+        "out_of_range": r["out_of_range"],
         "governing": [{"story": c["force"]["story"], "combo": c["force"]["combo"], "location": c["force"]["location"],
                        "pu_t": round(c["pu"], 1), "mu2": round(c["mu2"], 1), "mu3": round(c["mu3"], 1),
-                       "dc": round(c["demand_capacity"], 3)} for c in worst],
+                       "dc": round(c["demand_capacity"], 3), "out_of_range": c["out_of_range"]} for c in worst],
         "failures": sum(1 for c in r["checks"] if not c["inside"]), "sign": sign, "angles": r["angles"],
-    })
+    }
 
 
 @mcp.tool()
@@ -206,6 +212,19 @@ def design_shear(
     (the engineer's criterion): "base" = bottom section of the governing combination (literal
     reading); "critical_max" = the largest |M3| of that combination in the base story, for walls in
     reverse curvature. Sections with several parallel webs use Acw = Σ t·l of those webs."""
+    return _shear_design(cdb_path, etabs_path, story, hm, pier, sign, r, bar, layers, z_bottom_m, two_stories_m,
+                         base_story, base_cdb_path, mua_at)
+
+
+def _shear_design(
+    cdb_path: str, etabs_path: str, story: str, hm: float, pier: str | None = None, sign: Sign = "as_exported",
+    r: float = 6.0, bar: str = '3/8"', layers: int = 2, z_bottom_m: float | None = None,
+    two_stories_m: float | None = None, base_story: str | None = None, base_cdb_path: str | None = None,
+    mua_at: Literal["base", "critical_max"] = "base", web_extra_cm: float = 0.0,
+) -> dict:
+    """Body of `design_shear`. `web_extra_cm` thickens every web by that much (shear area and thickness
+    only; Mn, Mua and the bars stay those of the section file): the engine's answer for a structural
+    change the engineer may consider. The public tool never uses it."""
     wall = _wall(cdb_path)
     if bar not in REBAR:
         raise ValueError(f"unknown bar diameter {bar}")
@@ -213,12 +232,12 @@ def design_shear(
     ys = [y for _, y in wall.polygon]  # CSiCOL y runs along the wall length
     web_area = None
     if wall.web is None and wall.webs:  # several parallel webs share the in-plane shear
-        web_area = sum(w_["t"] * w_["l"] for w_ in wall.webs)
-        web = max(w_["t"] for w_ in wall.webs)
+        web_area = sum((w_["t"] + web_extra_cm) * w_["l"] for w_ in wall.webs)
+        web = max(w_["t"] for w_ in wall.webs) + web_extra_cm
     elif wall.web is None and cdb_path.lower().endswith(".json"):
         raise ValueError("la sección no declara sus almas: vuelve a armarla desde ETABS")
     else:
-        web = wall.web or min(rect["w"] for rect in wall.rects)  # CSiCOL: thinnest strip = web
+        web = (wall.web or min(rect["w"] for rect in wall.rects)) + web_extra_cm  # CSiCOL: thinnest strip = web
     base = None
     if base_story is not None and z_bottom_m is not None and two_stories_m is not None:
         base_path = base_cdb_path or cdb_path
@@ -510,8 +529,9 @@ def etabs_create_model(
     """Create a NEW ETABS model from a structural proposal (placaia-proposal/1) and optionally
     analyse it. It replaces the model open in ETABS (save that one first). Writing into ETABS
     needs the engineer who accepts the proposal: approved_by and cip must not be empty.
-    seismic = {"z","u","s","tp","tl","r","short_period"} (all required) builds the E.030 spectrum with the engine
-    and SDX/SDY cases; live_mass_fraction and combinations ({"Comb1": {"Dead": 1.4, "CM": 1.4,
+    seismic = {"z","u","s","tp","tl","r"} builds the E.030 spectrum with the engine and SDX/SDY
+    cases; the short-period branch C = 1 + 7.5·T/Tp is off unless "short_period": true is given (the
+    rest of the engine uses the plain E.030-2018 C, so ETABS and the engine agree by default); live_mass_fraction and combinations ({"Comb1": {"Dead": 1.4, "CM": 1.4,
     "CV": 1.7}, ...}) are the engineer's. Never invent them: ask."""
     if not approved_by.strip() or not cip.strip():
         raise PermissionError("crear el modelo en ETABS requiere el nombre y el CIP del ingeniero que acepta la propuesta")
@@ -520,11 +540,8 @@ def etabs_create_model(
     created = etabs_model.build(model, proposal)
     articles = []
     if seismic:
-        if "short_period" not in seismic:
-            raise ValueError("indica seismic.short_period: si el espectro usa C = 1 + 7.5·T/Tp bajo 0.2·Tp "
-                             "(como los archivos de la oficina) o la meseta C = 2.5; es decisión del ingeniero")
         spec = core.spectrum(seismic["z"], seismic["u"], seismic["s"], seismic["tp"], seismic["tl"], seismic["r"],
-                             t_max=6.0, dt=0.02, short_period=bool(seismic["short_period"]))
+                             t_max=6.0, dt=0.02, short_period=bool(seismic.get("short_period", False)))
         etabs_model.add_seismic(model, [(p["t"], p["sa"]) for p in spec["points"]])
         articles = spec["articles"]
     if live_mass_fraction is not None:
@@ -548,9 +565,32 @@ def etabs_create_model(
 def etabs_status() -> dict:
     """Live ETABS (must be open): model file, version, whether it is analysed, piers, stories and
     load combinations. Read-only. Also refreshes the cached geometry index, so call it after
-    editing the model in ETABS."""
+    editing the model in ETABS.
+
+    `suggested` holds hints read from the model, each with its reason: the combinations that look
+    like design combinations (seismic or factored gravity; envelopes left out), the response-spectrum
+    cases, and every wall's story range. They are proposals for the engineer to confirm, never
+    decisions: R and the design-displacement factor are not derivable from the model, so ask."""
     etabs_section.clear_cache()
     return etabs_live.status(etabs_live.connect())
+
+
+@mcp.tool()
+@runs.traced("etabs_check_seismic", norm="E030_2018", articles=lambda r: r["articles"])
+def etabs_check_seismic(static_cases: list[str], dynamic_cases: list[str], regular: bool) -> dict:
+    """Seismic data check of the open ETABS model, read-only. static_cases (auto-seismic load
+    patterns, e.g. SISMOX, SISMOY) are paired in order with dynamic_cases (response spectrum, e.g.
+    SX, SY); the direction X/Y is the dominant component of each static case. Per direction: the
+    lateral load applied by the static pattern (when it is a User Loads pattern), the base
+    reactions FX/FY of both cases, warnings (static case not unidirectional; applied load not
+    balanced by the reaction) and the E.030-2018 art. 29.4 minimum dynamic shear (80 % regular,
+    90 % irregular) with the scale factor, evaluated by the engine. Forces in kN and tonf.
+    regular is the engineer's classification of the building: ask, never assume."""
+    seismic.validate_cases(static_cases, dynamic_cases)
+    model = etabs_live.connect()
+    applied = etabs_live.read_auto_seismic_loads(model, list(static_cases))
+    reactions = etabs_live.read_base_reactions(model, [*static_cases, *dynamic_cases], dynamic=list(dynamic_cases))
+    return seismic.analyse(static_cases, dynamic_cases, regular, applied, reactions)
 
 
 @mcp.tool()
@@ -781,9 +821,11 @@ def group_pier_stories(
     each with one layout that passes the P-M check in all its stories, minimising steel weight
     (exact dynamic programming). Each story uses its own geometry from the open ETABS model; the
     weight per metre of a layout is taken at the lowest story. Check shear and boundary elements
-    per group afterwards."""
+    per group afterwards. When some stories have no layout at all, `found` is false and
+    `partial_groups` still lists every group: the stories nothing carries (found=false) and the
+    designable runs of consecutive stories, each grouped on its own."""
     model = etabs_live.connect()
-    info = etabs_live.story_levels(model, pier)  # geometry only: a CSV combo name is not an ETABS case
+    info = etabs_live.wall_height_and_top_displacement(model, pier, _combos_of(etabs_path, pier)[0])
     order = list(info["stories_m"])  # bottom-up
     heights = [info["stories_m"][s][1] - info["stories_m"][s][0] for s in order]
     layouts = list({_layout_id(lay): lay for lay in _layouts(grid, cover)}.values())
@@ -808,7 +850,8 @@ def group_pier_stories(
     g = opt.group_stories(heights, cands, feasible, max_groups)
     if g is None:
         return {"found": False, "stories": order, "max_groups": max_groups,
-                "infeasible_stories": _infeasible(feasible, order)}
+                "infeasible_stories": _infeasible(feasible, order),
+                "partial_groups": _partial_groups(pier, order, heights, cands, feasible, layouts, max_groups)}
     groups = []
     for x in g["groups"]:
         members = order[x["first"]:x["last"] + 1]
@@ -818,7 +861,8 @@ def group_pier_stories(
 
 
 def _combos_of(etabs_path: str, pier: str) -> list[str]:
-    combos = sorted({f["combo"] for f in _forces(etabs_path, pier)})
+    """Load cases / combinations of the exported rows, by their ETABS names (no " Max" / " Min" step label)."""
+    combos = sorted({etabs_live.case_name(f["combo"]) for f in _forces(etabs_path, pier)})
     if not combos:
         raise ValueError(f"no hay combinaciones de {pier} en {Path(etabs_path).name}")
     return combos
@@ -860,6 +904,32 @@ def export_memoria(
 
 def _infeasible(feasible: list[list[bool]], order: list[str]) -> list[str]:
     return [s for s, row in zip(order, feasible) if not any(row)]
+
+
+def _partial_groups(pier: str, order: list[str], heights: list[float], cands: list[dict], feasible: list[list[bool]],
+                    layouts: list[etabs_section.Layout], max_groups: int) -> list[dict]:
+    """Groups when some stories have no layout at all: those stories form groups of their own that are
+    reported as not found, and every run of consecutive designable stories is grouped by the engine on
+    its own (at most `max_groups` groups per run), so one story that nothing carries does not hide
+    the rest of the wall."""
+    groups, i = [], 0
+    while i < len(order):
+        designable = any(feasible[i])
+        j = i
+        while j + 1 < len(order) and any(feasible[j + 1]) == designable:
+            j += 1
+        if not designable:
+            groups.append({"stories": order[i:j + 1], "found": False})
+        else:
+            run = slice(i, j + 1)
+            g = opt.group_stories(heights[run], cands, feasible[run], max_groups) or                 opt.group_stories(heights[run], cands, feasible[run], j + 1 - i)  # one group per story always exists
+            for x in g["groups"]:
+                members = order[i + x["first"]:i + x["last"] + 1]
+                groups.append({"stories": members, "found": True, "title": dxf.level_title(pier, members),
+                               "layout": etabs_section.layout_dict(layouts[x["candidate"]]),
+                               "steel_kg": round(x["cost"], 1)})
+        i = j + 1
+    return groups
 
 
 def _wall_length_m(wall: Wall) -> float:
@@ -930,20 +1000,28 @@ def design_pier(
     order = list(levels)
     base_story = order[0]
     result = {"pier": pier, "hm_m": hm, "delta_u_cm": du, "seismic_case": disp["output"],
-              "stories": order, "forces": forces, "groups": []}
+              "stories": order, "stories_m": levels, "base_m": disp.get("base_m", 0.0), "tie_bar": tie_bar,
+              "levels_m": levels, "two_stories_m": two, "base_story": base_story,
+              "forces": forces, "groups": []}
 
     grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list)
     if not grouping["found"] and grid is None:  # one retry with heavier bars and longer cores
         grid = EXTENDED_GRID
         grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list)
         result["extended_grid"] = True
-    if not grouping["found"]:
-        return {**result, "found": False, "complete": False, "steel_total_kg": 0.0,
-                "infeasible_stories": grouping.get("infeasible_stories", []),
-                "advice": "ningún armado de la grilla cumple flexocompresión en esos pisos: amplía la grilla "
-                          "(diámetros, longitudes de núcleo) o revisa la sección en el modelo"}
-    groups = []
-    for g in grouping["groups"]:
+    if not grouping["found"]:  # each group is still designed and reported on its own
+        infeasible = grouping.get("infeasible_stories", [])
+        result["infeasible_stories"] = infeasible
+        result["advice"] = (
+            "ningún armado de la grilla cumple flexocompresión en esos pisos: amplía la grilla "
+            "(diámetros, longitudes de núcleo) o revisa la sección en el modelo" if infeasible else
+            f"hacen falta más de {max_groups} grupos de pisos: sube max_groups o amplía la grilla")
+    planned = grouping["groups"] if grouping["found"] else grouping["partial_groups"]
+    groups: list[tuple[list[str], bool]] = []  # (stories, no layout carries them)
+    for g in planned:
+        if not g.get("found", True):
+            groups.append((g["stories"], True))
+            continue
         run, prev = [], None
         for s in g["stories"]:  # split where geometry, axis or f'c change
             segs, ang, fc = etabs_section.read_segments(model, pier, s)
@@ -953,10 +1031,14 @@ def design_pier(
             else:
                 run.append([s])
             prev = key
-        groups += run
+        groups += [(r_, False) for r_ in run]
 
     base_section = None  # section of the group holding the base story: its Mn/Mua amplifies the rest
-    for grp in groups:
+    for grp, undesignable in groups:
+        if undesignable:
+            result["groups"].append({"stories": grp, "found": False, "boundary_needed_cm": 0.0,
+                                     "reason": "ningún armado de la grilla cumple flexocompresión en estos pisos"})
+            continue
         name = f"{grp[0]}-{grp[-1]}" if len(grp) > 1 else grp[0]
         sec = str(out / f"{pier}_{name}.json")
         web_vu, failure = None, None
@@ -1009,12 +1091,16 @@ def design_pier(
             if base_story in grp:
                 base_section = sec
             shear = []
+            # The base factor Mn/Mua needs the designed section of the base group: without it this group's
+            # shear is computed with its own values only, and the result says so instead of passing it.
+            base_missing = base_story not in grp and base_section is None
+            base_kw = ({"base_story": None, "base_cdb_path": None} if base_missing
+                       else {"base_story": base_story, "base_cdb_path": base_section})
             for st in grp:
                 sh = None
                 for bar in ('3/8"', '1/2"', '5/8"', '3/4"'):
                     sh = design_shear(sec, forces, story=st, hm=hm, pier=pier, r=r, bar=bar, z_bottom_m=levels[st][0],
-                                      two_stories_m=two, base_story=base_story if base_section else None,
-                                      base_cdb_path=base_section, mua_at=mua_at)
+                                      two_stories_m=two, mua_at=mua_at, **base_kw)
                     if sh["spacing"] >= 10:
                         break
                 wc = sh["web_check"]
@@ -1046,7 +1132,11 @@ def design_pier(
             "flexure_ok": all(c["passes"] for c in checks.values()), "boundary_needed_cm": need,
             "biaxial_demand_capacity": {s: b["max_demand_capacity"] for s, b in biaxial.items()},
             "biaxial_ok": all(b["passes"] for b in biaxial.values()),
-            "shear": shear, "shear_ok": all(x["ok"] and x["spacing"] >= 10 and x["web_ok"] for x in shear),
+            "biaxial_out_of_range": any(b["out_of_range"] for b in biaxial.values()),
+            "shear": shear,
+            "shear_ok": not base_missing and all(x["ok"] and x["spacing"] >= 10 and x["web_ok"] for x in shear),
+            "shear_note": ("el grupo de la base no tiene armado: el corte no incluye el factor Mn/Mua de la base "
+                           "(E.060 21.9.5.3) y debe revisarse" if base_missing else None),
             "web_layouts_rejected": opt_res.get("web_rejected", 0),
             "core_details": [{"core": c["core"], "detail": c.get("detail"), "s": c.get("s")}
                              for c in detail.get("confinement", [])],
@@ -1054,15 +1144,180 @@ def design_pier(
             "cores_needing_closer_bars": detail.get("cores_needing_closer_bars", []),
             "steel": steel, "dxf": detail["path"], "memoria": report["path"],
             "check_runs": {s: c["run_id"] for s, c in checks.items()},
-            # True when the base group found no layout: Mn/Mua came from this group's own section.
-            "shear_without_base_section": base_section is None and base_story not in grp,
         })
     ok = [g for g in result["groups"] if g.get("found")]
     result["found"] = bool(ok) and len(ok) == len(result["groups"])
-    result["complete"] = result["found"] and all(
-        g["flexure_ok"] and g["biaxial_ok"] and g["shear_ok"] and not g["cores_failing_hx"] for g in ok)
+    result["complete"] = result["found"] and all(_group_complete(g) for g in ok)
     result["steel_total_kg"] = sum(g["steel"]["total_kg"] for g in ok)
     return result
+
+
+def _group_complete(g: dict) -> bool:
+    """A designed group meets every check: flexure, biaxial, shear with the web minimum (`shear_ok`),
+    and the boundary ties (hx and bar spacing of every core)."""
+    return bool(g.get("found") and g.get("flexure_ok") and g.get("biaxial_ok") and g.get("shear_ok")
+                and not g.get("cores_failing_hx") and not g.get("cores_needing_closer_bars"))
+
+
+# What the app and the CLI read of a group. Lists and maps are always present (empty when the group has
+# no design) and flags default to false: a null there made the desktop app refuse the whole building.
+_GROUP_LISTS = ("stories", "shear", "cores_failing_hx", "cores_needing_closer_bars", "core_details")
+_GROUP_MAPS = ("max_demand_capacity", "biaxial_demand_capacity")
+_GROUP_FLAGS = ("found", "flexure_ok", "biaxial_ok", "shear_ok", "biaxial_out_of_range")
+_GROUP_OPTIONAL = ("title", "reason", "layout", "steel", "section", "dxf", "memoria", "shear_note")
+
+
+def _group_summary(g: dict) -> dict:
+    out = {k: list(g.get(k) or []) for k in _GROUP_LISTS}
+    out |= {k: dict(g.get(k) or {}) for k in _GROUP_MAPS}
+    out |= {k: bool(g.get(k)) for k in _GROUP_FLAGS}
+    out |= {k: g.get(k) for k in _GROUP_OPTIONAL}
+    out["boundary_needed_cm"] = g.get("boundary_needed_cm") or 0.0
+    out["web_layouts_rejected"] = g.get("web_layouts_rejected") or 0
+    return out
+
+
+IMPROVE_GROUPS = (3, 4)  # story-group counts tried beyond the engineer's own
+THICKNESS_STEP_CM = 5.0
+THICKNESS_MAX_EXTRA_CM = 50.0
+MUA_LABEL = {"base": "base (lectura literal)", "critical_max": "máximo en el piso base"}
+
+
+def _web_thickness(wall: Wall) -> float:
+    """Web thickness the shear design uses (cm)."""
+    if wall.web is None and wall.webs:
+        return max(w["t"] for w in wall.webs)
+    return wall.web or min(rect["w"] for rect in wall.rects)
+
+
+def _load_baseline(path: str | None, pier: str) -> dict | None:
+    """A previous `design_pier` result of this pier that carries what the improvement needs, or None."""
+    if not path or not Path(path).is_file():
+        return None
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(doc, dict) and doc.get("pier") == pier and "levels_m" in doc and "forces" in doc
+    return doc if ok and Path(doc["forces"]).is_file() else None
+
+
+def _section_change(base: dict, pier: str, r: float, mua_at: str) -> dict | None:
+    """When a story's shear exceeds the maximum strength Vn max (E.060 11.10.3) of the web, the thinnest web
+    (t + 5 cm steps) the engine's shear design accepts for those stories. A structural change for the engineer
+    to consider in the model: never applied here, never written to ETABS. Mn and the bars are those of the
+    current section, so the design must be redone once the model changes."""
+    base_story = base.get("base_story")
+    groups = [g for g in base["groups"] if g.get("found")]
+    failing = [g for g in groups if any(not x["ok"] for x in g["shear"])]
+    base_sec = next((g["section"] for g in groups if base_story in g["stories"]), None)
+    if not failing or base_sec is None:
+        return None
+    _forces.cache_clear()
+    out = []
+    for g in failing:
+        stories = [x["story"] for x in g["shear"] if not x["ok"]]
+        now = _web_thickness(_wall(g["section"]))
+        needed = None
+        for k in range(1, int(THICKNESS_MAX_EXTRA_CM / THICKNESS_STEP_CM) + 1):
+            extra = k * THICKNESS_STEP_CM
+            if all(_shear_design(g["section"], base["forces"], story=s, hm=base["hm_m"], pier=pier, r=r,
+                                 z_bottom_m=base["levels_m"][s][0], two_stories_m=base["two_stories_m"],
+                                 base_story=base_story, base_cdb_path=base_sec, mua_at=mua_at,
+                                 web_extra_cm=extra)["within_max_strength"] for s in stories):
+                needed = now + extra
+                break
+        out.append({"stories": g["stories"], "failing_stories": stories, "current_thickness_cm": now,
+                    "needed_thickness_cm": needed, "found": needed is not None})
+    return {"kind": "section_change", "decision": "section_change", "found": all(x["found"] for x in out),
+            "groups": out, "step_cm": int(THICKNESS_STEP_CM), "max_extra_cm": int(THICKNESS_MAX_EXTRA_CM),
+            "requires_engineer_decision": True, "applied": False,
+            "note": "Cambio estructural a considerar por el ingeniero: PlacaIA no lo aplica ni escribe nada en ETABS. "
+                    "El motor evaluó el corte con el espesor mayor manteniendo Mn y las barras de hoy: tras cambiar "
+                    "el modelo hay que volver a diseñar la placa."}
+
+
+@mcp.tool()
+@runs.traced("improve_pier", norm=NORM, files=("baseline_path",),
+             articles=_articles("interaction", "section", "shear", "web", "boundary", "confinement"))
+def improve_pier(
+    pier: str, out_dir: str, r: float, drift_factor: float, combos: list[str], seismic_cases: list[str],
+    max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0, project: str = "",
+    signs: list[Sign] | None = None, mua_at: Literal["base", "critical_max"] = "base",
+    baseline_path: str | None = None,
+) -> dict:
+    """Alternatives to a designed pier, every one produced by the engine (design_pier / design_shear) and
+    compared in a deterministic ranking (complete, shear ok, steel kg, max D/C): more story groups
+    (3 and 4), the extended grid of bars and core lengths, and BOTH Mua criteria side by side. The Mua
+    criterion is the engineer's decision: it is listed, flagged and never suggested. When a story's shear
+    exceeds Vn max, `section_change` gives the web thickness (t + 5 cm steps) the engine accepts: a
+    structural change to weigh in the model, never applied. Nothing is approved or written to ETABS or
+    AutoCAD. r, drift_factor, combos and seismic_cases are the engineer's: always ask. `baseline_path`
+    is an earlier `resultado_design.json` of the same pier, reused instead of designing it again.
+    Each alternative carries its full design (sections, DXF and report files) for review: SIN APROBAR."""
+    common = dict(r=r, drift_factor=drift_factor, combos=combos, seismic_cases=seismic_cases, tie_bar=tie_bar,
+                  waste=waste, project=project, signs=signs)
+    root = Path(out_dir) / f"mejoras_{pier}"
+
+    def design(sub: str, **over) -> dict:
+        d = design_pier(pier, str(root / sub), **{**common, "max_groups": max_groups, "mua_at": mua_at, **over})
+        (root / sub).mkdir(parents=True, exist_ok=True)
+        (root / sub / "resultado_design.json").write_text(json.dumps(d, indent=1, ensure_ascii=False), encoding="utf-8")
+        return d
+
+    _forces.cache_clear()
+    base = _load_baseline(baseline_path, pier)
+    base_file = baseline_path if base else str(root / improve.BASELINE / "resultado_design.json")
+    base = base or design(improve.BASELINE)
+    notes: list[str] = []
+    other_mua = "critical_max" if mua_at == "base" else "base"
+    plan = [(f"groups_{n}", f"{n} grupos de pisos", "groups", {"max_groups": n}, [], False)
+            for n in IMPROVE_GROUPS if n > max_groups]
+    if base.get("extended_grid"):
+        notes.append("La base ya usó la grilla extendida: no se repite.")
+    else:
+        plan.append(("grid", "Grilla extendida", "grid",
+                     {"grid": improve.union_grid(LAYOUT_GRID, EXTENDED_GRID)},
+                     ["Se amplía la grilla de armados (barras más gruesas y núcleos más largos)"], False))
+    plan.append((f"mua_{other_mua}", f"Mua: {MUA_LABEL[other_mua]}", "mua", {"mua_at": other_mua},
+                 [f"Criterio de Mua: {MUA_LABEL[mua_at]} → {MUA_LABEL[other_mua]}"], True))
+
+    def entry(id_: str, label: str, kind: str, d: dict, changes: list[str], decision: bool, mua: str, file: str) -> dict:
+        return {"id": id_, "mua_at": mua, "design_file": file, "label": label, "kind": kind, "changes": changes,
+                "requires_engineer_decision": decision, "decision": "mua_criterion" if decision else None,
+                "note": ("El criterio de Mua es decisión del ingeniero: PlacaIA muestra ambos y no elige."
+                         if decision else None),
+                **improve.summarise(d), "files": improve.files_of(d), "run_id": d.get("run_id"), "design": d}
+
+    baseline = entry(improve.BASELINE, "Diseño actual", "baseline", base, [], False, mua_at, str(base_file))
+    seen = {improve.signature(base)}
+    alternatives = []
+    for id_, label, kind, over, head, decision in plan:
+        try:
+            d = design(id_, **over)
+        except ValueError as e:
+            notes.append(f"{label}: no se pudo evaluar ({e}).")
+            continue
+        sig = improve.signature(d)
+        if not decision and sig in seen:
+            notes.append(f"{label}: el motor encontró el mismo armado que ya se tenía.")
+            continue
+        seen.add(sig)
+        changes = head + improve.describe_groups(base, d) + (improve.describe_shear(base, d) if kind == "mua" else [])
+        alternatives.append(entry(id_, label, kind, d, changes, decision, over.get("mua_at", mua_at),
+                                  str(root / id_ / "resultado_design.json")))
+    everything = [baseline, *alternatives]
+    for e in everything:
+        e["delta_steel_kg"] = round(e["steel_total_kg"] - baseline["steel_total_kg"], 3)
+        e["delta_max_demand_capacity"] = round(e["max_demand_capacity"] - baseline["max_demand_capacity"], 6)
+    ranking = improve.rank(everything)
+    for e in everything:
+        e["rank"] = ranking.index(e["id"]) + 1
+    suggested = next((e["id"] for e in sorted(alternatives, key=lambda e: e["rank"])
+                      if not e["requires_engineer_decision"] and improve.better_than(e, baseline)), None)
+    return {"pier": pier, "mua_at": mua_at, "max_groups": max_groups, "baseline": baseline,
+            "alternatives": alternatives, "ranking": ranking, "suggested": suggested, "notes": notes,
+            "section_change": _section_change(base, pier, r, mua_at)}
 
 
 def _classify_pier(model, pier: str, stories: list[str]) -> str | None:
@@ -1144,22 +1399,19 @@ def design_building(
         except (ValueError, RuntimeError) as e:
             skipped[pier] = str(e)
             continue
+        (Path(out_dir) / pier).mkdir(parents=True, exist_ok=True)  # full result: `placaia improve --baseline` reads it
+        (Path(out_dir) / pier / "resultado_design.json").write_text(
+            json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
         designed[pier] = {"complete": res["complete"], "found": res["found"], "run_id": res["run_id"],
                           "hm_m": res.get("hm_m"), "delta_u_cm": res.get("delta_u_cm"),
-                          "seismic_case": res.get("seismic_case"),
-                          "steel_total_kg": res["steel_total_kg"], "infeasible_stories": res.get("infeasible_stories") or [],
-                          "groups": [{k: g[k] for k in ("title", "stories", "found", "reason", "layout",
-                                                              "max_demand_capacity", "biaxial_demand_capacity",
-                                                              "flexure_ok", "biaxial_ok", "shear", "shear_ok",
-                                                              "cores_failing_hx", "cores_needing_closer_bars",
-                                                              "boundary_needed_cm", "core_details",
-                                                              "web_layouts_rejected", "steel", "section", "dxf",
-                                                              "memoria") if k in g} for g in res["groups"]]}
+                          "seismic_case": res.get("seismic_case"), "stories": res.get("stories"),
+                          "stories_m": res.get("stories_m"), "base_m": res.get("base_m"), "tie_bar": res.get("tie_bar"),
+                          "steel_total_kg": res["steel_total_kg"],
+                          "infeasible_stories": res.get("infeasible_stories") or [],
+                          "groups": [_group_summary(g) for g in res["groups"]]}
         for g in res["groups"]:
             if g.get("found"):
-                rows.append({"pier": pier, "title": g["title"], **g["steel"],
-                             "complete": (g["flexure_ok"] and g["biaxial_ok"] and g["shear_ok"]
-                                          and not g["cores_failing_hx"]),
+                rows.append({"pier": pier, "title": g["title"], **g["steel"], "complete": _group_complete(g),
                              "memoria": Path(g["memoria"]).name})
     book = _write_takeoff_book(Path(out_dir) / "metrado_acero_placas.xlsx", project or info["model"], rows)
     return {"model": info["model"], "designed": designed, "skipped": skipped, "takeoff": str(book),

@@ -13,6 +13,7 @@ pub mod predim;
 pub mod rebar;
 pub mod redesign;
 pub mod section;
+pub mod seismic;
 pub mod shear;
 pub mod spectrum;
 pub mod takeoff;

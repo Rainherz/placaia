@@ -108,6 +108,19 @@ export interface ApprovalRecord {
   hm: number | null; delta_u: number | null;
 }
 
+// ---- "Dibujar en AutoCAD": approved groups sent through `placaia draw` (src-tauri/src/autocad.rs) ----
+
+/** An approval the engineer signed and the section file it covers. */
+export interface AutocadItem { approval_id: number; section: string }
+export interface AutocadOutcome {
+  /** `autocad`: drawn in the open drawing. `dxf`: AutoCAD was closed and a DXF was written instead. */
+  mode: "autocad" | "dxf";
+  drawn: number; autocad_open: boolean; drawing: string | null; dxf: string | null; warning: string | null;
+  details: { name: string; title: string; approval_id: number | null }[];
+  /** What the engineer reads, written by the backend. */
+  message: string;
+}
+
 // ---- "Desde ETABS": the PlacaIA command line run by the backend (app/src-tauri/src/etabs.rs) ----
 
 export type CliSource = "env" | "setting" | "path";
@@ -116,7 +129,26 @@ export interface CliInfo { program: string; source: CliSource }
 export interface EtabsStatus {
   model: string; version: string | null; analysed: boolean;
   piers: string[]; stories: string[]; combos: string[];
+  /** Read-only hints from the model; absent when the installed `placaia` predates them. */
+  suggested?: Suggested | null;
 }
+
+export type ComboKind = "seismic" | "gravity" | "service" | "envelope" | "other";
+export interface SuggestedCombo { name: string; selected: boolean; kind: ComboKind; reason: string }
+/** Spectrum behind a response-spectrum case; `peak`/`plateau_g` only exist for user-defined functions. */
+export interface Spectrum { function: string; peak: number | null; scale_factor: number | null; plateau_g: number | null }
+export interface SeismicCase { name: string; direction: string | null; spectrum: Spectrum | null }
+export interface SuggestedPier { pier: string; from_story: string; to_story: string; stories: number }
+export interface Suggested {
+  combos: SuggestedCombo[]; seismic_cases: SeismicCase[]; piers: SuggestedPier[];
+  /** A folder next to the model file for the results. */
+  out_dir: string | null;
+  /** What could not be read from the model. */
+  warnings: string[];
+}
+
+/** R and the δu factor last used with a model: offered back to confirm, never applied silently. */
+export interface LastUsed { r: number | null; drift_factor: number | null }
 
 export interface EtabsDisplacement {
   pier: string; hm_m: number; two_stories_m: number;
@@ -162,6 +194,43 @@ export interface EtabsDesign {
   out_dir: string; piers: EtabsPier[]; skipped: Record<string, string>;
   takeoff: string | null; steel_total_kg: number; complete: boolean;
 }
+
+/** Why a way of designing the pier is offered. `requires_engineer_decision`: Mua criterion and section changes are
+ * the engineer's call; PlacaIA lists them and never picks. */
+export interface EtabsAlternative {
+  id: string; label: string; kind: "baseline" | "groups" | "grid" | "mua";
+  changes: string[]; requires_engineer_decision: boolean;
+  decision: "mua_criterion" | "section_change" | null; note: string | null;
+  mua_at: MuaCriterion | null;
+  found: boolean; complete: boolean; shear_ok: boolean;
+  steel_total_kg: number; max_demand_capacity: number; delta_steel_kg: number; delta_max_demand_capacity: number;
+  /** 1 = best of the comparison (the current design takes part in it). */
+  rank: number;
+  files: { sections: string[]; dxf: string[]; memoria: string[] };
+  run_id: string | null;
+  /** Full outcome of the pier with this alternative (groups and files): what replaces the row. */
+  design: EtabsPier | null;
+  /** resultado_design.json of this design: the baseline of a later improvement. */
+  design_file: string | null;
+}
+
+/** Web thickness the engine's shear design accepts where Vn max is exceeded. A suggestion about the model: never applied. */
+export interface EtabsSectionChange {
+  found: boolean; step_cm: number; max_extra_cm: number;
+  groups: { stories: string[]; failing_stories: string[]; current_thickness_cm: number; needed_thickness_cm: number | null; found: boolean }[];
+  requires_engineer_decision: boolean; applied: boolean; note: string;
+}
+
+export interface EtabsImprovement {
+  pier: string; mua_at: MuaCriterion;
+  baseline: EtabsAlternative; alternatives: EtabsAlternative[];
+  /** Ids best first, the current design included. */
+  ranking: string[]; suggested: string | null; notes: string[];
+  section_change: EtabsSectionChange | null;
+}
+
+/** The design the engineer ran, for one pier, plus the earlier result to reuse as the baseline. */
+export interface EtabsImproveRequest extends EtabsDesignRequest { baseline: string | null }
 
 /** Values of the ETABS design that pre-fill the shear and boundary panels (the engineer can edit them). */
 export interface DesignHint { hm: number; delta_u: number; r: number | null }

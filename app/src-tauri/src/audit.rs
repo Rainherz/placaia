@@ -88,7 +88,11 @@ CREATE TABLE IF NOT EXISTS revisions (
     section_before  TEXT    NOT NULL,
     section_after   TEXT    NOT NULL,
     applied         INTEGER NOT NULL DEFAULT 0
-);";
+);
+CREATE TRIGGER IF NOT EXISTS approvals_no_update BEFORE UPDATE ON approvals
+BEGIN SELECT RAISE(ABORT, 'las aprobaciones son de solo agregar'); END;
+CREATE TRIGGER IF NOT EXISTS approvals_no_delete BEFORE DELETE ON approvals
+BEGIN SELECT RAISE(ABORT, 'las aprobaciones son de solo agregar'); END;";
 
 /// Columns added after the first release; adding one that exists is harmless.
 fn migrate(conn: &Connection) {
@@ -163,6 +167,19 @@ pub fn insert(conn: &Connection, a: &NewApproval) -> rusqlite::Result<ApprovalRe
     )?;
     let id = conn.last_insert_rowid();
     conn.query_row(&format!("SELECT {COLUMNS} FROM approvals WHERE id = ?1"), [id], from_row)
+}
+
+/// Record several approvals under one signature, all or none: the batch is a single transaction.
+pub fn insert_all(conn: &Connection, items: &[NewApproval]) -> rusqlite::Result<Vec<ApprovalRecord>> {
+    let tx = conn.unchecked_transaction()?;
+    let records = items.iter().map(|a| insert(&tx, a)).collect::<rusqlite::Result<Vec<_>>>()?;
+    tx.commit()?;
+    Ok(records)
+}
+
+pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<Option<ApprovalRecord>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(&format!("SELECT {COLUMNS} FROM approvals WHERE id = ?1"), [id], from_row).optional()
 }
 
 /// Most recent approvals first.
@@ -300,6 +317,26 @@ mod tests {
     fn database_rejects_an_approval_without_engineer() {
         let c = open_in_memory().unwrap();
         assert!(insert(&c, &sample("   ")).is_err());
+    }
+
+    #[test]
+    fn approvals_can_never_be_changed_or_removed() {
+        let c = open_in_memory().unwrap();
+        let r = insert(&c, &sample("Ing. Ana Quispe")).unwrap();
+        assert!(c.execute("UPDATE approvals SET engineer = 'otro' WHERE id = ?1", [r.id]).is_err());
+        assert!(c.execute("DELETE FROM approvals WHERE id = ?1", [r.id]).is_err());
+        assert_eq!(list(&c, 10).unwrap(), vec![r]);
+    }
+
+    #[test]
+    fn a_batch_is_recorded_whole_or_not_at_all() {
+        let c = open_in_memory().unwrap();
+        let ok = insert_all(&c, &[sample("Ing. Ana Quispe"), sample("Ing. Ana Quispe")]).unwrap();
+        assert_eq!(ok.len(), 2);
+        assert!(insert_all(&c, &[sample("Ing. Luis Mamani"), sample("  ")]).is_err());
+        assert_eq!(list(&c, 10).unwrap().len(), 2, "the failed batch left nothing behind");
+        assert_eq!(get(&c, ok[1].id).unwrap().unwrap(), ok[1]);
+        assert!(get(&c, 999).unwrap().is_none());
     }
 
     #[test]

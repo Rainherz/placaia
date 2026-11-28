@@ -1,4 +1,4 @@
-export type StepId = "etabs" | "files" | "sign" | "results" | "approval";
+export type StepId = "etabs" | "files" | "sign" | "results" | "approval" | "model3d";
 
 export const STEPS: { id: StepId; label: string; hint: string }[] = [
   { id: "etabs", label: "Desde ETABS", hint: "Diseño del modelo abierto" },
@@ -6,6 +6,7 @@ export const STEPS: { id: StepId; label: string; hint: string }[] = [
   { id: "sign", label: "Signo de M", hint: "Eje local del pier" },
   { id: "results", label: "Resultados", hint: "Verificación E.060" },
   { id: "approval", label: "Aprobación", hint: "Firma del ingeniero" },
+  { id: "model3d", label: "Modelo 3D", hint: "Todo lo diseñado" },
 ];
 
 /** The design flow is a real sequence, so steps are numbered; later steps unlock as data is ready. */

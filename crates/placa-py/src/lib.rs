@@ -37,7 +37,10 @@ fn interaction(section: &str, material: &str, axis: &str) -> PyResult<String> {
 #[derive(Serialize)]
 struct VerifyOut<'a> {
     passes: bool,
+    #[serde(serialize_with = "placa_core::check::serialize_dc")]
     max_demand_capacity: f64,
+    /// Some combination has no capacity at all (Pu beyond the design range).
+    out_of_range: bool,
     failures: usize,
     #[serde(flatten)]
     result: &'a placa_core::check::Verification,
@@ -54,6 +57,7 @@ fn verify(section: &str, material: &str, forces: &str, sign: &str) -> PyResult<S
     dump(&VerifyOut {
         passes: r.passes(),
         max_demand_capacity: r.max_demand_capacity(),
+        out_of_range: r.checks.iter().any(|c| c.strong.out_of_range || c.weak.out_of_range),
         failures: r.failures().count(),
         result: &r,
     })
@@ -128,6 +132,23 @@ fn spectrum(input: &str, t_max: f64, dt: f64) -> PyResult<String> {
     let s =
         core_spectrum(&i, &core_periods(t_max, dt, i.tp, i.tl)).map_err(PyValueError::new_err)?;
     dump(&s)
+}
+
+/// Minimum dynamic base shear check (E.030-2018 art. 29.4); `input` is
+/// {"v_static", "v_dynamic", "regular"} with both shears in the same unit.
+#[pyfunction]
+fn dynamic_shear_check(input: &str) -> PyResult<String> {
+    #[derive(serde::Deserialize)]
+    struct In {
+        v_static: f64,
+        v_dynamic: f64,
+        regular: bool,
+    }
+    let i: In = parse("dynamic shear input", input)?;
+    dump(
+        &placa_core::seismic::dynamic_shear_check(i.v_static, i.v_dynamic, i.regular)
+            .map_err(PyValueError::new_err)?,
+    )
 }
 
 /// Articles the engine applies (each with its verification state); `module` is a core module
@@ -221,6 +242,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(web_check, m)?)?;
     m.add_function(wrap_pyfunction!(spectrum, m)?)?;
     m.add_function(wrap_pyfunction!(takeoff, m)?)?;
+    m.add_function(wrap_pyfunction!(dynamic_shear_check, m)?)?;
     m.add_function(wrap_pyfunction!(check_biaxial, m)?)?;
     m.add_function(wrap_pyfunction!(predim_slab, m)?)?;
     m.add_function(wrap_pyfunction!(predim_beam, m)?)?;

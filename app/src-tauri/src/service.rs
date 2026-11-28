@@ -418,14 +418,9 @@ pub struct ApprovalRequest {
     pub delta_u: Option<f64>,
 }
 
-/// Record the engineer's approval. The verdict is recomputed here, so an approval can only be
-/// stored for a design the engine says passes.
-pub fn approve(
-    conn: &rusqlite::Connection,
-    project: &Project,
-    sign: SignConvention,
-    req: &ApprovalRequest,
-) -> Result<ApprovalRecord, String> {
+/// The approval of `project` under `sign`, ready to record. The verdict is recomputed here, so an
+/// approval can only be stored for a design the engine says passes.
+fn build_approval(project: &Project, sign: SignConvention, req: &ApprovalRequest) -> Result<NewApproval, String> {
     if req.engineer.trim().is_empty() {
         return Err("Ingresa el nombre del ingeniero responsable.".into());
     }
@@ -443,27 +438,67 @@ pub fn approve(
         SignConvention::AsExported => "as_exported",
         SignConvention::Inverted => "inverted",
     };
-    audit::insert(
-        conn,
-        &NewApproval {
-            pier: project.name.clone(),
-            sign: sign.into(),
-            passes: true,
-            max_demand_capacity: a.summary.max_demand_capacity,
-            failures: a.summary.failures,
-            combinations: a.summary.combinations,
-            steel_area: a.summary.steel_area,
-            engineer: req.engineer.clone(),
-            cip: req.cip.clone(),
-            notes: req.notes.clone(),
-            cdb: project.sources.cdb.clone(),
-            etabs: project.sources.etabs.clone(),
-            hm: req.hm,
-            delta_u: req.delta_u,
-            revision_id: project.revision,
-        },
-    )
-    .map_err(|e| format!("No se pudo registrar la aprobación: {e}"))
+    Ok(NewApproval {
+        pier: project.name.clone(),
+        sign: sign.into(),
+        passes: true,
+        max_demand_capacity: a.summary.max_demand_capacity,
+        failures: a.summary.failures,
+        combinations: a.summary.combinations,
+        steel_area: a.summary.steel_area,
+        engineer: req.engineer.clone(),
+        cip: req.cip.clone(),
+        notes: req.notes.clone(),
+        cdb: project.sources.cdb.clone(),
+        etabs: project.sources.etabs.clone(),
+        hm: req.hm,
+        delta_u: req.delta_u,
+        revision_id: project.revision,
+    })
+}
+
+/// Record the engineer's approval.
+pub fn approve(
+    conn: &rusqlite::Connection,
+    project: &Project,
+    sign: SignConvention,
+    req: &ApprovalRequest,
+) -> Result<ApprovalRecord, String> {
+    audit::insert(conn, &build_approval(project, sign, req)?)
+        .map_err(|e| format!("No se pudo registrar la aprobación: {e}"))
+}
+
+/// One signature over several story groups ("Aprobar y dibujar todas"): each group's section file is
+/// opened, re-verified by the engine and recorded as its own approval row, all or none. Drawing needs the
+/// engineer's CIP (project rule 5), so unlike a plain approval it cannot be blank here.
+pub fn approve_groups(
+    conn: &rusqlite::Connection,
+    sections: &[String],
+    sign: SignConvention,
+    req: &ApprovalRequest,
+) -> Result<Vec<ApprovalRecord>, String> {
+    if sections.is_empty() {
+        return Err("No hay grupos con armado para aprobar.".into());
+    }
+    if req.cip.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        return Err("Ingresa el CIP del ingeniero: es obligatorio para dibujar en AutoCAD.".into());
+    }
+    let mut unique: Vec<&String> = Vec::new();
+    for s in sections {
+        if !unique.contains(&s) {
+            unique.push(s);
+        }
+    }
+    let note = if unique.len() > 1 { format!("Firma conjunta de {} grupos", unique.len()) } else { String::new() };
+    let mut items = Vec::new();
+    for section in unique {
+        let name = std::path::Path::new(section).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let project = load_project(section, None, None).map_err(|e| format!("{name}: {e}"))?;
+        let mut item = build_approval(&project, sign, req).map_err(|e| format!("{name}: {e}"))?;
+        item.notes = [item.notes.trim(), note.as_str()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+        items.push(item);
+    }
+    audit::insert_all(conn, &items).map_err(|e| format!("No se pudo registrar la aprobación: {e}"))
 }
 
 fn file_stem(path: &str) -> String {
@@ -763,6 +798,73 @@ N1,P1,C,Bottom,-50,5,0,0,0,20
         let out = std::env::temp_dir().join("placaia_service_json_test.dxf");
         export_dxf(&etabs_project(), out.to_str().unwrap()).unwrap();
         assert!(std::fs::read_to_string(&out).unwrap().contains("PLACA P1"));
+    }
+
+    // ---- one signature over several groups ----
+
+    fn group_copy(name: &str, pier: &str) -> String {
+        let text = std::fs::read_to_string(format!("{ETABS_SECTION}/rect_with_forces.json")).unwrap().replace("\"pier\": \"P1\"", &format!("\"pier\": \"{pier}\""));
+        let path = std::env::temp_dir().join(format!("placaia_service_{}_{name}", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn passing_sign(section: &str) -> SignConvention {
+        let p = load_project(section, None, None).unwrap();
+        [SignConvention::AsExported, SignConvention::Inverted].into_iter().find(|s| analyze(&p, *s).summary.passes).expect("fixture passes under one sign")
+    }
+
+    fn signed(cip: Option<&str>) -> ApprovalRequest {
+        ApprovalRequest { engineer: "Ing. Ana Quispe".into(), cip: cip.map(str::to_string), notes: "Revisado".into(), sign_confirmed: true, hm: Some(24.3), delta_u: Some(5.1) }
+    }
+
+    #[test]
+    fn one_signature_is_recorded_per_group_with_each_files_fingerprint() {
+        let conn = crate::audit::open_in_memory().unwrap();
+        let (a, b) = (group_copy("g_a.json", "P1"), group_copy("g_b.json", "P2"));
+        let sign = passing_sign(&a);
+        let rs = approve_groups(&conn, &[a.clone(), b.clone(), a.clone()], sign, &signed(Some("123456"))).unwrap();
+        assert_eq!(rs.len(), 2, "a group listed twice is recorded once");
+        assert_eq!(rs.iter().map(|r| r.pier.as_str()).collect::<Vec<_>>(), ["P1", "P2"]);
+        assert_eq!(rs[0].cdb.sha256, crate::audit::sha256_file(&a).unwrap());
+        assert_eq!(rs[1].cdb.sha256, crate::audit::sha256_file(&b).unwrap());
+        assert!(rs.iter().all(|r| r.engineer == "Ing. Ana Quispe" && r.cip.as_deref() == Some("123456")));
+        assert!(rs[0].notes.contains("Revisado") && rs[0].notes.contains("Firma conjunta de 2 grupos"), "{}", rs[0].notes);
+        assert_eq!(crate::audit::list(&conn, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_group_approval_needs_name_cip_sign_confirmation_and_groups() {
+        let conn = crate::audit::open_in_memory().unwrap();
+        let a = group_copy("g_c.json", "P1");
+        let sign = passing_sign(&a);
+        let sections = [a];
+        for cip in [None, Some(""), Some("   ")] {
+            assert!(approve_groups(&conn, &sections, sign, &signed(cip)).unwrap_err().contains("CIP"));
+        }
+        let mut blank = signed(Some("1"));
+        blank.engineer = "  ".into();
+        assert!(approve_groups(&conn, &sections, sign, &blank).unwrap_err().contains("nombre"));
+        let mut unconfirmed = signed(Some("1"));
+        unconfirmed.sign_confirmed = false;
+        assert!(approve_groups(&conn, &sections, sign, &unconfirmed).unwrap_err().contains("signo"));
+        assert!(approve_groups(&conn, &[], sign, &signed(Some("1"))).unwrap_err().contains("No hay grupos"));
+        assert!(crate::audit::list(&conn, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_group_that_fails_the_engine_stops_the_whole_signature() {
+        let conn = crate::audit::open_in_memory().unwrap();
+        let a = group_copy("g_d.json", "P1");
+        let text = std::fs::read_to_string(&a).unwrap();
+        assert!(text.contains("\"m3\": 20.0"), "fixture moment changed");
+        let bad = std::env::temp_dir().join(format!("placaia_service_{}_g_weak.json", std::process::id()));
+        std::fs::write(&bad, text.replace("\"m3\": 20.0", "\"m3\": 20000.0")).unwrap();
+        let bad = bad.to_string_lossy().into_owned();
+        let sign = passing_sign(&a);
+        let e = approve_groups(&conn, &[a, bad], sign, &signed(Some("1"))).unwrap_err();
+        assert!(e.contains("g_weak.json") && e.contains("No se puede aprobar"), "{e}");
+        assert!(crate::audit::list(&conn, 10).unwrap().is_empty(), "no group is recorded when one fails");
     }
 
     // ---- one file: section + forces ----

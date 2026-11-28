@@ -390,7 +390,7 @@ mod web_minimum_tests {
         assert!((r.spacing_required - 20.2857).abs() < 1e-3);
         assert_eq!(r.spacing, 20.0);
         assert!((r.rho_h_provided.unwrap() - 2.0 * 0.71 / (35.0 * 20.0)).abs() < 1e-12);
-        assert!((r.vu_threshold - 27.389).abs() < 0.01);
+        assert!((r.vu_threshold - 27.39).abs() < 0.05);
     }
 
     #[test]

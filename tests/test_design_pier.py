@@ -1,6 +1,7 @@
 """End-to-end design of a pier with ETABS simulated: forces, story groups, layout, boundary,
 shear, ties, steel take-off, DXF and report, all through the MCP tools and the engine."""
 
+import json
 from pathlib import Path
 
 import openpyxl
@@ -35,8 +36,6 @@ def fake_etabs(monkeypatch, tmp_path):
 
     monkeypatch.setattr(srv, "etabs_export_pier_forces", export)
     monkeypatch.setattr(etabs_live, "connect", lambda: FakeModel())
-    monkeypatch.setattr(etabs_live, "story_levels", lambda model, pier: {
-        "pier": pier, "hm_m": 11.1, "stories_m": LEVELS, "two_stories_m": 5.7})
     monkeypatch.setattr(etabs_live, "wall_height_and_top_displacement", lambda model, pier, output: {
         "output": output, "hm_m": 11.1, "stories_m": LEVELS, "two_stories_m": 5.7,
         "top_elastic_displacement_cm": 1.0 if output == "SDX" else 0.4, "axis_angle": 90.0})
@@ -59,6 +58,10 @@ def test_design_pier_end_to_end(fake_etabs):
         assert Path(g["dxf"]).exists()
         assert "SIN APROBAR" in str(openpyxl.load_workbook(g["memoria"])["Resumen"]["A3"].value)
     assert res["steel_total_kg"] == pytest.approx(sum(g["steel"]["total_kg"] for g in res["groups"]))
+    # what the 3D building model needs to place the groups: story elevations above the wall base and the base itself
+    assert res["stories_m"] == LEVELS and res["base_m"] == 0.0 and res["tie_bar"] == '3/8"'
+    for g in res["groups"]:
+        assert es.load(g["section"]).placement is not None
 
 
 def test_takeoff_binding_matches_hand_count():
@@ -87,9 +90,12 @@ def test_design_building_skips_columns_and_writes_the_takeoff(fake_etabs, monkey
                               seismic_cases=["SDX"], project="Prueba")
     assert set(res["designed"]) == {"PX"} and set(res["skipped"]) == {"C1", "PZ"}
     assert "ortogonal" in res["skipped"]["PZ"]
+    saved = json.loads((fake_etabs / "edificio" / "PX" / "resultado_design.json").read_text(encoding="utf-8"))
+    assert saved["pier"] == "PX" and "levels_m" in saved  # what `placaia improve --baseline` reuses
     book = openpyxl.load_workbook(res["takeoff"])["Metrado"]
     assert "SIN APROBAR" in book["A2"].value
     assert res["steel_total_kg"] == pytest.approx(res["designed"]["PX"]["steel_total_kg"])
+    assert res["designed"]["PX"]["stories_m"] == LEVELS and res["designed"]["PX"]["tie_bar"] == '3/8"'
 
 
 def test_impossible_demands_retry_the_extended_grid_and_name_the_stories(fake_etabs, monkeypatch):
@@ -102,9 +108,14 @@ def test_impossible_demands_retry_the_extended_grid_and_name_the_stories(fake_et
     monkeypatch.setattr(srv, "etabs_export_pier_forces", huge)
     res = srv.design_pier("PX", str(fake_etabs / "imposible"), r=4.86, drift_factor=4.131, combos=["Comb1"],
                           seismic_cases=["SDX"])
-    assert res["found"] is False and res["complete"] is False and res["steel_total_kg"] == 0.0
+    assert res["found"] is False and res["complete"] is False
     assert res["extended_grid"] is True
     assert res["infeasible_stories"] == ["N2"] and "grilla" in res["advice"]
+    # The stories that do have a solution are still designed and reported; only N2 is a failed group.
+    failed = [g for g in res["groups"] if not g["found"]]
+    assert [g["stories"] for g in failed] == [["N2"]]
+    assert [s for g in res["groups"] for s in g["stories"]] == STORIES
+    assert res["steel_total_kg"] > 0 and all(g["found"] for g in res["groups"] if g["stories"] != ["N2"])
 
 
 def test_walls_starting_above_the_first_story_are_not_skipped(monkeypatch):
