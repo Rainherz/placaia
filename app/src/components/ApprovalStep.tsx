@@ -1,15 +1,44 @@
 import { useState } from "react";
 import type { ModelData } from "../assistant";
 import { originText } from "../origin";
-import type { ApprovalRecord, ApprovalRequest, Project, Sign, Summary } from "../types";
+import type { ApprovalRecord, ApprovalRequest, AutocadOutcome, Project, Sign, Summary } from "../types";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
 const short = (sha: string) => sha.slice(0, 8);
 const when = (iso: string) =>
   new Date(iso).toLocaleString("es-PE", { dateStyle: "medium", timeStyle: "short", hour12: false });
 
-/** Step 4: the engineer signs. The backend recomputes the verdict before recording anything. */
-export function ApprovalStep({ project, summary, sign, modelData, history, approved, locked, onApprove }: {
+const asText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+type Drawing =
+  | { phase: "idle" }
+  | { phase: "drawing" }
+  | { phase: "done"; outcome: AutocadOutcome }
+  | { phase: "error"; message: string };
+
+/** Progress and result of sending a signed approval to AutoCAD. */
+function DrawStatus({ drawing, onRetry }: { drawing: Drawing; onRetry: () => void }) {
+  if (drawing.phase === "drawing") return <p className="note" role="status">Dibujando el detalle en AutoCAD…</p>;
+  if (drawing.phase === "error") {
+    return (
+      <p className="error" role="alert">
+        {drawing.message} <button className="link" onClick={onRetry}>Reintentar</button>
+      </p>
+    );
+  }
+  if (drawing.phase === "done") {
+    return (
+      <p className={drawing.outcome.mode === "dxf" ? "note" : "notice"} role="status">
+        {drawing.outcome.message}{drawing.outcome.warning ? ` ${drawing.outcome.warning}` : ""}
+      </p>
+    );
+  }
+  return null;
+}
+
+/** Step 4: the engineer signs. The backend recomputes the verdict before recording anything. With `onDraw`
+ * (desktop, a real file) the signed approval is sent to AutoCAD right away; drawing needs the CIP. */
+export function ApprovalStep({ project, summary, sign, modelData, history, approved, locked, onApprove, onDraw }: {
   project: Project;
   summary: Summary;
   sign: Sign;
@@ -18,22 +47,39 @@ export function ApprovalStep({ project, summary, sign, modelData, history, appro
   approved: ApprovalRecord | null;
   locked: boolean;
   onApprove: (r: ApprovalRequest) => Promise<ApprovalRecord>;
+  /** Draw the signed approval in AutoCAD; absent where there is no AutoCAD to talk to. */
+  onDraw?: (record: ApprovalRecord) => Promise<AutocadOutcome>;
 }) {
   const [engineer, setEngineer] = useState("");
   const [cip, setCip] = useState("");
   const [notes, setNotes] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  const [drawIt, setDrawIt] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [drawing, setDrawing] = useState<Drawing>({ phase: "idle" });
 
   const blocked = !summary.passes;
-  const ready = !blocked && !locked && !approved && engineer.trim() !== "" && confirmed && !busy;
+  const wantsDraw = onDraw !== undefined && drawIt;
+  const needsCip = wantsDraw && cip.trim() === "";
+  const ready = !blocked && !locked && !approved && engineer.trim() !== "" && confirmed && !needsCip && !busy;
+
+  const draw = async (record: ApprovalRecord) => {
+    if (!onDraw) return;
+    setDrawing({ phase: "drawing" });
+    try {
+      setDrawing({ phase: "done", outcome: await onDraw(record) });
+    } catch (e) {
+      setDrawing({ phase: "error", message: asText(e) });
+    }
+  };
 
   const submit = async () => {
     setBusy(true);
     setError(null);
+    let record: ApprovalRecord;
     try {
-      await onApprove({
+      record = await onApprove({
         engineer: engineer.trim(),
         cip: cip.trim() || null,
         notes: notes.trim(),
@@ -42,10 +88,12 @@ export function ApprovalStep({ project, summary, sign, modelData, history, appro
         delta_u: modelData.delta_u ?? null,
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(asText(e));
+      return;
     } finally {
       setBusy(false);
     }
+    if (wantsDraw) await draw(record); // only a recorded, signed approval ever reaches AutoCAD
   };
 
   return (
@@ -86,7 +134,7 @@ export function ApprovalStep({ project, summary, sign, modelData, history, appro
           <label className="field">Ingeniero responsable
             <input value={engineer} disabled={blocked || locked} onChange={(e) => setEngineer(e.target.value)} placeholder="Nombre y apellidos" />
           </label>
-          <label className="field">CIP (opcional)
+          <label className="field">{onDraw && drawIt ? "CIP" : "CIP (opcional)"}
             <input value={cip} disabled={blocked || locked} onChange={(e) => setCip(e.target.value)} inputMode="numeric" />
           </label>
           <label className="field wide">Notas
@@ -96,9 +144,22 @@ export function ApprovalStep({ project, summary, sign, modelData, history, appro
             <input type="checkbox" checked={confirmed} disabled={blocked || locked} onChange={(e) => setConfirmed(e.target.checked)} />
             Revisé la convención de signo con el eje local del pier en ETABS.
           </label>
+          {onDraw && (
+            <label className="check">
+              <input type="checkbox" checked={drawIt} disabled={blocked || locked} onChange={(e) => setDrawIt(e.target.checked)} />
+              Dibujar el detalle en AutoCAD al aprobar (requiere tu CIP).
+            </label>
+          )}
           {error && <p className="error" role="alert">{error}</p>}
-          <button className="primary" type="submit" disabled={!ready}>Aprobar y registrar</button>
+          <button className="primary" type="submit" disabled={!ready}>{wantsDraw ? "Aprobar y dibujar en AutoCAD" : "Aprobar y registrar"}</button>
         </form>
+      )}
+
+      <DrawStatus drawing={drawing} onRetry={() => approved && draw(approved)} />
+      {approved && onDraw && drawing.phase === "idle" && (
+        <button className="link" disabled={!approved.cip?.trim()} title={approved.cip?.trim() ? undefined : "La aprobación no tiene CIP: sin CIP no se dibuja."} onClick={() => draw(approved)}>
+          Dibujar en AutoCAD
+        </button>
       )}
 
       {history.length > 0 && (
