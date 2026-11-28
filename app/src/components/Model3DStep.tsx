@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cutAt, cutLabel } from "../model3d/levels";
-import { statusColor } from "../model3d/scene";
-import type { BuildingModel, GroupStatus, IfcExport, ModelGroup, ModelPier } from "../model3d/types";
+import { buildScene, contextCounts, statusColor, type ContextKind } from "../model3d/scene";
+import type { BuildingModel, ContextInfo, GroupStatus, IfcExport, ModelGroup, ModelPier } from "../model3d/types";
+import { hasContext, layersFor, VIEW_LABEL, VIEW_ORDER, viewBounds, viewsAvailable, viewStories, type ViewMode } from "../model3d/views";
 import { Model3DView } from "./Model3DView";
 
 /** What this step needs from the backend; the app wires it to the Rust commands. */
 export interface Model3DEngine {
   load: (dir: string) => Promise<BuildingModel>;
-  exportIfc: (dir: string, out: string) => Promise<IfcExport>;
-  pickFolder: () => Promise<string | null>;
+  /** `withContext`: also write the ETABS columns, beams and slabs into the IFC (only passed when true). */
+  exportIfc: (dir: string, out: string, withContext?: boolean) => Promise<IfcExport>;
+  /** `defaultPath`: where the dialog starts (the folder of the last design). */
+  pickFolder: (defaultPath?: string | null) => Promise<string | null>;
+  /** Read the geometry of the whole open ETABS model into the design folder (`modelo_etabs.json`). Read-only on the model. */
+  loadContext: (dir: string) => Promise<ContextInfo>;
   /** Ask where to save the IFC; null if the engineer cancelled. */
   pickIfcPath: (defaultName: string) => Promise<string | null>;
 }
@@ -17,6 +22,8 @@ export interface OpenGroup { section: string; pier: ModelPier; group: ModelGroup
 
 const STATUS_LABEL: Record<GroupStatus, string> = { complete: "Completo", revisar: "Revisar", aprobado: "Aprobado" };
 const ORDER: GroupStatus[] = ["complete", "revisar", "aprobado"];
+
+const KIND_LABEL: Record<ContextKind, [string, string]> = { column: ["columna", "columnas"], beam: ["viga", "vigas"], slab: ["losa", "losas"], wall: ["muro", "muros"] };
 
 const num = (v: number, digits: number) => v.toLocaleString("es-PE", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const asText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -73,6 +80,11 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [cut, setCut] = useState<number | null>(null); // slider position; null = whole building
+  const [pickedMode, setPickedMode] = useState<ViewMode | null>(null); // null: the default of the model (whole building when ETABS geometry is there)
+  const [showRebar, setShowRebar] = useState(true);
+  const [showSlabs, setShowSlabs] = useState(true);
+  const [ifcContext, setIfcContext] = useState(false); // include the ETABS columns, beams and slabs in the IFC
+  const [loadingContext, setLoadingContext] = useState(false);
 
   const load = useCallback(async (dir: string) => {
     setLoading(true);
@@ -102,7 +114,7 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
 
   const choose = async () => {
     try {
-      const dir = await engine.pickFolder();
+      const dir = await engine.pickFolder(folder);
       if (!dir) return;
       setFolder(dir);
       await load(dir);
@@ -119,8 +131,10 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
       const out = await engine.pickIfcPath("edificio.ifc");
       if (!out) return;
       setExporting(true);
-      const r = await engine.exportIfc(folder, out);
-      setNotice(`IFC guardado en ${r.path}: ${r.storeys} pisos, ${r.walls} muros y ${r.bars} barras. Lo no aprobado queda marcado como SIN APROBAR en el archivo.`);
+      const withContext = ifcContext && !!model && hasContext(model);
+      const r = withContext ? await engine.exportIfc(folder, out, true) : await engine.exportIfc(folder, out);
+      const extra = withContext ? `, más ${r.columns ?? 0} columnas, ${r.beams ?? 0} vigas y ${r.slabs ?? 0} losas de ETABS` : "";
+      setNotice(`IFC guardado en ${r.path}: ${r.storeys} pisos, ${r.walls} muros y ${r.bars} barras${extra}. Lo no aprobado queda marcado como SIN APROBAR en el archivo.`);
     } catch (e) {
       setError(asText(e));
     } finally {
@@ -128,17 +142,46 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
     }
   };
 
+  const loadGeometry = async () => {
+    if (!folder) return;
+    setLoadingContext(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const info = await engine.loadContext(folder);
+      await load(folder);
+      const c = info.counts;
+      setNotice(`Geometría de ETABS guardada: ${c.columns ?? 0} columnas, ${c.beams ?? 0} vigas, ${c.slabs ?? 0} losas y ${c.walls ?? 0} muros.`);
+    } catch (e) {
+      setError(asText(e));
+    } finally {
+      setLoadingContext(false);
+    }
+  };
+
   const groups = useMemo(() => (model ? model.piers.flatMap((p) => p.groups.map((g) => ({ pier: p, group: g }))) : []), [model]);
   const chosen = groups.find((e) => e.group.id === selected) ?? null;
-  const last = model ? Math.max(0, model.stories.length - 1) : 0;
+  const available = model ? viewsAvailable(model) : null;
+  const mode: ViewMode = model && available && pickedMode && available[pickedMode] ? pickedMode : model && hasContext(model) ? "completo" : "placas";
+  const stories = model ? viewStories(model, mode) : [];
+  const last = Math.max(0, stories.length - 1);
   const position = cut === null ? last : Math.min(cut, last);
-  const cutZ = model ? cutAt(model.stories, position) : null;
+  const cutZ = model ? cutAt(stories, position) : null;
+  const layers = layersFor({ mode, showRebar, showSlabs }, !!model && hasContext(model));
+  const scene = model ? buildScene(model, cutZ, layers) : null; // cheap: hundreds of boxes at most
+  const bounds = model ? viewBounds(model, mode) : null;
+  const shown = scene ? contextCounts(scene) : null;
+  const shownLabel = shown
+    ? (Object.keys(shown) as ContextKind[]).filter((k) => shown[k] > 0).map((k) => `${shown[k]} ${KIND_LABEL[k][shown[k] === 1 ? 0 : 1]}`).join(" · ")
+    : "";
+  const pickMode = (m: ViewMode) => { setPickedMode(m); setCut(null); };
 
   return (
     <section className="step-page m3d-step">
       <h1>Modelo 3D de lo diseñado</h1>
       <p className="lede">
-        Todas las placas diseñadas, en su lugar del edificio y con su armado longitudinal. El color marca el estado de cada grupo de pisos.
+        Las placas diseñadas, en su lugar del edificio y con su armado longitudinal; con la geometría de ETABS también se ve el edificio completo
+        (columnas, vigas, losas y otros muros en gris). El color marca el estado de cada grupo de pisos.
         Arrastra para girar, Mayús y arrastrar (o botón derecho) para desplazar, y la rueda para acercar. Es una vista: los números vienen del motor de cálculo.
       </p>
       {!desktop && <p className="muted">Disponible en la app de escritorio, con la carpeta de salida de un diseño.</p>}
@@ -147,6 +190,16 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
         <button className="primary" type="button" disabled={!desktop || loading} onClick={choose}>{loading ? "Leyendo…" : "Elegir carpeta de diseño…"}</button>
         {folder && <span className="mono m3d-folder">{folder}</span>}
         {folder && <button type="button" className="link" disabled={loading} onClick={() => load(folder)}>Volver a leer</button>}
+        {desktop && folder && model && !hasContext(model) && (
+          <button type="button" disabled={loading || loadingContext} onClick={loadGeometry}>
+            {loadingContext ? "Leyendo ETABS…" : "Cargar geometría de ETABS"}
+          </button>
+        )}
+        {desktop && folder && model && hasContext(model) && (
+          <button type="button" className="link" disabled={loading || loadingContext} onClick={loadGeometry}>
+            {loadingContext ? "Leyendo ETABS…" : "Actualizar geometría de ETABS"}
+          </button>
+        )}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="notice" role="status">{notice}</p>}
@@ -161,15 +214,30 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
             <span className="muted">{model.piers.length} placas · {model.stories.length} pisos</span>
           </p>
 
+          <div className="m3d-views" role="group" aria-label="Vista">
+            {VIEW_ORDER.map((v) => (
+              <button key={v} type="button" aria-pressed={v === mode} disabled={!available?.[v]}
+                title={available?.[v] ? undefined : "Carga la geometría de ETABS para ver esta vista"} onClick={() => pickMode(v)}>{VIEW_LABEL[v]}</button>
+            ))}
+            <label className="m3d-toggle"><input type="checkbox" checked={showRebar} onChange={(e) => setShowRebar(e.target.checked)} /> Mostrar armado</label>
+            <label className="m3d-toggle" title={mode === "completo" ? undefined : "Las losas solo se ven en «Edificio completo»"}>
+              <input type="checkbox" checked={showSlabs} disabled={mode !== "completo"} onChange={(e) => setShowSlabs(e.target.checked)} /> Mostrar losas
+            </label>
+          </div>
+
           <div className="m3d-layout">
             <div className="m3d-stage">
-              <Model3DView key={loads} model={model} cutZ={cutZ} selected={selected} onSelect={setSelected} />
+              {scene && bounds && <Model3DView key={`${loads}-${mode}`} scene={scene} bounds={bounds} selected={selected} onSelect={setSelected} />}
+              {shownLabel && <p className="muted m3d-shown" aria-label="Elementos de ETABS">De ETABS, en gris: {shownLabel}</p>}
               <div className="m3d-controls">
                 <label className="field">Corte por piso
-                  <input type="range" min={0} max={last} step={1} value={position} disabled={model.stories.length < 2}
-                    aria-valuetext={cutLabel(model.stories, position)} onChange={(e) => setCut(Number(e.target.value))} />
+                  <input type="range" min={0} max={last} step={1} value={position} disabled={stories.length < 2}
+                    aria-valuetext={cutLabel(stories, position)} onChange={(e) => setCut(Number(e.target.value))} />
                 </label>
-                <span className="mono m3d-cut">{cutLabel(model.stories, position)}</span>
+                <span className="mono m3d-cut">{cutLabel(stories, position)}</span>
+                {hasContext(model) && (
+                  <label className="m3d-toggle"><input type="checkbox" checked={ifcContext} onChange={(e) => setIfcContext(e.target.checked)} /> Incluir columnas, vigas y losas en el IFC</label>
+                )}
                 <button type="button" className="primary" disabled={!desktop || exporting} onClick={exportIfc}>{exporting ? "Exportando…" : "Exportar IFC (Revit)"}</button>
               </div>
             </div>
@@ -191,8 +259,10 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
             </div>
           </div>
 
-          {model.warnings.length > 0 && (
-            <ul className="articles" aria-label="Avisos">{model.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+          {(model.warnings.length > 0 || (model.context?.warnings.length ?? 0) > 0) && (
+            <ul className="articles" aria-label="Avisos">
+              {[...model.warnings, ...(model.context?.warnings ?? [])].map((w) => <li key={w}>{w}</li>)}
+            </ul>
           )}
           {Object.keys(model.skipped).length > 0 && (
             <>

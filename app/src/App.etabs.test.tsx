@@ -217,4 +217,19 @@ describe("Desde ETABS in the app", () => {
     await waitFor(() => expect(openProject).toHaveBeenCalledWith("C:\\out\\P1\\P1_N1-N2.json", null, undefined));
     fireEvent.click(await screen.findByRole("radio", { name: /Invertido/ })); // lands on the sign step like any opened group
   });
+
+  it("remembers the folder of the last design so the 3D model step opens on it in the next session", async () => {
+    localStorage.clear();
+    render(<App />);
+    await designFromEtabs();
+    expect(localStorage.getItem("placaia.last-design-dir")).toBe("C:\\out");
+    cleanup();
+    model3dLoad.mockClear();
+    localStorage.setItem("placaia.last-design-dir", "C:\\ayer");
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Modelo 3D/ }));
+    await screen.findByRole("list", { name: "Placas" });
+    expect(model3dLoad).toHaveBeenCalledWith("C:\\ayer");
+    localStorage.clear();
+  });
 });

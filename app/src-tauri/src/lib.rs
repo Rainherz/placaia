@@ -44,6 +44,7 @@ pub fn run() {
             commands::live_running,
             commands::model3d_load,
             commands::model3d_export_ifc,
+            commands::model3d_load_context,
             commands::etabs_improve
         ])
         .setup(|app| {

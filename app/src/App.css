@@ -693,3 +693,9 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
 .report-body th, .report-body td { border-bottom: 1px solid var(--rule); padding: 4px 10px; text-align: left; }
 .report-body h1 { font-size: 24px; margin: 16px 0 4px; letter-spacing: .02em; }
 .report-body h2 { font-size: 17px; margin: 22px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--rule); }
+.m3d-views { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 10px; }
+.m3d-views > button { border: 1.5px solid var(--rule-strong); background: var(--sheet); padding: 5px 12px; font-size: 13px; cursor: pointer; }
+.m3d-views > button[aria-pressed="true"] { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
+.m3d-views > button:disabled { opacity: 0.5; cursor: not-allowed; }
+.m3d-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.m3d-shown { margin: 6px 0 0; font-size: 12.5px; }

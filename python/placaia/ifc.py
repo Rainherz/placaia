@@ -7,6 +7,7 @@ Both share `add_wall`."""
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import ifcopenshell
@@ -38,10 +39,14 @@ def write_wall(wall: Wall, out: str | Path, name: str, height: float, storey: st
     return out
 
 
-def write_building(storeys: list[dict], walls: list[dict], out: str | Path, description: str = "") -> dict:
+def write_building(storeys: list[dict], walls: list[dict], out: str | Path, description: str = "",
+                   context: dict[str, list[dict]] | None = None) -> dict:
     """One IFC4 file for the whole building. `storeys` [{name, elevation}] and `walls` [{storey, name, polygon,
     bars, z0, height, fc, fy, psets}] are in global metres (see building_model); bars are
-    [{x, y, diameter, area, designation}]."""
+    [{x, y, diameter, area, designation}]. `context` (optional) adds the rest of the ETABS model as
+    IfcColumn / IfcBeam / IfcSlab: {"columns": [{storey, name, x, y, z0, z1, b, h, angle_deg, props}],
+    "beams": [{storey, name, p1, p2, b, h, props}], "slabs": [{storey, name, polygon, z, thickness, props}]}.
+    Without it the file and the returned summary are exactly what they were before the context existed."""
     f, _, body, building = _new_file(description or None)
     levels = {s["name"]: _add_storey(f, building, s["name"], s["elevation"]) for s in storeys}
     n_bars = 0
@@ -50,9 +55,64 @@ def write_building(storeys: list[dict], walls: list[dict], out: str | Path, desc
                  w["fc"], w["fy"], w.get("psets"))
         n_bars += len(w["bars"])
     out = Path(out)
+    info = {"path": str(out), "storeys": len(levels), "walls": len(walls), "bars": n_bars}
+    if context is not None:
+        for c in context.get("columns", []):
+            _add_member(f, levels[c["storey"]], "IfcColumn", "COLUMN", c["name"], c.get("props"),
+                        _column_body(f, body, c["x"], c["y"], c["z0"], c["z1"], c["b"], c["h"], c.get("angle_deg", 0.0)))
+        for b in context.get("beams", []):
+            _add_member(f, levels[b["storey"]], "IfcBeam", "BEAM", b["name"], b.get("props"),
+                        _beam_body(f, body, b["p1"], b["p2"], b["b"], b["h"]))
+        for s in context.get("slabs", []):
+            _add_member(f, levels[s["storey"]], "IfcSlab", "FLOOR", s["name"], s.get("props"),
+                        _wall_body(f, body, _ccw(s["polygon"]), s["z"] - s["thickness"], s["thickness"]))
+        info |= {k: len(context.get(k, [])) for k in ("columns", "beams", "slabs")}
     out.parent.mkdir(parents=True, exist_ok=True)
     f.write(str(out))
-    return {"path": str(out), "storeys": len(levels), "walls": len(walls), "bars": n_bars}
+    return info
+
+
+def _add_member(f, level, ifc_class: str, predefined: str, name: str, props: dict | None, representation):
+    element = ifcopenshell.api.root.create_entity(f, ifc_class=ifc_class, predefined_type=predefined, name=name)
+    ifcopenshell.api.geometry.edit_object_placement(f, product=element)
+    ifcopenshell.api.geometry.assign_representation(f, product=element, representation=representation)
+    ifcopenshell.api.spatial.assign_container(f, products=[element], relating_structure=level)
+    if props:
+        _pset(f, element, "PlacaIA_Contexto", props)
+    return element
+
+
+def _ccw(polygon: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    area = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(polygon, polygon[1:] + polygon[:1]))
+    return [tuple(p) for p in (polygon[::-1] if area < 0 else polygon)]
+
+
+def _column_body(f, context, x: float, y: float, z0: float, z1: float, b: float, h: float, angle_deg: float):
+    """Rectangle b (along the local 2 axis, +X at angle 0) by h, extruded from z0 to z1 at (x, y)."""
+    a = math.radians(angle_deg)
+    place = f.createIfcAxis2Placement3D(
+        f.createIfcCartesianPoint((x, y, z0)), f.createIfcDirection((0.0, 0.0, 1.0)),
+        f.createIfcDirection((math.cos(a), math.sin(a), 0.0)))
+    profile = f.createIfcRectangleProfileDef("AREA", None, f.createIfcAxis2Placement2D(f.createIfcCartesianPoint((0.0, 0.0)), None), b, h)
+    solid = f.createIfcExtrudedAreaSolid(profile, place, f.createIfcDirection((0.0, 0.0, 1.0)), z1 - z0)
+    return f.createIfcShapeRepresentation(context, "Body", "SweptSolid", [solid])
+
+
+def _beam_body(f, context, p1: list[float], p2: list[float], b: float, h: float):
+    """Rectangle b wide and h deep, extruded along the beam axis from p1 to p2; hangs below the line (top aligned)."""
+    d = [p2[i] - p1[i] for i in range(3)]
+    length = math.sqrt(sum(v * v for v in d))
+    axis = [v / length for v in d]
+    side = (-axis[1], axis[0], 0.0)
+    norm = math.hypot(side[0], side[1])
+    side = (side[0] / norm, side[1] / norm, 0.0) if norm > 1e-9 else (1.0, 0.0, 0.0)  # vertical axis: any horizontal
+    place = f.createIfcAxis2Placement3D(
+        f.createIfcCartesianPoint(tuple(p1)), f.createIfcDirection(tuple(axis)), f.createIfcDirection(side))
+    # profile x = side (width b), y = axis x side = up; centre it so the top face is on the line
+    profile = f.createIfcRectangleProfileDef(
+        "AREA", None, f.createIfcAxis2Placement2D(f.createIfcCartesianPoint((0.0, -h / 2)), None), b, h)
+    solid = f.createIfcExtrudedAreaSolid(profile, place, f.createIfcDirection((0.0, 0.0, 1.0)), length)
+    return f.createIfcShapeRepresentation(context, "Body", "SweptSolid", [solid])
 
 
 def add_wall(f, body, level, name: str, polygon: list[tuple[float, float]], bars: list[dict], z0: float,

@@ -131,3 +131,43 @@ def test_walls_starting_above_the_first_story_are_not_skipped(monkeypatch):
 
     monkeypatch.setattr(es, "read_segments", none)
     assert "no tiene muros" in srv._classify_pier(None, "C9", ["N1", "N2"])
+
+
+_EMPTY_CONTEXT = {"format": "placaia-context/1", "stories": [], "columns": [], "beams": [], "slabs": [], "walls": [],
+                  "warnings": []}
+
+
+def test_design_pier_saves_the_model_geometry_next_to_the_design(fake_etabs, monkeypatch):
+    from placaia import etabs_context
+
+    monkeypatch.setattr(etabs_context, "read", lambda model: dict(_EMPTY_CONTEXT))
+    res = srv.design_pier("PX", str(fake_etabs / "out"), r=4.86, drift_factor=4.131, combos=["Comb1", "Comb2"],
+                          seismic_cases=["SDX"])
+    assert res["context_file"] == str(fake_etabs / "out" / "modelo_etabs.json") and "warnings" not in res
+    assert etabs_context.load(fake_etabs / "out")["format"] == "placaia-context/1"
+
+
+def test_a_geometry_failure_only_adds_a_warning_to_the_design(fake_etabs, monkeypatch):
+    from placaia import etabs_context
+
+    def boom(model):
+        raise RuntimeError("COM ocupado")
+
+    monkeypatch.setattr(etabs_context, "read", boom)
+    res = srv.design_pier("PX", str(fake_etabs / "out"), r=4.86, drift_factor=4.131, combos=["Comb1", "Comb2"],
+                          seismic_cases=["SDX"])
+    assert res["found"] and "context_file" not in res
+    assert any("COM ocupado" in w and "modelo_etabs.json" in w for w in res["warnings"])
+    assert not (fake_etabs / "out" / "modelo_etabs.json").exists()
+
+
+def test_design_building_saves_the_geometry_once_at_the_end(fake_etabs, monkeypatch):
+    from placaia import etabs_context
+
+    calls = []
+    monkeypatch.setattr(etabs_context, "read", lambda model: calls.append(1) or dict(_EMPTY_CONTEXT))
+    monkeypatch.setattr(etabs_live, "status", lambda model: {
+        "model": "fake.EDB", "piers": ["PX"], "stories": list(reversed(STORIES))})
+    res = srv.design_building(str(fake_etabs / "edificio"), r=4.86, drift_factor=4.131, combos=["Comb1", "Comb2"],
+                              seismic_cases=["SDX"])
+    assert calls == [1] and res["context_file"] == str(fake_etabs / "edificio" / "modelo_etabs.json")

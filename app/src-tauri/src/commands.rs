@@ -296,9 +296,22 @@ pub async fn model3d_load(app: tauri::AppHandle, dir: String) -> Result<serde_js
 
 /// One IFC4 file for the whole building, for Revit.
 #[tauri::command]
-pub async fn model3d_export_ifc(app: tauri::AppHandle, dir: String, out: String) -> Result<etabs::IfcExport, String> {
+pub async fn model3d_export_ifc(
+    app: tauri::AppHandle,
+    dir: String,
+    out: String,
+    with_context: Option<bool>,
+) -> Result<etabs::IfcExport, String> {
     let cli = etabs::current_cli(&data_dir(&app)?);
-    off_ui(move || etabs::model3d_ifc(&cli.program, &dir, &out)).await
+    off_ui(move || etabs::model3d_ifc(&cli.program, &dir, &out, with_context.unwrap_or(false))).await
+}
+
+/// Read the geometry of the whole open ETABS model into the design folder (`modelo_etabs.json`). Read-only on the
+/// model; the 3D view uses it as context. Off the UI thread: it talks to ETABS.
+#[tauri::command]
+pub async fn model3d_load_context(app: tauri::AppHandle, dir: String) -> Result<etabs::ContextInfo, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::load_context(&cli.program, &dir)).await
 }
 
 /// Alternatives to a designed pier, evaluated by the engine. Slow (minutes): off the UI thread. Nothing is

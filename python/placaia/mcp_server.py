@@ -20,7 +20,7 @@ from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 
-from . import acad_live, approvals, core, csicol, dxf, etabs, etabs_live, etabs_model, etabs_section, ifc, improve, memoria, opt, runs, seismic
+from . import acad_live, approvals, core, csicol, dxf, etabs, etabs_context, etabs_live, etabs_model, etabs_section, ifc, improve, memoria, opt, runs, seismic
 from .model import REBAR, Wall
 
 Sign = Literal["as_exported", "inverted"]
@@ -89,6 +89,25 @@ def _connect():
     if "model" not in cache:
         cache["model"] = etabs_live.connect()
     return cache["model"]
+
+
+def _save_context(model, folder: Path) -> dict:
+    """Save the geometry of the whole ETABS model (`modelo_etabs.json`) next to the design: cheap and read-only.
+    Whatever goes wrong only becomes a warning: the design itself never depends on it."""
+    try:
+        info = etabs_context.write_for(model, folder)
+    except Exception as e:  # noqa: BLE001 - a COM error of any kind must not fail a finished design
+        return {"warnings": [f"no se pudo guardar la geometría del modelo ({etabs_context.FILE}): {e}"]}
+    return {"context_file": info["path"], "warnings": []}
+
+
+def _with_context(result: dict, saved: dict) -> dict:
+    """Add what `_save_context` reported to a design result (the key `warnings` only when there is one)."""
+    if saved.get("context_file"):
+        result["context_file"] = saved["context_file"]
+    if saved["warnings"]:
+        result["warnings"] = [*result.get("warnings", []), *saved["warnings"]]
+    return result
 
 
 def _segments(model, pier: str, story: str):
@@ -1222,10 +1241,12 @@ def design_pier(
     forces = str(out / f"{pier}_forces.csv")
     etabs_export_pier_forces(forces, combos=combos, piers=[pier])
     _forces.cache_clear()
+    standalone = _run_reads.get() is None  # inside design_building the context is saved once, at the end
     with _reads_scope():  # ETABS is read once for the whole run (see `_run_reads`)
-        return _design_pier(
+        result = _design_pier(
             pier, out, forces, r, drift_factor, combos, seismic_cases, max_groups, tie_bar, waste, project,
             sign_list, grid, mua_at)
+        return _with_context(result, _save_context(_connect(), out)) if standalone else result
 
 
 def _design_pier(pier: str, out: Path, forces: str, r: float, drift_factor: float, combos: list[str],
@@ -1655,9 +1676,10 @@ def design_building(
                 rows.append({"pier": pier, "title": g["title"], **g["steel"], "complete": _group_complete(g),
                              "memoria": Path(g["memoria"]).name})
     book = _write_takeoff_book(Path(out_dir) / "metrado_acero_placas.xlsx", project or info["model"], rows)
-    return {"model": info["model"], "designed": designed, "skipped": skipped, "takeoff": str(book),
-            "steel_total_kg": sum(r["total_kg"] for r in rows),
-            "complete": all(d["complete"] for d in designed.values()) and bool(designed)}
+    result = {"model": info["model"], "designed": designed, "skipped": skipped, "takeoff": str(book),
+              "steel_total_kg": sum(r["total_kg"] for r in rows),
+              "complete": all(d["complete"] for d in designed.values()) and bool(designed)}
+    return _with_context(result, _save_context(model, Path(out_dir)))
 
 
 def main() -> None:

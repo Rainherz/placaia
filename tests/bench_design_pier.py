@@ -52,6 +52,7 @@ def install(monkeypatch) -> None:
         return {"path": out_path, "rows": len(rows) - 1}
 
     monkeypatch.setattr(srv, "etabs_export_pier_forces", export)
+    monkeypatch.setattr(srv, "_save_context", lambda model, folder: {"warnings": []})  # the engine result is what is captured
     monkeypatch.setattr(etabs_live, "connect", lambda: FakeModel())
     monkeypatch.setattr(etabs_live, "wall_height_and_top_displacement", lambda model, pier, output: {
         "output": output, "hm_m": 21.6, "stories_m": LEVELS, "two_stories_m": 10.8,
