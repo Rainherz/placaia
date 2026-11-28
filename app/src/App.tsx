@@ -23,7 +23,7 @@ import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
 import { TitleBlock } from "./components/TitleBlock";
-import { dcOf, type Proposal, type Revision, type RedesignOptions, type SizeLimits, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
+import { dcOf, type EndCheck, type WallShear, type Proposal, type Revision, type RedesignOptions, type SizeLimits, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
@@ -114,6 +114,8 @@ export default function App() {
   const etabsBridge = useRef<EtabsBridge | null>(null); // lets the assistant ask for the improvement the "Mejorar" button runs
   const [approved, setApproved] = useState<ApprovalRecord | null>(null);
   const [report, setReport] = useState<{ markdown: string; saved: string | null } | null>(null);
+  const [lastShear, setLastShear] = useState<WallShear | null>(null);
+  const [lastBoundary, setLastBoundary] = useState<EndCheck[] | null>(null);
   const [history, setHistory] = useState<ApprovalRecord[]>([]);
   const toggleChat = () => setChatOpen((o) => {
     try { localStorage.setItem(CHAT_STORE, o ? "0" : "1"); } catch { /* private mode */ }
@@ -229,18 +231,34 @@ export default function App() {
     }
   };
 
-  const runShear = (p: ShearParams) => { setModelData((d) => ({ ...d, hm: p.hm })); return api.shear(sign!, p); };
-  const runBoundary = (p: BoundaryParams) => { setModelData((d) => ({ ...d, hm: p.hm, delta_u: p.delta_u })); return api.boundary(sign!, p); };
+  // The last shear and boundary results the engineer ran go to the calculation report.
+  const runShear = async (p: ShearParams) => {
+    setModelData((d) => ({ ...d, hm: p.hm }));
+    const r = await api.shear(sign!, p);
+    setLastShear(r);
+    return r;
+  };
+  const runBoundary = async (p: BoundaryParams) => {
+    setModelData((d) => ({ ...d, hm: p.hm, delta_u: p.delta_u }));
+    const r = await api.boundary(sign!, p);
+    setLastBoundary(r);
+    return r;
+  };
 
   // Calculation report from the engine's results; boundary elements when hm and δu are known.
   const writeReport = async (notes: string | null) => {
     if (!project || !sign || !analysis) throw new Error("Primero abre la placa y elige el signo.");
+    // Last results run by the engineer; else computed now from the data the app already has.
+    // The demo only holds results of the layout as read from the file.
+    const canCompute = !(demo && project.revision != null);
     const critical = [...analysis.checks].sort((x, y) => Math.max(y.dc_strong, y.dc_weak) - Math.max(x.dc_strong, x.dc_weak))[0];
-    const boundary = modelData.hm && modelData.delta_u && critical
-      ? await api.boundary(sign, { story: critical.story, location: critical.location, hm: modelData.hm, delta_u: modelData.delta_u }).catch(() => null)
-      : null;
+    const shearParams = example?.shear ?? hintShear;
+    const boundaryParams = example?.boundary ?? hintBoundary
+      ?? (modelData.hm && modelData.delta_u && critical ? { story: critical.story, location: critical.location, hm: modelData.hm, delta_u: modelData.delta_u } : null);
+    const shear = lastShear ?? (canCompute && shearParams ? await api.shear(sign, shearParams).catch(() => null) : null);
+    const boundary = lastBoundary ?? (canCompute && boundaryParams ? await api.boundary(sign, boundaryParams).catch(() => null) : null);
     const markdown = buildReport({
-      project, sign, analysis, boundary, notes,
+      project, sign, analysis, boundary, shear, notes,
       date: new Date().toISOString().slice(0, 10),
       revisions: proposal?.revision.applied ? [proposal.revision] : [],
       approval: approved,
@@ -299,7 +317,7 @@ export default function App() {
   );
 
   // Any approval and proposal belong to one sign convention; changing it starts over.
-  useEffect(() => { setApproved(null); setProposal(null); setLocks([]); setCoreLength(null); setSizes({ min: null, max: null }); setBaseline(null); }, [sign]);
+  useEffect(() => { setApproved(null); setProposal(null); setLocks([]); setCoreLength(null); setSizes({ min: null, max: null }); setBaseline(null); setLastShear(null); setLastBoundary(null); }, [sign]);
 
   // Engine layout revisions: propose, apply (the project takes the new bars) or go back.
   const redesignStep = async (work: () => Promise<void>) => {
@@ -327,6 +345,7 @@ export default function App() {
     setAnalysis(await api.analyze(sign!));
     setProposal((r) => (r ? { ...r, revision: { ...r.revision, applied: apply } } : r));
     if (!apply) setBaseline(null); // back to the original: nothing to compare
+    setLastShear(null); setLastBoundary(null); // results of the previous layout
   });
   // Rejecting keeps the revision in the log (never applied) and goes back to the current layout.
   const rejectProposal = () => { setProposal(null); setBaseline(null); setPicked(null); };
@@ -352,7 +371,7 @@ export default function App() {
       // a layout accepted in an earlier session comes back with the wall
       const restored = await api.restoreRevision(sign).catch(() => null); // best effort: never blocks the analysis
       if (!live) return;
-      if (restored) setProject(restored.project);
+      if (restored) { setProject(restored.project); setLastShear(null); setLastBoundary(null); }
       const a = await api.analyze(sign);
       if (!live) return;
       setAnalysis(a);
@@ -544,7 +563,10 @@ export default function App() {
             </section>
           </main>
 
-          {report && <ReportView markdown={report.markdown} saved={report.saved} onSave={saveReport} onClose={() => setReport(null)} />}
+          {report && <ReportView markdown={report.markdown} saved={report.saved} figure={analysis?.zones ? (
+            <ArmadoDrawing wall={project.wall} section={project.wall.section} zones={analysis.zones}
+              title={`Placa ${project.name}`} subtitle={`(${stories[0] ?? ""} @ ${stories[stories.length - 1] ?? ""} Nivel)`} />
+          ) : null} onSave={saveReport} onClose={() => setReport(null)} />}
           <AssistantDrawer open={chatOpen} onToggle={toggleChat}>
             <AssistantPanel
               hasKey={apiKey !== ""}

@@ -63,4 +63,18 @@ describe("calculation report", () => {
     expect(md).toContain("CIP 12345");
     expect(md).not.toContain("Pendiente de firma");
   });
+
+  it("reports the shear design when it was verified", () => {
+    const shear = {
+      governing: { story: "N1", pier: "P1a", combo: "Comb4 Max", location: "Bottom", p: 0, v2: 0, v3: 0, t: 0, m2: 0, m3: 0 },
+      mn: 5000, lm: 595, thickness: 30,
+      result: { amplification: 1.85, vu: 210.4, alpha_c: 0.53, vc: 95.2, vs: 160.1, rho_h: 0.0032, spacing_required: 19.7, spacing_max: 40, spacing: 15, within_max_strength: true },
+    } as unknown as import("./types").WallShear;
+    const md = buildReport({ project, sign: "as_exported", analysis, date: "2026-11-28", shear });
+    expect(md).not.toMatch(/Corte[^\n]*\n\nNo verificado/);
+    expect(md).toContain("N1 Comb4 Max Base");
+    expect(md).toContain("Mn/Mua = 1.85");
+    expect(md).toContain("Vu = 210.4 t");
+    expect(md).toContain("15 cm (requerido 19.7 cm, máximo 40.0 cm)");
+  });
 });

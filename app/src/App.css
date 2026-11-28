@@ -693,3 +693,30 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
 .report-body th, .report-body td { border-bottom: 1px solid var(--rule); padding: 4px 10px; text-align: left; }
 .report-body h1 { font-size: 24px; margin: 16px 0 4px; letter-spacing: .02em; }
 .report-body h2 { font-size: 17px; margin: 22px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--rule); }
+
+.report-figure { margin: 16px 0 4px; max-width: 640px; }
+.report-figure figcaption { font: 600 12px var(--font-mono); color: var(--muted); text-align: center; }
+/* PDF / print: only the report, on white paper */
+@media print {
+  body * { visibility: hidden; }
+  .report-backdrop { position: static; background: none; padding: 0; display: block; }
+  .report, .report * { visibility: visible; }
+  .report {
+    position: absolute; inset: 0 auto auto 0; width: 100%; max-height: none; border: 0;
+    --paper: #fff; --ink: #111; --rule: #bbb; --muted: #555;
+    background: #fff; color: #111;
+  }
+  html, body { background: #fff !important; }
+  .report-bar { display: none; }
+  /* the CAD drawing in ink on paper */
+  .report-figure .ar-bar, .report-figure .ar-label text { fill: #111; }
+  .report-figure .ar-label line { stroke: #111; }
+  .report-figure .ar-dim line { stroke: #15803d; }
+  .report-figure .ar-dim text { fill: #15803d; }
+  .report-figure .ar-title, .report-figure .ar-sub { fill: #111; }
+  .report-figure .ar-core { stroke: #1d4ed8; }
+  .report-figure .ar-concrete { stroke: #b91c1c; }
+  .report-body { overflow: visible; padding: 0; }
+  .report-body table, .report-figure { break-inside: avoid; }
+  .report-body h2 { break-after: avoid; }
+}
