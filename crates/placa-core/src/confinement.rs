@@ -74,9 +74,12 @@ pub fn design_confinement_with(
     } else {
         (2.0 * b_min / 3.0).min(35.0)
     };
-    let so = if ingeniero { criterio::so(i.hx) } else { so(i.hx) };
+    // so/s_max use the spacing the crossties leave (never above hx_max): a core probed with its full
+    // length as hx would otherwise give a negative so (10 + (35 − hx)/3 < 0). hx_ok still reports i.hx.
+    let hx_eff = if ingeniero { i.hx.min(hx_max) } else { i.hx };
+    let so = if ingeniero { criterio::so(hx_eff) } else { so(i.hx) };
     let s_max = if ingeniero {
-        criterio::s_max(i.db_long, b_min, i.hx)
+        criterio::s_max(i.db_long, b_min, hx_eff)
     } else {
         (6.0 * i.db_long).min(b_min / 3.0).min(so)
     };

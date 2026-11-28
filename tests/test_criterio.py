@@ -395,3 +395,11 @@ def test_the_memoised_engine_calls_never_mix_the_profiles():
     assert core.check_boundaries(wall, rows, criterio="e060", **kw) == old
     red = core.check_boundaries(wall, crit.apply_redundancy(rows, True), criterio="ingeniero", **kw)
     assert red != ing
+
+
+def test_repeated_warnings_of_one_rule_read_as_one_line_with_the_count():
+    from placaia import criterio as crit
+    w = lambda msg: {"criterio": "CRIT-01-§4.leb-adoptada", "tipo": "pendiente", "articulo": None, "mensaje": msg}
+    out = crit.merge_warnings([w("Leb 37.1 cm"), w("Leb 36.1 cm")], [w("Leb 37.1 cm"), w("Leb 22.6 cm")])
+    assert len(out) == 1 and out[0]["casos"] == 3
+    assert out[0]["mensaje"] == "Leb 37.1 cm (y 2 casos similares más)"

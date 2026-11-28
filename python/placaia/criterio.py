@@ -143,15 +143,23 @@ def registry() -> list[dict]:
 
 
 def merge_warnings(*groups) -> list[dict]:
-    """Warnings of several engine calls, each (criterion, message) once, in first-seen order."""
-    seen: set[tuple] = set()
-    out: list[dict] = []
+    """Warnings of several engine calls: one per (criterion, kind, article), in first-seen order, with
+    the number of distinct cases (`casos`) so a rule repeated in every wall reads as one line."""
+    by_key: dict[tuple, dict] = {}
     for group in groups:
         for w in group or ():
-            key = (w["criterio"], w["tipo"], w.get("articulo"), w["mensaje"])
-            if key not in seen:
-                seen.add(key)
-                out.append(w)
+            key = (w["criterio"], w["tipo"], w.get("articulo"))
+            if key not in by_key:
+                by_key[key] = {**w, "casos": 1, "_msgs": {w["mensaje"]}}
+            elif w["mensaje"] not in by_key[key]["_msgs"]:
+                by_key[key]["_msgs"].add(w["mensaje"])
+                by_key[key]["casos"] += 1
+    out = []
+    for w in by_key.values():  # first-seen order; repeated cases summarised on the first message
+        n = w.pop("_msgs") and w["casos"]
+        if n > 1:
+            w["mensaje"] = f"{w['mensaje']} (y {n - 1} casos similares más)"
+        out.append(w)
     return out
 
 

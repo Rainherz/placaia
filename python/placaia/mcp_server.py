@@ -1710,6 +1710,19 @@ def improve_pier(
             "section_change": _section_change(base, pier, r, mua_at)}
 
 
+def _labels_with_walls(model) -> set[str] | None:
+    """Pier labels that have wall panels assigned (from "Pier Section Properties"); None if unreadable."""
+    try:
+        t = model.DatabaseTables.GetTableForDisplayArray("Pier Section Properties", [], "All")
+        f = list(t[2] or ())
+        if not f or "Pier" not in f:
+            return None
+        w, i = len(f), f.index("Pier")
+        return {t[4][k * w + i] for k in range(t[3])}
+    except Exception:  # noqa: BLE001 - classification below still reports each pier
+        return None
+
+
 def _classify_pier(model, pier: str, stories: list[str]) -> str | None:
     """None when the pier is an orthogonal wall the engine can design, else the reason it is skipped.
     Walls may start above the first story (podiums, transfer levels): the pier's own lowest story
@@ -1781,7 +1794,11 @@ def design_building(
     bottom_up = list(reversed(info["stories"]))  # GetNameList lists stories top-down
     names = piers or info["piers"]
     designed, skipped, rows = {}, {}, []
+    with_walls = _labels_with_walls(model)
+    empty = [p for p in names if with_walls is not None and p not in with_walls]  # labels defined, nothing assigned
     for pier in names:
+        if pier in empty:
+            continue
         reason = _classify_pier(model, pier, bottom_up) if bottom_up else "modelo sin pisos"
         if reason:
             skipped[pier] = reason
@@ -1809,7 +1826,8 @@ def design_building(
                              "memoria": Path(g["memoria"]).name})
     book = _write_takeoff_book(Path(out_dir) / "metrado_acero_placas.xlsx", project or info["model"], rows)
     merged = crit.merge_warnings(*((d.get("criterio") or {}).get("advertencias", []) for d in designed.values()))
-    result = {"model": info["model"], "designed": designed, "skipped": skipped, "takeoff": str(book),
+    result = {"model": info["model"], "designed": designed, "skipped": skipped, "empty_labels": empty,
+              "takeoff": str(book),
               "steel_total_kg": sum(r["total_kg"] for r in rows),
               "complete": all(d["complete"] for d in designed.values()) and bool(designed),
               "criterio": crit.block(criterio, ("forces", "interaction", "section", "shear", "web", "boundary", "confinement",
