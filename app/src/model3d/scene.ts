@@ -1,6 +1,7 @@
 // From the building model to what is painted: translucent wall prisms, rebar segments and core outlines,
 // sorted for the painter's algorithm, plus picking. Pure functions over the model and the camera.
 import { project, toEye, type Camera, type Viewport } from "./camera";
+import type { Deform } from "./sismo";
 import type { BuildingModel, GroupStatus, ModelGroup, Vec3 } from "./types";
 import type { Layers } from "./views";
 
@@ -45,6 +46,8 @@ export interface Scene {
   context: ContextPrism[];
   /** Draw the bars and core outlines of the designed walls. */
   rebar: boolean;
+  /** Seismic deformation: every point moves with its story. Absent: the building as designed. */
+  deform?: Deform;
 }
 
 export const CONTEXT_RGB: Record<ContextKind, Rgb> = {
@@ -144,7 +147,37 @@ export interface DrawItem {
 
 interface Face { pts: Vec3[]; normal: Vec3; center: Vec3 }
 
-function faces(p: { outline: [number, number][]; z0: number; z1: number }): Face[] {
+const sub3 = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const cross3 = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+/** Interior story levels between z0 and z1: where a deformed element bends. */
+const levelsBetween = (zs: number[], z0: number, z1: number) => zs.filter((z) => z > z0 + EPS && z < z1 - EPS);
+
+/** Faces of the prism with every vertex moved by the deformation; vertical faces get a vertex at each story level they
+ * cross so they bend with the stories. `anchor` makes the element follow one level (slabs and beams). */
+function facesDeformed(p: { outline: [number, number][]; z0: number; z1: number }, d: Deform, anchor?: number): Face[] {
+  const w = (q: Vec3) => d.warp(q, anchor);
+  const mids = anchor === undefined ? levelsBetween(d.zs, p.z0, p.z1) : [];
+  return facesPlain(p).map((f, i) => {
+    const side = i < p.outline.length;
+    let pts = f.pts;
+    if (side && mids.length > 0) {
+      const [a0, b0, b1, a1] = f.pts;
+      pts = [a0, b0, ...mids.map((z): Vec3 => [b0[0], b0[1], z]), b1, a1, ...[...mids].reverse().map((z): Vec3 => [a0[0], a0[1], z])];
+    }
+    const moved = pts.map(w);
+    const n = cross3(sub3(w(f.pts[1]), w(f.pts[0])), sub3(w(f.pts[2]), w(f.pts[0])));
+    const len = Math.hypot(n[0], n[1], n[2]);
+    return { pts: moved, normal: len > 1e-12 ? [n[0] / len, n[1] / len, n[2] / len] : f.normal, center: w(f.center) };
+  });
+}
+
+function faces(p: { outline: [number, number][]; z0: number; z1: number }, d?: Deform, anchor?: number): Face[] {
+  if (d) return facesDeformed(p, d, anchor);
+  return facesPlain(p);
+}
+
+function facesPlain(p: { outline: [number, number][]; z0: number; z1: number }): Face[] {
   const out: Face[] = [];
   const n = p.outline.length;
   for (let i = 0; i < n; i++) {
@@ -190,12 +223,15 @@ export function frame(scene: Scene, cam: Camera, view: Viewport, selected: strin
   const entries: Entry[] = [];
   const slabs: Entry[] = [];
 
+  const d = scene.deform;
+  const anchorOf = (c: ContextPrism) => (c.kind === "slab" || c.kind === "beam" ? c.z1 : undefined); // rigid horizontal pieces
   for (const c of scene.context) {
-    const depth = project(cam, centre(c.outline, c.z0, c.z1), view)?.depth ?? Infinity;
+    const mid = centre(c.outline, c.z0, c.z1);
+    const depth = project(cam, d ? d.warp(mid, anchorOf(c)) : mid, view)?.depth ?? Infinity;
     if (depth === Infinity) continue;
     const id = `ctx:${c.kind}:${c.label}`;
     const emit = () => {
-      for (const f of faces(c)) {
+      for (const f of faces(c, d, anchorOf(c))) {
         if (dot(f.normal, toEye(cam, f.center)) <= 0) continue;
         const s = screen(cam, view, f.pts);
         if (s) items.push({ kind: "face", layer: "front", group: id, selected: false, pts: s, closed: true, color: CONTEXT_RGB[c.kind], alpha: CONTEXT_ALPHA[c.kind], width: 0.7 });
@@ -205,9 +241,10 @@ export function frame(scene: Scene, cam: Camera, view: Viewport, selected: strin
   }
 
   for (const p of scene.prisms) {
-    const depth = project(cam, centre(p.outline, p.z0, p.z1), view)?.depth ?? Infinity;
+    const mid = centre(p.outline, p.z0, p.z1);
+    const depth = project(cam, d ? d.warp(mid) : mid, view)?.depth ?? Infinity;
     if (depth === Infinity) continue;
-    entries.push({ depth, emit: () => emitDesigned(p, scene.rebar, cam, view, selected, items) });
+    entries.push({ depth, emit: () => emitDesigned(p, scene.rebar, cam, view, selected, items, d) });
   }
 
   for (const group of [slabs, entries]) {
@@ -217,10 +254,10 @@ export function frame(scene: Scene, cam: Camera, view: Viewport, selected: strin
   return items;
 }
 
-function emitDesigned(p: Prism, rebar: boolean, cam: Camera, view: Viewport, selected: string | null, items: DrawItem[]): void {
+function emitDesigned(p: Prism, rebar: boolean, cam: Camera, view: Viewport, selected: string | null, items: DrawItem[], d?: Deform): void {
   const sel = p.group.id === selected;
   const color = COLORS[p.group.status];
-  const all = faces(p).map((f) => ({ f, front: dot(f.normal, toEye(cam, f.center)) > 0 }));
+  const all = faces(p, d).map((f) => ({ f, front: dot(f.normal, toEye(cam, f.center)) > 0 }));
   const push = (layer: Layer, pts: { x: number; y: number }[], extra: Partial<DrawItem> & Pick<DrawItem, "kind" | "closed" | "color" | "alpha" | "width">) =>
     items.push({ layer, group: p.group.id, selected: sel, pts, ...extra });
 
@@ -231,11 +268,13 @@ function emitDesigned(p: Prism, rebar: boolean, cam: Camera, view: Viewport, sel
   if (rebar) {
     for (const b of p.group.bars) {
       if (b.z0 >= p.z1) continue;
-      const s = screen(cam, view, [[b.x, b.y, b.z0], [b.x, b.y, Math.min(b.z1, p.z1)]]);
+      const top = Math.min(b.z1, p.z1);
+      const ends: Vec3[] = [[b.x, b.y, b.z0], ...(d ? levelsBetween(d.zs, b.z0, top).map((z): Vec3 => [b.x, b.y, z]) : []), [b.x, b.y, top]];
+      const s = screen(cam, view, d ? ends.map((q) => d.warp(q)) : ends);
       if (s) push("bars", s, { kind: "line", closed: false, color: REBAR_RGB, alpha: 0.9, width: sel ? 1.8 : 1.2 });
     }
     for (const core of p.group.cores) {
-      const s = screen(cam, view, core.map(([x, y]) => [x, y, p.z1] as Vec3));
+      const s = screen(cam, view, core.map(([x, y]) => (d ? d.warp([x, y, p.z1]) : [x, y, p.z1]) as Vec3));
       if (s) push("core", s, { kind: "line", closed: true, color: REBAR_RGB, alpha: 0.7, width: 1 });
     }
   }
@@ -258,7 +297,7 @@ function inside(poly: { x: number; y: number }[], x: number, y: number): boolean
 export function pickGroup(scene: Scene, cam: Camera, view: Viewport, x: number, y: number): string | null {
   let best: { id: string; depth: number } | null = null;
   for (const p of scene.prisms) {
-    for (const f of faces(p)) {
+    for (const f of faces(p, scene.deform)) {
       if (dot(f.normal, toEye(cam, f.center)) <= 0) continue;
       const s = screen(cam, view, f.pts);
       if (!s || !inside(s, x, y)) continue;

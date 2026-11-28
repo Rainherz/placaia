@@ -187,6 +187,27 @@ fn dynamic_shear_check(input: &str) -> PyResult<String> {
     )
 }
 
+/// Story drift check (E.030-2018 arts. 31 and 32); `input` is {"elastic", "factor", "material"}
+/// (material defaults to "concreto_armado"): inelastic = factor x elastic against the limit.
+#[pyfunction]
+fn drift_check(input: &str) -> PyResult<String> {
+    #[derive(serde::Deserialize)]
+    struct In {
+        elastic: f64,
+        factor: f64,
+        #[serde(default = "concrete")]
+        material: String,
+    }
+    fn concrete() -> String {
+        "concreto_armado".into()
+    }
+    let i: In = parse("drift input", input)?;
+    dump(
+        &placa_core::drift::drift_check(i.elastic, i.factor, &i.material)
+            .map_err(PyValueError::new_err)?,
+    )
+}
+
 /// Articles the engine applies (each with its verification state); `module` is a core module
 /// name such as "shear", or "" / "all" for the whole registry.
 #[pyfunction]
@@ -411,6 +432,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(spectrum, m)?)?;
     m.add_function(wrap_pyfunction!(takeoff, m)?)?;
     m.add_function(wrap_pyfunction!(dynamic_shear_check, m)?)?;
+    m.add_function(wrap_pyfunction!(drift_check, m)?)?;
     m.add_function(wrap_pyfunction!(check_biaxial, m)?)?;
     m.add_function(wrap_pyfunction!(check_biaxial_signs, m)?)?;
     m.add_function(wrap_pyfunction!(biaxial_first_failure, m)?)?;

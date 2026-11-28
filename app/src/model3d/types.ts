@@ -43,6 +43,31 @@ export interface ContextSlab { name: string; story: string; polygon: [number, nu
 /** Vertical wall panel seen as a segment a-b in plan; `pier` is its ETABS pier label (null when it has none). */
 export interface ContextWall { name: string; pier: string | null; story: string; a: [number, number]; b: [number, number]; z0: number; z1: number; thickness: number; nominal: boolean }
 
+/** A story's diaphragm at its center of mass: displacement (m) and rotation about Z (rad) from ETABS, plus where it sits (m). */
+export interface SismoStory { story: string; diaphragm: string; ux: number; uy: number; rz: number; x: number; y: number }
+/** Response-spectrum case (or SDX/SDY-like combination): displacements of each story, maximum step. */
+export interface SismoCase { id: string; name: string; kind: "spectrum" | "combo"; stories: SismoStory[] }
+/** Modal shape: arbitrary amplitude (ETABS normalization), with its period in seconds when the table gave it. */
+export interface SismoMode { id: string; mode: number; case: string; period: number | null; stories: SismoStory[] }
+/** One story drift row after the engine's check (E.030-2018 arts. 31 and 32; the articles are unverified). */
+export interface SismoDriftRow { case: string; story: string; direction: string; elastic: number; inelastic: number; limit: number; ratio: number; ok: boolean }
+export interface SismoDerivas {
+  parametros: { factor: number; material: string; limite: number };
+  filas: SismoDriftRow[];
+  articulos: { code: string; description: string; verified: boolean; reference: string }[];
+}
+/** Seismic response read from ETABS (`sismo` of modelo_etabs.json, placaia-sismo/1, metres and radians). */
+export interface SismoModel {
+  format: "placaia-sismo/1";
+  cases: SismoCase[];
+  modes: SismoMode[];
+  /** Elastic drift (Δ/h) per case, story and direction. */
+  drifts: { case: string; story: string; direction: string; elastic: number }[];
+  /** The engine's check of those drifts; null when no inelastic factor was known. */
+  derivas: SismoDerivas | null;
+  warnings: string[];
+}
+
 /** Geometry of the whole ETABS model (`modelo_etabs.json`, placaia-context/1, metres). Context only: nothing here is a design result. */
 export interface ContextModel {
   format: "placaia-context/1";
@@ -51,6 +76,8 @@ export interface ContextModel {
   columns: ContextColumn[]; beams: ContextBeam[]; slabs: ContextSlab[]; walls: ContextWall[];
   bounds: { min: Vec3; max: Vec3 };
   warnings: string[];
+  /** Seismic response of the analysed model; absent when ETABS had no results or it was skipped. */
+  sismo?: SismoModel | null;
 }
 
 export interface ModelPier {

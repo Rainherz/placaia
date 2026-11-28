@@ -13,7 +13,7 @@ agent uses, so results, runs and files are identical.
     placaia draw     --section P1_N1-N2.json --approval approval.json [--all-from resultado_design.json] [--json]
     placaia watch    --out carpeta --config cfg.json [--interval 10] [--jsonl]
     placaia model3d      --from carpeta [--ifc edificio.ifc [--con-contexto]] [--json]
-    placaia context      --out carpeta [--json]
+    placaia context      --out carpeta [--sin-sismo] [--drift-factor F] [--json]
 
 `design`, `building`, `improve`, `status`, `displacement`, `seismic` and `watch` read the model open in ETABS (Windows, analysed).
 `improve` compares the current design of a pier with engine-made alternatives (more story groups, extended grid,
@@ -319,7 +319,8 @@ def _context(args: argparse.Namespace) -> int:
     from . import etabs_context, etabs_live
 
     def work() -> tuple[dict, int]:
-        return etabs_context.write_for(etabs_live.connect(), args.out), 0
+        return etabs_context.write_for(etabs_live.connect(), args.out, sismo=not args.no_sismo,
+                                       drift_factor=args.drift_factor), 0
 
     if args.json:
         return _run_json(work)
@@ -332,6 +333,10 @@ def _context(args: argparse.Namespace) -> int:
     print(f"{c['columns']} columnas · {c['beams']} vigas · {c['slabs']} losas · {c['walls']} muros · {c['stories']} pisos")
     for w in res["warnings"]:
         print(f"  aviso: {w}")
+    s = res.get("sismo")
+    if s:
+        checked = f", {s['drift_checked']} derivas verificadas (factor {s['drift_factor']:g})" if s["drift_checked"] else ""
+        print(f"Sismo: {len(s['cases'])} casos ({', '.join(s['cases'])}), {s['modes']} modos{checked}")
     print(f"Geometría: {res['path']}")
     return 0
 
@@ -411,6 +416,10 @@ def main(argv: list[str] | None = None) -> int:
 
     cx = sub.add_parser("context", help="geometría de todo el modelo de ETABS abierto (columnas, vigas, losas, muros) para el 3D")
     cx.add_argument("--out", required=True, type=Path, help="carpeta de salida del diseño donde se guarda modelo_etabs.json")
+    cx.add_argument("--sin-sismo", dest="no_sismo", action="store_true",
+                    help="no leer el sismo (desplazamientos, modos y derivas) del modelo analizado")
+    cx.add_argument("--drift-factor", dest="drift_factor", type=float, default=None,
+                    help="factor de la deriva inelástica (p. ej. 0.85·R); por defecto el del último diseño de la carpeta")
     _json_arg(cx)
 
     dg = sub.add_parser("diagram", help="diagramas de interacción P-M (SVG) de cada grupo diseñado")

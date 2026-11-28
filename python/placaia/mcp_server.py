@@ -98,11 +98,11 @@ def _connect():
     return cache["model"]
 
 
-def _save_context(model, folder: Path) -> dict:
+def _save_context(model, folder: Path, drift_factor: float | None = None) -> dict:
     """Save the geometry of the whole ETABS model (`modelo_etabs.json`) next to the design: cheap and read-only.
     Whatever goes wrong only becomes a warning: the design itself never depends on it."""
     try:
-        info = etabs_context.write_for(model, folder)
+        info = etabs_context.write_for(model, folder, drift_factor=drift_factor)
     except Exception as e:  # noqa: BLE001 - a COM error of any kind must not fail a finished design
         return {"warnings": [f"no se pudo guardar la geometría del modelo ({etabs_context.FILE}): {e}"]}
     return {"context_file": info["path"], "warnings": []}
@@ -1351,7 +1351,7 @@ def design_pier(
         result = _design_pier(
             pier, out, forces, r, drift_factor, combos, seismic_cases, max_groups, tie_bar, waste, project,
             sign_list, grid, mua_at, criterio, redundante, min_s)
-        return _with_context(result, _save_context(_connect(), out)) if standalone else result
+        return _with_context(result, _save_context(_connect(), out, drift_factor)) if standalone else result
 
 
 def _design_pier(pier: str, out: Path, forces: str, r: float, drift_factor: float, combos: list[str],
@@ -1366,6 +1366,7 @@ def _design_pier(pier: str, out: Path, forces: str, r: float, drift_factor: floa
     order = list(levels)
     base_story = order[0]
     result = {"pier": pier, "criterio_id": criterio, "redundante": redundante, "hm_m": hm, "delta_u_cm": du,
+              "r": r, "drift_factor": drift_factor,
               "seismic_case": disp["output"],
               "stories": order, "stories_m": levels, "base_m": disp.get("base_m", 0.0), "tie_bar": tie_bar,
               "levels_m": levels, "two_stories_m": two, "base_story": base_story,
@@ -1833,7 +1834,7 @@ def design_building(
               "criterio": crit.block(criterio, ("forces", "interaction", "section", "shear", "web", "boundary", "confinement",
                             "CRIT-00-§4.areas", "CRIT-00-§4.espaciamientos", "CRIT-00-§5.recubrimiento",
                             "CRIT-00-§7.redondeo", "CRIT-02-§2", "CRIT-04-§2.eje2", "CRIT-03-§3.notacion"), merged, redundante)}
-    return _with_context(result, _save_context(model, Path(out_dir)))
+    return _with_context(result, _save_context(model, Path(out_dir), drift_factor))
 
 
 def main() -> None:

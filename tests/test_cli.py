@@ -269,8 +269,8 @@ def test_context_json_reads_the_open_model_and_saves_modelo_etabs(monkeypatch, t
     monkeypatch.setattr(etabs_live, "connect", lambda: object())
     seen = {}
 
-    def write_for(model, folder):
-        seen["folder"] = folder
+    def write_for(model, folder, **kw):
+        seen["folder"], seen["kw"] = folder, kw
         return {"format": "placaia-context/1", "path": str(Path(folder) / "modelo_etabs.json"), "warnings": ["x"],
                 "counts": {"stories": 2, "columns": 3, "beams": 4, "slabs": 1, "walls": 2}}
 
@@ -278,6 +278,10 @@ def test_context_json_reads_the_open_model_and_saves_modelo_etabs(monkeypatch, t
     code = cli.main(["context", "--out", str(tmp_path), "--json"])
     res = _json_out(capsys)
     assert code == 0 and res["counts"]["columns"] == 3 and Path(seen["folder"]) == tmp_path
+    assert seen["kw"] == {"sismo": True, "drift_factor": None}  # the seismic response is read by default
+    assert cli.main(["context", "--out", str(tmp_path), "--sin-sismo", "--drift-factor", "6.8", "--json"]) == 0
+    _json_out(capsys)
+    assert seen["kw"] == {"sismo": False, "drift_factor": 6.8}
     assert cli.main(["context", "--out", str(tmp_path)]) == 0
     assert "3 columnas" in capsys.readouterr().out
 

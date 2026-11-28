@@ -116,6 +116,7 @@ pub fn registry() -> Vec<Article> {
         &crate::biaxial::ARTICLES[..],
         &crate::beam::ARTICLES[..],
         &crate::predim::ARTICLES[..],
+        &crate::drift::ARTICLES[..],
     ] {
         for a in list {
             if !all.iter().any(|x| x.code == a.code) {
@@ -131,6 +132,9 @@ pub fn registry() -> Vec<Article> {
 pub fn for_module(name: &str) -> Vec<Article> {
     if name == "spectrum" {
         return crate::spectrum::ARTICLES.to_vec();
+    }
+    if name == "drift" {
+        return crate::drift::ARTICLES.to_vec();
     }
     if name == "seismic" {
         return crate::seismic::ARTICLES.to_vec();
@@ -328,7 +332,7 @@ mod tests {
             seen.push(module);
         }
         seen.sort();
-        assert_eq!(seen, ["beam", "biaxial", "predim", "seismic", "spectrum"]);
+        assert_eq!(seen, ["beam", "biaxial", "drift", "predim", "seismic", "spectrum"]);
     }
 
     #[test]

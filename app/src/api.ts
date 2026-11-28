@@ -375,10 +375,11 @@ export async function preciosSet(precios: Precios): Promise<void> {
   return invoke<void>("precios_set", { precios });
 }
 
-/** Read the geometry of the whole open ETABS model into the design folder (`modelo_etabs.json`). Read-only on the model. */
-export async function model3dLoadContext(dir: string): Promise<ContextInfo> {
+/** Read the geometry and the seismic response of the whole open ETABS model into the design folder (`modelo_etabs.json`).
+ * Read-only on the model. `driftFactor`: inelastic factor of the drift check (the designs of the folder give it when omitted). */
+export async function model3dLoadContext(dir: string, driftFactor?: number): Promise<ContextInfo> {
   needDesktop();
-  return invoke<ContextInfo>("model3d_load_context", { dir });
+  return invoke<ContextInfo>("model3d_load_context", { dir, driftFactor });
 }
 
 /** Ask where to save a file. Returns the path, or null if the engineer cancelled. */

@@ -3,6 +3,7 @@
  "base_story": "N1",
  "complete": true,
  "delta_u_cm": 12.393,
+ "drift_factor": 4.131,
  "forces": "<OUT>\\PX_forces.csv",
  "forces_sha256": "eac5906527e79a77b96b3d528590fd0c1466f54fb14b7df2fdc23bb8e523be24",
  "found": true,
@@ -412,6 +413,7 @@
   ]
  },
  "pier": "PX",
+ "r": 4.86,
  "section_sha256": {
   "PX_N1-N2.json": "20577e8ca44c3ef5eaed0855c07b3efcd2e810100c480f270b7ae9ffca1de891",
   "PX_N3-N4.json": "65edb5f3e4fba17549bdafa909dfda9ccf0d98e1be389216d1bf869ed3aedc3f",
