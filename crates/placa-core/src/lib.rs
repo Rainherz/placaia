@@ -17,4 +17,5 @@ pub mod seismic;
 pub mod shear;
 pub mod spectrum;
 pub mod takeoff;
+pub mod ties;
 pub mod web;
