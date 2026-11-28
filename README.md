@@ -1,0 +1,72 @@
+# PlacaIA
+
+PlacaIA **verifica placas de concreto armado según la E.060** a partir de los archivos que una oficina ya tiene: el `.CDB` de CSiCOL y la tabla *Pier Forces* exportada de ETABS. Calcula el diagrama de interacción, revisa todas las combinaciones y muestra si la placa cumple. **No necesita ETABS, CSiCOL ni AutoCAD instalados.** La IA conversa y propone, pero todos los números salen de un motor de cálculo determinista, y **aprobar siempre es decisión del ingeniero.**
+
+> Versión de prueba (Hackathon BIM + IA UNSA 2026, Reto 2). No usar todavía para firmar diseños reales.
+
+## Para ingenieros: probarla en Windows
+
+1. Descarga el instalador `PlacaIA_…_x64-setup.exe` desde **Actions → último run "windows" → Artifacts → PlacaIA-windows-installer**.
+2. Instálalo. Si aparece "Windows protegió su PC": **Más información → Ejecutar de todas formas**.
+3. Abre tu `.CDB` y tu tabla de ETABS (`.xlsx` o `.csv`). El rótulo dice si **CUMPLE** o **NO CUMPLE**.
+
+Qué comparar y cómo reportar: **[guía de prueba](docs/guia-prueba-ingeniero.md)**.
+
+### Datos que debes confirmar tú
+
+| Dato | Por qué importa |
+|------|-----------------|
+| **Signo de M** (como ETABS / invertido) | En secciones asimétricas cambia el resultado. Depende del eje local del pier en ETABS. |
+| **δu y hm** (elementos de borde) | Salen de tu modelo de ETABS. La app nunca los supone. |
+
+## Para el equipo: desarrollo
+
+### Requisitos
+
+Rust estable, Node 24+ con pnpm, y Python 3.10+ con [uv](https://docs.astral.sh/uv/) (solo para los adaptadores en Python). En Linux, Tauri necesita además `webkit2gtk-4.1`.
+
+### Comandos
+
+| Quiero… | Comando |
+|---------|---------|
+| Ver la interfaz en el navegador (demo P1A) | `cd app && pnpm install && pnpm dev` y abre http://localhost:5173 |
+| Abrir la app de escritorio | `cd app && pnpm tauri dev` |
+| Crear el instalador | `cd app && pnpm tauri build` (o dejar que lo haga CI en Windows) |
+| Correr las pruebas de Rust | `cargo test -p placa-core -p placa-io -p placaia-app` |
+| Correr las pruebas de la interfaz | `cd app && pnpm test` |
+| Preparar Python y correr sus pruebas | `uv venv .venv && uv pip install --python .venv maturin pytest openpyxl ezdxf ifcopenshell "mcp>=2.3,<3" && VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop && .venv/bin/python -m pytest` |
+| Verificar desde la terminal y generar el DXF | `.venv/bin/placaia check --cdb P1A.CDB --etabs fuerzas.xlsx --pier P1a --sign inverted --dxf P1A.dxf` |
+| Conectar el motor a Claude (MCP) | `claude mcp add placaia -- $PWD/.venv/bin/placaia-mcp` |
+| Regenerar los datos de la demo | `cargo run -p placaia-app --example demo_data` |
+
+### Estructura
+
+| Carpeta | Qué hay | Calcula |
+|---------|---------|:---:|
+| `crates/placa-core` | Motor E.060: diagrama P-M, corte, elementos de borde, confinamiento | ✅ único lugar |
+| `crates/placa-io` | Lectores de `.CDB` y de la tabla Pier Forces (xlsx/csv) | — |
+| `app/` | App de escritorio Tauri 2 + React; `src-tauri/src/service.rs` une archivos y motor | — |
+| `crates/placa-py`, `python/placaia` | Enlace PyO3, DXF (ezdxf), IFC (ifcopenshell), CLI y servidor MCP | — |
+| `fixtures/p1a` | Placa P1A real: archivos de origen y valores de referencia | — |
+
+El servidor MCP **no tiene herramienta para aprobar**, a propósito, y una prueba lo asegura.
+
+### Validación
+
+| Qué | Resultado |
+|-----|-----------|
+| Diagrama a 0° contra CSiCOL (P1A, P entre 700 y 4100 t) | diferencia media < 1.5 %, máxima < 3.5 % |
+| Área, centroide e inercias contra el `.CDB` | coinciden |
+| Elementos de borde y confinamiento | reproducen los valores de la plantilla `P1a.xlsx` de la oficina |
+| IFC | válido en IFC4, incluidas las reglas WHERE |
+
+CI corre las pruebas **en Windows** en cada push y publica el instalador.
+
+## Qué falta
+
+- [ ] Paneles de corte y elementos de borde en la app
+- [ ] Exportar DXF/IFC desde la app (hoy solo por CLI o MCP)
+- [ ] Estribos en el DXF
+- [ ] Asistente de IA dentro de la app
+- [ ] Aprobación con firma y trazabilidad en SQLite
+- [ ] Probar con más placas además de la P1A
