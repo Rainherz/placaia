@@ -407,3 +407,10 @@ def test_trapezoidal_vertical_panels_keep_their_full_extent():
     assert es._plan_ends([(0.0, 1335.0), (0.0, 1460.0), (0.0, 1465.0)]) == ((0.0, 1335.0), (0.0, 1465.0))
     assert es._plan_ends([(0.0, 0.0), (300.0, 0.0)]) == ((0.0, 0.0), (300.0, 0.0))
     assert es._plan_ends([(0.0, 0.0), (300.0, 0.0), (300.0, 200.0)]) is None  # a slab, not a wall
+
+
+def test_thin_walls_keep_both_curtains():
+    # 15 cm wall, cover 6 cm to bar centre: the two curtains are 3 cm apart but are two layers.
+    wall = es.build_wall([Segment((0, 0), (0, 300), 15)], axis_angle=90, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+    assert sorted({b["x"] for b in wall.bars}) == [6.0, 9.0]
+    assert all("_seg" not in b for b in wall.bars)

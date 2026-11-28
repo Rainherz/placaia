@@ -189,8 +189,11 @@ def place_bars(segments: list[Segment], layout: Layout) -> list[dict]:
                 sides = (-off, 0.0, off)  # middle layer of core bars
             for side in sides:
                 x, y = (z, _line(s) + side) if _horizontal(s) else (_line(s) + side, z)
-                bars.append({"x": _r(x), "y": _r(y), "area": area, "designation": desig})
-    return _dedupe(bars, tol=0.5 * min(layout.core_spacing, layout.web_spacing))
+                bars.append({"x": _r(x), "y": _r(y), "area": area, "designation": desig, "_seg": id(s)})
+    out = _dedupe(bars, tol=0.5 * min(layout.core_spacing, layout.web_spacing))
+    for b in out:
+        b.pop("_seg", None)
+    return out
 
 
 def core_zones(segments: list[Segment], layout: Layout) -> list[dict]:
@@ -225,7 +228,9 @@ def _dedupe(bars: list[dict], tol: float) -> list[dict]:
     """Bars of joined walls that land on the same spot become one (the larger one is kept)."""
     out: list[dict] = []
     for b in sorted(bars, key=lambda b: (-b["area"], b["y"], b["x"])):
-        if all(math.hypot(b["x"] - o["x"], b["y"] - o["y"]) > tol for o in out):
+        # Merge only bars of DIFFERENT walls meeting at a joint; the curtains of one wall stay
+        # apart however thin the wall is.
+        if all(math.hypot(b["x"] - o["x"], b["y"] - o["y"]) > tol or b.get("_seg") == o.get("_seg") for o in out):
             out.append(b)
     return sorted(out, key=lambda b: (b["y"], b["x"]))
 
