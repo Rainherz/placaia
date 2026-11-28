@@ -233,28 +233,48 @@ pub struct DesignRequest {
     pub out_dir: String,
 }
 
+/// The Python side reports what a design did not produce as `null`; for lists, maps, numbers and
+/// flags that means "empty / zero / false", not an error. (Missing fields are covered by `default`.)
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
+    #[serde(deserialize_with = "null_default")]
     pub core_bar: String,
+    #[serde(deserialize_with = "null_default")]
     pub core_spacing: f64,
+    #[serde(deserialize_with = "null_default")]
     pub core_length: f64,
+    #[serde(deserialize_with = "null_default")]
     pub web_bar: String,
+    #[serde(deserialize_with = "null_default")]
     pub web_spacing: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShearStory {
+    #[serde(deserialize_with = "null_default")]
     pub story: String,
+    #[serde(deserialize_with = "null_default")]
     pub bar: String,
+    #[serde(deserialize_with = "null_default")]
     pub spacing: f64,
+    #[serde(deserialize_with = "null_default")]
     pub ok: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Steel {
+    #[serde(deserialize_with = "null_default")]
     pub total_kg: f64,
 }
 
@@ -262,18 +282,28 @@ pub struct Steel {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GroupOutcome {
+    #[serde(deserialize_with = "null_default")]
     pub stories: Vec<String>,
     pub title: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub found: bool,
     pub reason: Option<String>,
     pub layout: Option<Layout>,
+    #[serde(deserialize_with = "null_default")]
     pub max_demand_capacity: BTreeMap<String, f64>,
+    #[serde(deserialize_with = "null_default")]
     pub biaxial_demand_capacity: BTreeMap<String, f64>,
+    #[serde(deserialize_with = "null_default")]
     pub flexure_ok: bool,
+    #[serde(deserialize_with = "null_default")]
     pub biaxial_ok: bool,
+    #[serde(deserialize_with = "null_default")]
     pub shear: Vec<ShearStory>,
+    #[serde(deserialize_with = "null_default")]
     pub shear_ok: bool,
+    #[serde(deserialize_with = "null_default")]
     pub boundary_needed_cm: f64,
+    #[serde(deserialize_with = "null_default")]
     pub cores_failing_hx: Vec<Value>,
     pub steel: Option<Steel>,
     /// PlacaIA section file of the group: what "Abrir" loads.
@@ -285,15 +315,21 @@ pub struct GroupOutcome {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PierOutcome {
+    #[serde(deserialize_with = "null_default")]
     pub pier: String,
+    #[serde(deserialize_with = "null_default")]
     pub found: bool,
+    #[serde(deserialize_with = "null_default")]
     pub complete: bool,
     pub hm_m: Option<f64>,
     pub delta_u_cm: Option<f64>,
     pub seismic_case: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub steel_total_kg: f64,
+    #[serde(deserialize_with = "null_default")]
     pub infeasible_stories: Vec<String>,
     pub advice: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     pub groups: Vec<GroupOutcome>,
 }
 
@@ -311,10 +347,14 @@ pub struct DesignOutcome {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct BuildingDoc {
+    #[serde(deserialize_with = "null_default")]
     designed: BTreeMap<String, PierOutcome>,
+    #[serde(deserialize_with = "null_default")]
     skipped: BTreeMap<String, String>,
     takeoff: Option<String>,
+    #[serde(deserialize_with = "null_default")]
     steel_total_kg: f64,
+    #[serde(deserialize_with = "null_default")]
     complete: bool,
 }
 
@@ -595,6 +635,57 @@ mod tests {
         let bad = &out.piers[1].groups[0];
         assert!(!bad.found && bad.reason.as_deref() == Some("sin armado") && bad.section.is_none());
         assert_eq!(out.piers[1].infeasible_stories, ["N2"]);
+    }
+
+    /// The shape `design_building` really prints: groups without a design carry null for every list,
+    /// map and flag the engine did not fill, designed piers carry `infeasible_stories: []` or null,
+    /// and piers the run skipped are only a reason string.
+    const REAL_BUILDING: &str = r#"{"model":"edificio.EDB","designed":{
+        "P1":{"complete":false,"found":false,"run_id":7,"hm_m":24.3,"delta_u_cm":5.1,"seismic_case":"SX",
+          "steel_total_kg":1234.5,"infeasible_stories":null,"groups":[
+            {"title":null,"stories":["N1"],"found":false,"reason":"sin armado","layout":null,
+             "max_demand_capacity":null,"biaxial_demand_capacity":null,"flexure_ok":null,"biaxial_ok":null,
+             "shear":null,"shear_ok":null,"cores_failing_hx":null,"cores_needing_closer_bars":null,
+             "boundary_needed_cm":null,"core_details":null,"web_layouts_rejected":null,"steel":null,
+             "section":null,"dxf":null,"memoria":null},
+            {"title":"PLACA P1 (2do @ 3er NIVEL)","stories":["N2","N3"],"found":true,"reason":null,
+             "layout":{"core_bar":"3/4\"","core_spacing":10.0,"core_length":60.0,"web_bar":"3/8\"","web_spacing":20.0,
+                       "core_layers":2,"cover":6.0},
+             "max_demand_capacity":{"as_exported":0.8},"biaxial_demand_capacity":{"as_exported":999.0},
+             "flexure_ok":true,"biaxial_ok":false,"biaxial_out_of_range":true,
+             "shear":[{"story":"N2","bar":"3/8\"","spacing":20.0,"ok":true,"vu":30.0}],"shear_ok":false,
+             "shear_note":"sin base","cores_failing_hx":[],"cores_needing_closer_bars":[],"boundary_needed_cm":40.0,
+             "core_details":[{"core":0,"detail":"special","s":10.0}],"web_layouts_rejected":0,
+             "steel":{"total_kg":1234.5,"net_kg":1200.0},"section":"C:/o/s.json","dxf":"C:/o/d.dxf","memoria":"C:/o/m.xlsx"}]},
+        "P2":{"complete":true,"found":true,"run_id":8,"hm_m":24.3,"delta_u_cm":5.1,"seismic_case":"SX",
+          "steel_total_kg":10.0,"infeasible_stories":[],"groups":[]}},
+        "skipped":{"C1":"el pier C1 no tiene muros","PZ":"no es ortogonal"},"takeoff":"C:/o/metrado.xlsx",
+        "steel_total_kg":1244.5,"complete":false}"#;
+
+    #[test]
+    fn a_building_with_nulls_for_lists_maps_and_flags_still_parses() {
+        let cli = FakeCli::new("real", REAL_BUILDING, "", 1);
+        let out = design(&cli.program, &request(None)).unwrap();
+        assert_eq!(out.piers.len(), 2);
+        let p1 = &out.piers[0];
+        assert!(p1.infeasible_stories.is_empty());
+        let bad = &p1.groups[0];
+        assert!(!bad.found && bad.max_demand_capacity.is_empty() && bad.shear.is_empty() && bad.layout.is_none());
+        assert!(!bad.flexure_ok && !bad.shear_ok && bad.boundary_needed_cm == 0.0 && bad.cores_failing_hx.is_empty());
+        let good = &p1.groups[1];
+        assert!(good.found && !good.biaxial_ok && good.biaxial_demand_capacity["as_exported"] == 999.0);
+        assert_eq!(good.layout.as_ref().unwrap().core_length, 60.0);
+        assert_eq!(out.skipped.len(), 2);
+        assert_eq!(out.takeoff.as_deref(), Some("C:/o/metrado.xlsx"));
+    }
+
+    #[test]
+    fn one_pier_document_with_nulls_parses_too() {
+        let doc = r#"{"pier":"P1","found":false,"complete":false,"hm_m":null,"delta_u_cm":null,"steel_total_kg":0.0,
+            "infeasible_stories":null,"advice":null,"groups":null}"#;
+        let cli = FakeCli::new("onenull", doc, "", 1);
+        let out = design(&cli.program, &request(Some("P1"))).unwrap();
+        assert!(out.piers[0].groups.is_empty() && out.piers[0].infeasible_stories.is_empty());
     }
 
     #[test]

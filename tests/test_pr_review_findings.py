@@ -42,3 +42,162 @@ def test_check_tools_fail_the_combination_instead_of_crashing(tmp_path):
     assert uni["passes"] is False and uni["out_of_range"] is True
     assert uni["failures"][0]["combo"] == "Crush" and uni["failures"][0]["out_of_range"] is True
 
+
+# ---------- shared ETABS fakes ----------
+
+from pathlib import Path
+
+import openpyxl
+
+from placaia import etabs_live
+
+STORIES = ["N1", "N2", "N3", "N4"]
+LEVELS = {"N1": [0.0, 3.0], "N2": [3.0, 5.7], "N3": [5.7, 8.4], "N4": [8.4, 11.1]}
+
+
+class FakeModel:
+    def GetModelFilename(self, full):
+        return "fake.EDB"
+
+
+def _write_forces(path, rows):
+    Path(path).write_text(HEADER + "\n".join(rows) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def _fake_etabs(monkeypatch, known_cases=None):
+    """Open model with 4 stories of a 300 x 25 cm wall. `known_cases` limits the names ETABS accepts."""
+    seen = []
+
+    def displacement(model, pier, output):
+        seen.append(output)
+        if known_cases is not None and output not in known_cases:
+            raise ValueError(f"{output!r} no es un caso ni una combinación del modelo")
+        return {"output": output, "hm_m": 11.1, "stories_m": LEVELS, "two_stories_m": 5.7,
+                "top_elastic_displacement_cm": 1.0, "axis_angle": 90.0}
+
+    monkeypatch.setattr(etabs_live, "connect", lambda: FakeModel())
+    monkeypatch.setattr(etabs_live, "wall_height_and_top_displacement", displacement)
+    monkeypatch.setattr(es, "read_segments", lambda model, pier, story: ([Segment((0, 0), (0, 300), 25)], 90.0, 20.6))
+    srv._built_wall.cache_clear()
+    return seen
+
+
+# ---------- 4. story grouping asks ETABS for real case names ----------
+
+def test_story_grouping_uses_the_real_combo_name_not_the_envelope_label(monkeypatch, tmp_path):
+    seen = _fake_etabs(monkeypatch, known_cases={"Env", "Zeta"})
+    rows = []
+    for st in STORIES:
+        for combo in ("Env Max", "Env Min", "Zeta"):  # ETABS envelopes come as "<combo> Max / Min"
+            rows.append(f"{st},PX,{combo},Bottom,-60,5,0,0,1,30")
+    forces = _write_forces(tmp_path / "f.csv", rows)
+    res = srv.group_pier_stories("PX", forces, max_groups=2)
+    assert res["found"] is True
+    assert seen and all(name in {"Env", "Zeta"} for name in seen), seen
+
+
+def test_envelope_labels_map_to_the_combo_that_owns_them():
+    assert etabs_live.case_name("Comb1 Max") == "Comb1"
+    assert etabs_live.case_name("Comb1 Min") == "Comb1"
+    assert etabs_live.case_name("Comb1") == "Comb1"
+    assert etabs_live.case_name("SDX Max") == "SDX"
+
+
+# ---------- 5. every group is designed on its own ----------
+
+def test_a_base_group_without_layout_does_not_lose_the_upper_groups(monkeypatch, tmp_path):
+    _fake_etabs(monkeypatch)
+    rows = []
+    for k, st in enumerate(STORIES):
+        scale = len(STORIES) - k
+        m3 = 90000 if st == "N1" else 45 * scale  # nothing carries N1
+        for combo, sgn in (("Comb1", 1), ("Comb2 Max", 1), ("Comb2 Min", -1)):
+            for loc in ("Top", "Bottom"):
+                rows.append(f"{st},PX,{combo},{loc},{-60 * scale},{sgn * 12 * scale},1,0,{sgn * 2},{sgn * m3}")
+
+    def export(out_path, combos, piers=None):
+        return {"path": _write_forces(out_path, rows)}
+
+    monkeypatch.setattr(srv, "etabs_export_pier_forces", export)
+    res = srv.design_pier("PX", str(tmp_path / "out"), r=4.86, drift_factor=4.131, combos=["Comb1", "Comb2"],
+                          seismic_cases=["SDX"], max_groups=2, project="Prueba")
+    assert res["found"] is False and res["complete"] is False
+    assert res["infeasible_stories"] == ["N1"]
+    by_first = {g["stories"][0]: g for g in res["groups"]}
+    assert by_first["N1"]["found"] is False and by_first["N1"]["reason"]
+    upper = [g for g in res["groups"] if g["stories"][0] != "N1"]
+    assert upper and all(g["found"] for g in upper)  # N2..N4 designed and reported
+    assert [s for g in res["groups"] for s in g["stories"]] == STORIES
+    assert res["steel_total_kg"] > 0
+    assert res["steel_total_kg"] == pytest.approx(sum(g["steel"]["total_kg"] for g in upper))
+    # Without a designed base group the shear cannot take the base factor: not silently "ok".
+    assert all(g["shear_ok"] is False and g["shear_note"] for g in upper)
+
+
+# ---------- 6. the take-off's "Cumple" uses every check ----------
+
+def _fake_group(stories, **over):
+    g = {"stories": stories, "found": True, "title": "N1-N2", "layout": {"core_bar": '3/4"'},
+         "max_demand_capacity": {"as_exported": 0.5}, "biaxial_demand_capacity": {"as_exported": 0.5},
+         "flexure_ok": True, "biaxial_ok": True, "shear": [], "shear_ok": True, "cores_failing_hx": [],
+         "cores_needing_closer_bars": [], "boundary_needed_cm": 0.0, "core_details": [],
+         "web_layouts_rejected": 0, "section": "s.json", "dxf": "d.dxf", "memoria": "m.xlsx",
+         "steel": {"longitudinal_kg": 1.0, "horizontal_kg": 1.0, "confinement_kg": 1.0, "total_kg": 3.0,
+                   "concrete_m3": 1.0, "kg_per_m3": 3.0}}
+    g.update(over)
+    return g
+
+
+def _building(monkeypatch, tmp_path, groups_by_pier):
+    monkeypatch.setattr(etabs_live, "connect", lambda: FakeModel())
+    monkeypatch.setattr(etabs_live, "status", lambda model: {
+        "model": "fake.EDB", "piers": list(groups_by_pier), "stories": list(reversed(STORIES))})
+    monkeypatch.setattr(srv, "_classify_pier", lambda model, pier, stories: None)
+
+    def fake(pier, out_dir, **kw):
+        groups = groups_by_pier[pier]
+        ok = [g for g in groups if g.get("found")]
+        return {"pier": pier, "found": len(ok) == len(groups), "complete": False, "run_id": 1, "hm_m": 11.1,
+                "delta_u_cm": 4.0, "seismic_case": "SDX", "steel_total_kg": 3.0 * len(ok), "groups": groups}
+
+    monkeypatch.setattr(srv, "design_pier", fake)
+    return srv.design_building(str(tmp_path / "b"), r=4.86, drift_factor=4.131, combos=["C"], seismic_cases=["S"])
+
+
+@pytest.mark.parametrize("bad", [
+    {"biaxial_ok": False}, {"flexure_ok": False}, {"shear_ok": False},
+    {"cores_failing_hx": [{"core": 0}]}, {"cores_needing_closer_bars": [{"core": 0}]},
+])
+def test_takeoff_cumple_needs_flexure_biaxial_shear_web_and_boundary(monkeypatch, tmp_path, bad):
+    res = _building(monkeypatch, tmp_path, {"P1": [_fake_group(["N1", "N2"]), _fake_group(["N3"], **bad)]})
+    ws = openpyxl.load_workbook(res["takeoff"])["Metrado"]
+    cumple = [ws.cell(row=r, column=9).value for r in (5, 6)]
+    assert cumple == ["Sí", "Revisar"], cumple
+    assert res["complete"] is False
+
+
+def test_takeoff_marks_cumple_when_everything_passes(monkeypatch, tmp_path):
+    res = _building(monkeypatch, tmp_path, {"P1": [_fake_group(["N1", "N2"])]})
+    ws = openpyxl.load_workbook(res["takeoff"])["Metrado"]
+    assert ws.cell(row=5, column=9).value == "Sí"
+
+
+# ---------- 3. the building summary never carries null for lists or maps ----------
+
+def test_building_summary_has_lists_and_maps_not_nulls(monkeypatch, tmp_path):
+    failed = {"stories": ["N1"], "found": False, "reason": "sin armado", "boundary_needed_cm": 80.0}
+    res = _building(monkeypatch, tmp_path, {"P1": [failed, _fake_group(["N2", "N3"])], "P2": [_fake_group(["N1"])]})
+    p1 = res["designed"]["P1"]
+    assert p1["infeasible_stories"] == []
+    bad = p1["groups"][0]
+    assert bad["max_demand_capacity"] == {} and bad["biaxial_demand_capacity"] == {}
+    assert bad["shear"] == [] and bad["cores_failing_hx"] == [] and bad["core_details"] == []
+    assert bad["flexure_ok"] is False and bad["biaxial_ok"] is False and bad["shear_ok"] is False
+    assert bad["found"] is False and bad["layout"] is None and bad["steel"] is None
+    for pier in res["designed"].values():
+        for g in pier["groups"]:
+            for k in ("stories", "max_demand_capacity", "biaxial_demand_capacity", "shear", "cores_failing_hx",
+                      "cores_needing_closer_bars", "core_details"):
+                assert g[k] is not None, k
+        assert pier["infeasible_stories"] is not None
