@@ -45,9 +45,16 @@ def connect():
     import win32com.client
 
     try:
-        return win32com.client.GetActiveObject("AutoCAD.Application").ActiveDocument
+        app = win32com.client.GetActiveObject("AutoCAD.Application")
     except Exception as e:  # pywintypes.com_error
         raise RuntimeError("AutoCAD no está abierto o no tiene un dibujo activo") from e
+    try:
+        return app.ActiveDocument
+    except Exception:  # AutoCAD is on its start tab: open a new blank drawing to draw in
+        try:
+            return app.Documents.Add()
+        except Exception as e:
+            raise RuntimeError("AutoCAD no está abierto o no tiene un dibujo activo") from e
 
 
 def free_origin(acad_doc, margin: float) -> tuple[float, float]:

@@ -171,7 +171,10 @@ pub fn draw_draft(cli: &str, work_dir: &Path, sections: &[String]) -> Result<Dra
             return Err(format!("No se encontró el archivo de sección {section}: no se dibuja el borrador."));
         }
     }
-    let dir = work_dir.join("autocad");
+    // The draft DXF goes into the design folder (<design>/<pier>/<group>.json → <design>), where the
+    // app's "Abrir DXF" may open it; the app data folder is the fallback for loose sections.
+    let design = Path::new(&sections[0]).parent().and_then(Path::parent).filter(|d| d.join("resultado_building.json").is_file() || d.join("resultado_design.json").is_file());
+    let dir = design.map(Path::to_path_buf).unwrap_or_else(|| work_dir.join("autocad"));
     std::fs::create_dir_all(&dir).map_err(|e| format!("No se pudo preparar la carpeta {}: {e}", dir.display()))?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
 
