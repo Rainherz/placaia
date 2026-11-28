@@ -43,7 +43,9 @@ Rust estable, Node 24+ con pnpm, y Python 3.10+ con [uv](https://docs.astral.sh/
 | Correr las pruebas de Rust | `cargo test -p placa-core -p placa-io -p placaia-app` |
 | Correr las pruebas de la interfaz | `cd app && pnpm test` |
 | Preparar Python y correr sus pruebas | `uv venv .venv && uv pip install --python .venv maturin pytest openpyxl ezdxf ifcopenshell "mcp>=2.3,<3" && VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop && .venv/bin/python -m pytest` |
-| Verificar desde la terminal y generar el DXF | `.venv/bin/placaia check --cdb P1A.CDB --etabs fuerzas.xlsx --pier P1a --sign inverted --dxf P1A.dxf` |
+| Verificar sin IA (CDB o .json, con biaxial) | `.venv/Scripts/placaia check --cdb P1A.CDB --etabs fuerzas.xlsx --pier P1a --biaxial --dxf P1A.dxf` |
+| Diseñar sin IA desde ETABS abierto | `placaia design --pier P1 --out salida --r 4.86 --drift 4.131 --combos Comb1,Comb2,Comb3,Comb4,Comb5 --seismic SDX,SDY` (o `placaia building ...` para todo el edificio) |
+| Verificar desde la terminal y generar el DXF (Linux) | `.venv/bin/placaia check --cdb P1A.CDB --etabs fuerzas.xlsx --pier P1a --sign inverted --dxf P1A.dxf` |
 | Conectar el motor a Claude (MCP) | `claude mcp add placaia -- $PWD/.venv/bin/placaia-mcp` |
 | Regenerar los datos de la demo | `cargo run -p placaia-app --example demo_data` |
 
