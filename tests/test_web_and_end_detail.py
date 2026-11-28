@@ -62,14 +62,17 @@ def test_web_check_binding_flags_p4_web_below_0_0025_above_the_shear_threshold()
     assert r["requirement"]["above_threshold"] and r["requirement"]["rho_v_min"] == 0.0025
     assert r["vertical"]["rho_provided"] == pytest.approx(2 * 0.71 / (35 * 20), rel=1e-12)  # 0.00203
     assert not r["vertical"]["ok"] and not r["ok"]
-    low = core.web_check(vu=50.0, acw=7000.0, thickness=35.0, material=MAT, vertical=steel)
+    # threshold 0.27·√210·7000 kgf = 27.39 t: 20 t is below it, 50 t is not
+    low = core.web_check(vu=20.0, acw=7000.0, thickness=35.0, material=MAT, vertical=steel)
     assert low["requirement"]["rho_v_min"] == 0.0015 and low["ok"]
+    mid = core.web_check(vu=50.0, acw=7000.0, thickness=35.0, material=MAT, vertical=steel)
+    assert mid["requirement"]["rho_v_min"] == 0.0025 and not mid["ok"]
 
 
 def test_design_shear_reports_the_web_minimum_it_applied():
-    r = core.design_shear(vua=30.0, mua=100.0, mn=100.0, r=4.5, hm=18.0, lm=2.0, thickness=35.0, material=MAT,
+    r = core.design_shear(vua=20.0, mua=100.0, mn=100.0, r=4.5, hm=18.0, lm=2.0, thickness=35.0, material=MAT,
                           bar_area=0.71, layers=2)
-    assert r["rho_h_min"] == 0.0020 and r["vu_threshold"] == pytest.approx(87.46, abs=0.01)
+    assert r["rho_h_min"] == 0.0020 and r["vu_threshold"] == pytest.approx(27.389, abs=0.01)
     assert r["rho_h_provided"] >= r["rho_h"] - 1e-12 and r["spacing"] <= r["spacing_max"] == 40.0
 
 
@@ -83,8 +86,8 @@ def test_optimize_layout_rejects_web_layouts_below_the_minimum(fake_etabs, monke
             "web_spacings": [20]}  # rho_v = 0.00203
     above = srv.optimize_layout("P4", "N1", forces, str(fake_etabs / "a.json"), grid=weak, web_vu=120.0)
     assert above["found"] is False and above["web_rejected"] == 1 and above["total"] == 0
-    below = srv.optimize_layout("P4", "N1", forces, str(fake_etabs / "b.json"), grid=weak, web_vu=50.0)
-    assert below["found"] is True and below["web_rejected"] == 0  # 0.00203 >= 0.0015
+    below = srv.optimize_layout("P4", "N1", forces, str(fake_etabs / "b.json"), grid=weak, web_vu=20.0)
+    assert below["found"] is True and below["web_rejected"] == 0  # 20 t < 27.39 t: 0.00203 >= 0.0015
 
     grid = {**weak, "web_spacings": [15, 20]}  # 3/8" @ 15: 0.00270 passes 0.0025
     r = srv.optimize_layout("P4", "N1", forces, str(fake_etabs / "c.json"), grid=grid, web_vu=120.0)

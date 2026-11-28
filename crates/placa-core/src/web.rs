@@ -4,7 +4,8 @@
 //! spacing. Nothing here is verified line by line against the official text yet; the articles are
 //! registered with `verified: false`.
 //!
-//! * Vu above 0.27·√f'c·Acw (f'c in MPa, Acw in mm², result in N): ρh and ρv are at least 0.0025
+//! * Vu above 0.27·√f'c·Acw (f'c in kg/cm², Acw in cm², result in kgf; the SI form is
+//!   0.083·√f'c·Acw with MPa and mm²): ρh and ρv are at least 0.0025
 //!   (E.060 11.10.7 / 21.9.4).
 //! * Otherwise ρh is at least 0.0020 and ρv at least 0.0015 (E.060 11.10.10).
 //! * Spacing of either direction at most min(3·t, 40 cm).
@@ -30,9 +31,10 @@ pub fn spacing_max(thickness: f64) -> f64 {
     (3.0 * thickness).min(40.0)
 }
 
-/// Shear threshold 0.27·√f'c·Acw in tonf, for f'c in kg/cm² and Acw in cm².
+/// Shear threshold 0.27·√f'c·Acw in tonf, for f'c in kg/cm² and Acw in cm². The 0.27 belongs to
+/// the kg/cm² form of the expression; applying it to MPa and mm² overstates the threshold ~3.2x.
 pub fn shear_threshold(fc: f64, acw: f64) -> f64 {
-    0.27 * (fc * MPA_PER_KGCM2).sqrt() * (acw * 100.0) / N_PER_TONF
+    0.27 * fc.sqrt() * acw / 1000.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -190,11 +192,13 @@ mod tests {
     }
 
     #[test]
-    fn threshold_is_027_sqrt_fc_mpa_times_acw() {
-        // E.060 11.10.7 / 21.9.4. f'c 210 kg/cm² = 20.594 MPa, Acw = 35 x 200 cm = 700000 mm²:
-        // 0.27 · 4.5381 MPa · 700000 mm² = 857.7 kN = 87.46 tonf.
+    fn threshold_is_027_sqrt_fc_kgcm2_times_acw() {
+        // E.060 11.10.7 / 21.9.4 uses kg/cm²: 0.27·√f'c·Acw with f'c 210 kg/cm² and Acw = 35 x 200 cm
+        // = 0.27 · 14.491 · 7000 = 27 389 kgf = 27.39 tonf. (SI form: 0.083·√f'c[MPa]·Acw[mm²], same value.)
         let t = shear_threshold(210.0, 35.0 * 200.0);
-        assert!((t - 87.46).abs() < 0.01, "{t}");
+        assert!((t - 27.389).abs() < 0.01, "{t}");
+        let si = 0.083 * (210.0_f64 * MPA_PER_KGCM2).sqrt() * 700_000.0 / N_PER_TONF;
+        assert!((t - si).abs() / t < 0.03, "kg/cm² and SI forms agree: {t} vs {si}");
     }
 
     #[test]
@@ -208,7 +212,7 @@ mod tests {
     #[test]
     fn at_or_below_the_threshold_the_lower_ratios_apply() {
         // E.060 11.10.10: rho_h 0.0020, rho_v 0.0015
-        let r = web_requirement(80.0, 7000.0, 35.0, &MAT);
+        let r = web_requirement(20.0, 7000.0, 35.0, &MAT);
         assert!(!r.above_threshold);
         assert_eq!((r.rho_h_min, r.rho_v_min), (0.0020, 0.0015));
         let at = web_requirement(r.vu_threshold, 7000.0, 35.0, &MAT);
@@ -234,8 +238,10 @@ mod tests {
             horizontal: web,
             vertical: web,
         };
-        let low = check_web(&input(50.0)).unwrap();
+        // Below the 27.39 t threshold the lower ratios apply; at 50 t (the review's case) they do not.
+        let low = check_web(&input(20.0)).unwrap();
         assert!(low.ok);
+        assert!(!check_web(&input(50.0)).unwrap().ok, "Vu 50 t > 27.39 t needs 0.0025");
         let v = low.vertical.unwrap();
         assert!(
             (v.rho_provided - 0.0020286).abs() < 1e-6,
