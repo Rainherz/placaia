@@ -9,6 +9,7 @@ pub mod boundary;
 pub mod check;
 pub mod confinement;
 pub mod criterio;
+pub mod drift;
 pub mod interaction;
 pub mod predim;
 pub mod rebar;

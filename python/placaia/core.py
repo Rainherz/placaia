@@ -111,6 +111,14 @@ def dynamic_shear_check(v_static: float, v_dynamic: float, regular: bool) -> dic
     return json.loads(_core.dynamic_shear_check(json.dumps(data)))
 
 
+def drift_check(elastic: float, factor: float, material: str = "concreto_armado") -> dict:
+    """Story drift check (E.030-2018 arts. 31 and 32) by placa-core: inelastic = factor x elastic drift against the
+    limit of the material (concreto_armado 0.007). Returns inelastic, limit, ratio, ok and the articles
+    (verified: false). The factor (e.g. 0.85*R) is the engineer's. Raises ValueError on invalid input."""
+    data = {"elastic": elastic, "factor": factor, "material": material}
+    return json.loads(_core.drift_check(json.dumps(data)))
+
+
 def articles(module: str = "all") -> list[dict]:
     """Code articles applied by the engine (all, or one module such as "shear"), each with its verification state."""
     return json.loads(_core.articles(module))

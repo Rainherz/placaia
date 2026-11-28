@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BuildingModel, ContextModel, ModelGroup } from "../model3d/types";
+import type { BuildingModel, ContextModel, ModelGroup, SismoModel } from "../model3d/types";
 import { Model3DStep, type Model3DEngine } from "./Model3DStep";
 
 beforeEach(() => {
@@ -144,6 +144,100 @@ describe("Model3DStep", () => {
     mount(engine(), { desktop: false, folder: null });
     expect(screen.getByText(/Disponible en la app de escritorio/)).toBeTruthy();
     expect((screen.getByRole("button", { name: /Elegir carpeta/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  describe("sismo", () => {
+    const stories = [{ name: "N1", z_bottom: 0, z_top: 3 }, { name: "N2", z_bottom: 3, z_top: 6 }, { name: "N3", z_bottom: 6, z_top: 9 }, { name: "AZ", z_bottom: 9, z_top: 12 }];
+    const rows = (k: number) => stories.map((s, i) => ({ story: s.name, diaphragm: "D1", ux: 0.01 * (i + 1) * k, uy: 0, rz: 0.0005 * (i + 1), x: 4, y: 2 }));
+    const sismo = (checked: boolean): SismoModel => ({
+      format: "placaia-sismo/1",
+      cases: [{ id: "SDX", name: "SDX", kind: "spectrum", stories: rows(1) }],
+      modes: [{ id: "mode:1", mode: 1, case: "Modal", period: 0.52, stories: rows(3) }],
+      drifts: stories.map((s) => ({ case: "SDX", story: s.name, direction: "X", elastic: 0.001 })),
+      derivas: checked ? {
+        parametros: { factor: 6.8, material: "concreto_armado", limite: 0.007 },
+        filas: stories.map((s, i) => ({ case: "SDX", story: s.name, direction: "X", elastic: 0.001, inelastic: 0.0068 + 0.0001 * i, limit: 0.007, ratio: (0.0068 + 0.0001 * i) / 0.007, ok: i < 2 })),
+        articulos: [{ code: "E030_2018.31", description: "d", verified: false, reference: "E.030-2018, art. 31 (por contrastar con el texto oficial)" }],
+      } : null,
+      warnings: [],
+    });
+    const withSismo = (checked: boolean, over: Partial<Model3DEngine> = {}) =>
+      engine({ load: vi.fn(async () => ({ ...model(), context: { ...context(), sismo: sismo(checked) } })), ...over });
+    const open = async (e: Model3DEngine) => { mount(e); await screen.findByRole("list", { name: "Placas" }); };
+    const select = () => screen.getByLabelText("Sismo") as HTMLSelectElement;
+    const scale = () => Number((screen.getByLabelText(/Escala/) as HTMLInputElement).value);
+
+    it("offers none, every case and the modes with their period, starting on none", async () => {
+      await open(withSismo(true));
+      expect(select().value).toBe("none");
+      expect(Array.from(select().options).map((o) => o.textContent)).toEqual(["Ninguno", "SDX", "Modo 1 (T = 0.52 s)"]);
+      expect(screen.queryByLabelText(/Escala/)).toBeNull();
+      expect(screen.queryByRole("complementary", { name: "Deriva por piso" })).toBeNull();
+    });
+
+    it("has no seismic control when the model carries no seismic response", async () => {
+      await open(engine({ load: vi.fn(async () => withContext()) }));
+      expect(screen.queryByLabelText("Sismo")).toBeNull();
+    });
+
+    it("a case shows the automatic scale, an adjustable slider and the play button", async () => {
+      await open(withSismo(true));
+      fireEvent.change(select(), { target: { value: "SDX" } });
+      const auto = scale();
+      expect(auto).toBeGreaterThan(1);
+      fireEvent.change(screen.getByLabelText(/Escala/), { target: { value: String(auto * 2) } });
+      expect(scale()).toBeCloseTo(auto * 2, 6);
+      fireEvent.click(screen.getByRole("button", { name: "Reproducir" }));
+      expect(screen.getByRole("button", { name: "Pausar" }).getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(screen.getByRole("button", { name: "Pausar" }));
+      expect(screen.getByRole("button", { name: "Reproducir" })).toBeTruthy();
+      fireEvent.change(select(), { target: { value: "none" } }); // back to none: the controls go away
+      expect(screen.queryByRole("button", { name: "Reproducir" })).toBeNull();
+    });
+
+    it("changing the case goes back to the automatic scale", async () => {
+      await open(withSismo(true));
+      fireEvent.change(select(), { target: { value: "SDX" } });
+      const auto = scale();
+      fireEvent.change(screen.getByLabelText(/Escala/), { target: { value: String(auto * 3) } });
+      fireEvent.change(select(), { target: { value: "mode:1" } });
+      fireEvent.change(select(), { target: { value: "SDX" } });
+      expect(scale()).toBeCloseTo(auto, 6);
+    });
+
+    it("the legend lists each story top first with its displacement and the verdict of the engine", async () => {
+      await open(withSismo(true));
+      fireEvent.change(select(), { target: { value: "SDX" } });
+      const legend = screen.getByRole("complementary", { name: "Deriva por piso" });
+      const body = within(legend).getAllByRole("row").slice(1);
+      const cell = (r: HTMLElement, i: number) => within(r).getAllByRole("cell")[i].textContent;
+      expect(body.map((r) => cell(r, 0))).toEqual(["AZ", "N3", "N2", "N1"]);
+      expect(body.map((r) => cell(r, 3))).toEqual(["✕", "✕", "✓", "✓"]);
+      expect(cell(body[0], 1)?.replace(",", ".")).toBe("4.00"); // 0.04 m = 4 cm
+      expect(body[0].className).toBe("bad");
+      expect(body[3].className).toBe("");
+      expect(legend.textContent).toMatch(/Límite 0[.,]007/);
+    });
+
+    it("a mode has no legend (no drifts), only the shape", async () => {
+      await open(withSismo(true));
+      fireEvent.change(select(), { target: { value: "mode:1" } });
+      expect(screen.queryByRole("complementary", { name: "Deriva por piso" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Reproducir" })).toBeTruthy();
+    });
+
+    it("without the check of the engine it shows elastic drifts, no verdict, and asks for the factor", async () => {
+      const e = withSismo(false);
+      await open(e);
+      fireEvent.change(select(), { target: { value: "SDX" } });
+      const legend = screen.getByRole("complementary", { name: "Deriva por piso" });
+      expect(legend.textContent).not.toMatch(/[✓✕]/);
+      const verify = within(legend).getByRole("button", { name: "Verificar" }) as HTMLButtonElement;
+      expect(verify.disabled).toBe(true);
+      fireEvent.change(within(legend).getByLabelText(/Factor δ/), { target: { value: "6,8" } });
+      fireEvent.click(verify);
+      await waitFor(() => expect(e.loadContext).toHaveBeenCalledWith("C:\\out", 6.8));
+    });
   });
 
   describe("views of the whole building", () => {

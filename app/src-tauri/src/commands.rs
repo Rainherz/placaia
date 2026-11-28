@@ -356,9 +356,13 @@ pub async fn model3d_export_ifc(
 /// Read the geometry of the whole open ETABS model into the design folder (`modelo_etabs.json`). Read-only on the
 /// model; the 3D view uses it as context. Off the UI thread: it talks to ETABS.
 #[tauri::command]
-pub async fn model3d_load_context(app: tauri::AppHandle, dir: String) -> Result<etabs::ContextInfo, String> {
+pub async fn model3d_load_context(
+    app: tauri::AppHandle,
+    dir: String,
+    drift_factor: Option<f64>,
+) -> Result<etabs::ContextInfo, String> {
     let cli = etabs::current_cli(&data_dir(&app)?);
-    off_ui(move || etabs::load_context(&cli.program, &dir)).await
+    off_ui(move || etabs::load_context(&cli.program, &dir, drift_factor)).await
 }
 
 /// Alternatives to a designed pier, evaluated by the engine. Slow (minutes): off the UI thread. Nothing is

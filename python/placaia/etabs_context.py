@@ -11,7 +11,7 @@ import json
 import math
 from pathlib import Path
 
-from . import etabs_section
+from . import etabs_section, etabs_sismo
 from .etabs_live import UNITS
 
 FORMAT = "placaia-context/1"
@@ -59,11 +59,45 @@ def load(folder: str | Path) -> dict | None:
     return doc if isinstance(doc, dict) and doc.get("format") == FORMAT else None
 
 
-def write_for(model, folder: str | Path) -> dict:
-    """Read the model and save its context in `folder`; returns what the CLI reports."""
+def read_sismo(model, doc: dict, *, drift_factor: float | None = None, material: str = etabs_sismo.DEFAULT_MATERIAL,
+               cases: list[str] | None = None) -> None:
+    """Add the seismic response (`doc["sismo"]`) of the analysed model to `doc`. Read-only; whatever ETABS cannot give
+    becomes a warning of the document, never an error."""
+    try:
+        to_m = UNITS[model.GetPresentUnits()][1] / 1000.0
+        sismo = etabs_sismo.read(model, to_m, [s["name"] for s in doc["stories"]], drift_factor=drift_factor,
+                                 material=material, cases=cases)
+    except Exception as e:  # noqa: BLE001 - a COM error of any kind must not lose the geometry
+        doc["warnings"].append(f"no se pudo leer el sismo de ETABS: {e}")
+        return
+    if sismo is None:
+        doc["warnings"].append("el modelo no tiene resultados de análisis: sin sismo en el 3D")
+        return
+    doc["sismo"] = sismo
+    doc["warnings"].extend(w for w in sismo["warnings"] if w not in doc["warnings"])
+
+
+def write_for(model, folder: str | Path, *, sismo: bool = True, drift_factor: float | None = None,
+              material: str = etabs_sismo.DEFAULT_MATERIAL, cases: list[str] | None = None) -> dict:
+    """Read the model and save its context in `folder`; returns what the CLI reports. With `sismo` (the default) the
+    seismic response is read too; the drift factor falls back to the one the designs of `folder` used."""
     doc = read(model)
+    if sismo:
+        factor = drift_factor if drift_factor is not None else etabs_sismo.factor_from(folder)
+        read_sismo(model, doc, drift_factor=factor, material=material, cases=cases)
     path = save(doc, folder)
-    return {"format": FORMAT, "path": str(path), "counts": counts(doc), "warnings": doc["warnings"]}
+    return {"format": FORMAT, "path": str(path), "counts": counts(doc), "warnings": doc["warnings"],
+            "sismo": sismo_summary(doc)}
+
+
+def sismo_summary(doc: dict) -> dict | None:
+    """What the report says about the seismic part: how many cases, modes and checked drifts."""
+    s = doc.get("sismo")
+    if not s:
+        return None
+    d = s.get("derivas") or {}
+    return {"cases": [c["name"] for c in s["cases"]], "modes": len(s["modes"]),
+            "drift_checked": len(d.get("filas") or []), "drift_factor": (d.get("parametros") or {}).get("factor")}
 
 
 def counts(doc: dict) -> dict[str, int]:

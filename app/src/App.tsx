@@ -83,7 +83,7 @@ const liveEngine: LiveEngine = {
 const model3dEngine: Model3DEngine = {
   load: (dir) => api.model3dLoad(dir),
   exportIfc: (dir, out, withContext) => api.model3dExportIfc(dir, out, withContext),
-  loadContext: (dir) => api.model3dLoadContext(dir),
+  loadContext: (dir, driftFactor) => api.model3dLoadContext(dir, driftFactor),
   pickFolder: (defaultPath) => api.pickFolder("Carpeta de salida del diseño", defaultPath),
   pickIfcPath: (name) => api.pickSavePath("Guardar IFC del edificio", name, "IFC", ["ifc"]),
 };

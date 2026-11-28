@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cutAt, cutLabel } from "../model3d/levels";
 import { buildScene, contextCounts, statusColor, type ContextKind } from "../model3d/scene";
+import { animationPeriod, autoScale, caseOptions, formatScale, legendRows, levelsFor, NONE, scaleRange } from "../model3d/sismo";
 import type { BuildingModel, ContextInfo, GroupStatus, IfcExport, ModelGroup, ModelPier } from "../model3d/types";
 import { hasContext, layersFor, VIEW_LABEL, VIEW_ORDER, viewBounds, viewsAvailable, viewStories, type ViewMode } from "../model3d/views";
 import { Model3DView } from "./Model3DView";
@@ -12,8 +13,9 @@ export interface Model3DEngine {
   exportIfc: (dir: string, out: string, withContext?: boolean) => Promise<IfcExport>;
   /** `defaultPath`: where the dialog starts (the folder of the last design). */
   pickFolder: (defaultPath?: string | null) => Promise<string | null>;
-  /** Read the geometry of the whole open ETABS model into the design folder (`modelo_etabs.json`). Read-only on the model. */
-  loadContext: (dir: string) => Promise<ContextInfo>;
+  /** Read the geometry of the whole open ETABS model into the design folder (`modelo_etabs.json`), with its seismic response.
+   * `driftFactor` (only passed when the engineer typed one) is the inelastic factor for the engine's drift check. Read-only on the model. */
+  loadContext: (dir: string, driftFactor?: number) => Promise<ContextInfo>;
   /** Ask where to save the IFC; null if the engineer cancelled. */
   pickIfcPath: (defaultName: string) => Promise<string | null>;
 }
@@ -85,6 +87,10 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
   const [showSlabs, setShowSlabs] = useState(true);
   const [ifcContext, setIfcContext] = useState(false); // include the ETABS columns, beams and slabs in the IFC
   const [loadingContext, setLoadingContext] = useState(false);
+  const [caseId, setCaseId] = useState(NONE); // seismic case drawn over the building
+  const [scalePick, setScalePick] = useState<number | null>(null); // null: the automatic scale
+  const [playing, setPlaying] = useState(false);
+  const [factorText, setFactorText] = useState("");
 
   const load = useCallback(async (dir: string) => {
     setLoading(true);
@@ -96,6 +102,8 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
       setLoads((n) => n + 1);
       setSelected(null);
       setCut(null);
+      setCaseId(NONE);
+      setPlaying(false);
     } catch (e) {
       setModel(null);
       setError(asText(e));
@@ -142,13 +150,13 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
     }
   };
 
-  const loadGeometry = async () => {
+  const loadGeometry = async (driftFactor?: number) => {
     if (!folder) return;
     setLoadingContext(true);
     setError(null);
     setNotice(null);
     try {
-      const info = await engine.loadContext(folder);
+      const info = driftFactor === undefined ? await engine.loadContext(folder) : await engine.loadContext(folder, driftFactor);
       await load(folder);
       const c = info.counts;
       setNotice(`Geometría de ETABS guardada: ${c.columns ?? 0} columnas, ${c.beams ?? 0} vigas, ${c.slabs ?? 0} losas y ${c.walls ?? 0} muros.`);
@@ -176,6 +184,25 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
     : "";
   const pickMode = (m: ViewMode) => { setPickedMode(m); setCut(null); };
 
+  // Seismic response of the ETABS model: the selected case moves every element with its story.
+  const sismo = model?.context?.sismo ?? null;
+  const options = useMemo(() => caseOptions(sismo), [sismo]);
+  const activeCase = options.find((o) => o.id === caseId) ?? null;
+  const levels = useMemo(() => (model?.context && activeCase ? levelsFor(sismo, model.context.stories, activeCase.id) : []), [model, sismo, activeCase]);
+  const height = bounds ? bounds.max[2] - bounds.min[2] : 0;
+  const radius = bounds ? Math.hypot(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1]) / 2 : 0;
+  const auto = useMemo(() => autoScale(levels, height, radius), [levels, height, radius]);
+  const range = scaleRange(auto);
+  const scale = scalePick ?? auto;
+  const period = animationPeriod(activeCase?.period);
+  const legend = useMemo(() => (activeCase && activeCase.kind !== "mode" ? legendRows(sismo, activeCase.id) : []), [sismo, activeCase]);
+  const checkedDerivas = sismo?.derivas ?? null;
+  const pickCase = (id: string) => { setCaseId(id); setScalePick(null); setPlaying(false); };
+  const checkDrifts = () => {
+    const f = Number(factorText.replace(",", "."));
+    if (Number.isFinite(f) && f > 0) void loadGeometry(f);
+  };
+
   return (
     <section className="step-page m3d-step">
       <h1>Modelo 3D de lo diseñado</h1>
@@ -187,12 +214,12 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
         {folder && <span className="mono m3d-folder">{folder}</span>}
         {folder && <button type="button" className="link" disabled={loading} onClick={() => load(folder)}>Volver a leer</button>}
         {desktop && folder && model && !hasContext(model) && (
-          <button type="button" disabled={loading || loadingContext} onClick={loadGeometry}>
+          <button type="button" disabled={loading || loadingContext} onClick={() => loadGeometry()}>
             {loadingContext ? "Leyendo ETABS…" : "Cargar geometría de ETABS"}
           </button>
         )}
         {desktop && folder && model && hasContext(model) && (
-          <button type="button" className="link" disabled={loading || loadingContext} onClick={loadGeometry}>
+          <button type="button" className="link" disabled={loading || loadingContext} onClick={() => loadGeometry()}>
             {loadingContext ? "Leyendo ETABS…" : "Actualizar geometría de ETABS"}
           </button>
         )}
@@ -223,9 +250,31 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
 
           <div className="m3d-layout">
             <div className="m3d-stage">
-              {scene && bounds && <Model3DView key={`${loads}-${mode}`} scene={scene} bounds={bounds} selected={selected} onSelect={setSelected} />}
+              {scene && bounds && (
+                <Model3DView key={`${loads}-${mode}`} scene={scene} bounds={bounds} selected={selected} onSelect={setSelected}
+                  sismo={levels.length > 0 ? { levels, scale, playing, period } : null} />
+              )}
               {shownLabel && <p className="muted m3d-shown" aria-label="Elementos de ETABS">De ETABS, en gris: {shownLabel}</p>}
               <div className="m3d-controls">
+                {options.length > 0 && (
+                  <>
+                    <label className="field">Sismo
+                      <select value={caseId} onChange={(e) => pickCase(e.target.value)}>
+                        <option value={NONE}>Ninguno</option>
+                        {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                      </select>
+                    </label>
+                    {activeCase && levels.length > 0 && (
+                      <>
+                        <label className="field">Escala × <span className="mono">{formatScale(scale)}</span>
+                          <input type="range" min={range.min} max={range.max} step={range.step} value={Math.min(range.max, Math.max(range.min, scale))}
+                            aria-valuetext={`×${formatScale(scale)}`} onChange={(e) => setScalePick(Number(e.target.value))} />
+                        </label>
+                        <button type="button" aria-pressed={playing} onClick={() => setPlaying((p) => !p)}>{playing ? "Pausar" : "Reproducir"}</button>
+                      </>
+                    )}
+                  </>
+                )}
                 <label className="field">Corte por piso
                   <input type="range" min={0} max={last} step={1} value={position} disabled={stories.length < 2}
                     aria-valuetext={cutLabel(stories, position)} onChange={(e) => setCut(Number(e.target.value))} />
@@ -242,6 +291,35 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
               {chosen
                 ? <Summary group={chosen.group} pier={chosen.pier} onOpen={onOpen} />
                 : <p className="muted m3d-hint">Haz clic en una placa de la vista, o elígela de la lista, para ver su resumen.</p>}
+              {legend.length > 0 && (
+                <aside className="m3d-drift" aria-label="Deriva por piso">
+                  <table>
+                    <thead><tr><th>Piso</th><th>cm</th><th>{checkedDerivas ? "Deriva inel." : "Deriva el."}</th><th /></tr></thead>
+                    <tbody>
+                      {legend.map((r) => (
+                        <tr key={r.story} className={r.ok === false ? "bad" : undefined}>
+                          <td>{r.story}</td>
+                          <td className="mono">{num(r.dispCm, 2)}</td>
+                          <td className="mono">{r.drift === null ? "-" : num(r.drift, 4)}</td>
+                          <td aria-label={r.ok === null ? "sin verificar" : r.ok ? "cumple" : "no cumple"}>{r.ok === null ? "" : r.ok ? "✓" : "✕"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {checkedDerivas
+                    ? <p className="muted" title={checkedDerivas.articulos.map((a) => `${a.reference}${a.verified ? "" : " (sin verificar)"}`).join(" · ")}>
+                        Límite {num(checkedDerivas.parametros.limite, 3)} · factor ×{num(checkedDerivas.parametros.factor, 2)} · artículos sin verificar
+                      </p>
+                    : (
+                      <div className="m3d-factor">
+                        <label className="field">Factor δ (0.85 R)
+                          <input type="text" inputMode="decimal" value={factorText} onChange={(e) => setFactorText(e.target.value)} />
+                        </label>
+                        <button type="button" disabled={!desktop || loadingContext || !(Number(factorText.replace(",", ".")) > 0)} onClick={checkDrifts}>Verificar</button>
+                      </div>
+                    )}
+                </aside>
+              )}
               <ul className="m3d-list" aria-label="Placas">
                 {groups.map(({ pier, group }) => (
                   <li key={group.id}>

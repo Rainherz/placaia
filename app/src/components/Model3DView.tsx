@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fitCamera, orbit, pan, zoom, type Camera } from "../model3d/camera";
 import { paint, type Ctx2D } from "../model3d/draw";
 import { frame, pickGroup, REBAR_RGB, type Rgb, type Scene } from "../model3d/scene";
+import { animationFactor, makeDeform, type Level } from "../model3d/sismo";
 import type { Vec3 } from "../model3d/types";
 
 const HEIGHT = 520;
@@ -16,13 +17,15 @@ const parseRgb = (css: string): Rgb | null => {
 /** Interactive 3D view (remount it with a new `key` to frame a new model or view): designed walls in translucent concrete with
  * visible rebar, plus the rest of the ETABS model in grey when the scene has it; own orbit camera on Canvas 2D.
  * Drag to orbit, Shift+drag or right button to pan, wheel to zoom, click a designed wall to select it. */
-export function Model3DView({ scene, bounds, selected, onSelect }: {
+export function Model3DView({ scene: base, bounds, selected, onSelect, sismo }: {
   /** What to draw (see `buildScene`): layers and section cut are already applied. */
   scene: Scene;
   /** What the camera frames at first and when reset. */
   bounds: { min: Vec3; max: Vec3 };
   selected: string | null;
   onSelect: (id: string | null) => void;
+  /** Seismic shape to draw over the building: story displacements, drawn scale and, when playing, the seconds of one oscillation. */
+  sismo?: { levels: Level[]; scale: number; playing: boolean; period: number } | null;
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -42,6 +45,19 @@ export function Model3DView({ scene, bounds, selected, onSelect }: {
     return () => ro.disconnect();
   }, []);
 
+  // Static: the maximum shape. Playing: it oscillates sinusoidally between the two extremes.
+  const [phase, setPhase] = useState(1);
+  const playing = !!sismo?.playing, period = sismo?.period ?? 0;
+  useEffect(() => {
+    if (!playing || typeof requestAnimationFrame !== "function") { setPhase(1); return; }
+    let raf = 0;
+    const t0 = performance.now();
+    const tick = (now: number) => { setPhase(animationFactor((now - t0) / 1000, period)); raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing, period]);
+  const levels = sismo?.levels, scale = sismo?.scale ?? 0;
+  const scene = useMemo(() => (levels && levels.length > 0 ? { ...base, deform: makeDeform(levels, scale * phase) } : base), [base, levels, scale, phase]);
   const items = useMemo(() => frame(scene, camera, view, selected), [scene, camera, view, selected]);
 
   useEffect(() => {

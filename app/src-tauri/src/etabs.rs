@@ -870,13 +870,17 @@ pub struct ContextInfo {
     pub warnings: Vec<String>,
 }
 
-/// Read the geometry of the whole open ETABS model (columns, beams, slabs, walls, stories) into `modelo_etabs.json` of the
-/// design folder. Read-only on the model; needs ETABS open (seconds to a minute on large models): call off the UI thread.
-pub fn load_context(cli: &str, dir: &str) -> Result<ContextInfo, String> {
+/// Read the geometry of the whole open ETABS model (columns, beams, slabs, walls, stories) and its seismic response into
+/// `modelo_etabs.json` of the design folder. `drift_factor`: inelastic factor for the engine's drift check. Read-only on the model; needs ETABS open (seconds to a minute on large models): call off the UI thread.
+pub fn load_context(cli: &str, dir: &str, drift_factor: Option<f64>) -> Result<ContextInfo, String> {
     if dir.trim().is_empty() {
         return Err("Elige la carpeta de salida del diseño.".into());
     }
-    let doc = run_cli(cli, &["context".into(), format!("--out={}", dir.trim()), "--json".into()])?;
+    let mut args = vec!["context".to_string(), format!("--out={}", dir.trim()), "--json".to_string()];
+    if let Some(f) = drift_factor.filter(|f| f.is_finite() && *f > 0.0) {
+        args.push(format!("--drift-factor={f}")); // the engine checks the story drifts with it (E.030-2018 arts. 31 and 32)
+    }
+    let doc = run_cli(cli, &args)?;
     if doc.get("format").and_then(Value::as_str) != Some(CONTEXT_FORMAT) {
         return Err(format!("La respuesta de placaia no es la geometría de ETABS del formato esperado ({CONTEXT_FORMAT})."));
     }
@@ -1535,26 +1539,38 @@ mod tests {
             "ctx",
             r#"{"format":"placaia-context/1","path":"C:/out/modelo_etabs.json","counts":{"columns":12,"beams":30,"slabs":4,"walls":6,"stories":5},"warnings":["1 columnas sin sección rectangular"]}"#,
         );
-        let r = load_context(&cli.program, " C:/out ").unwrap();
+        let r = load_context(&cli.program, " C:/out ", None).unwrap();
         assert_eq!(r.path, "C:/out/modelo_etabs.json");
         assert_eq!((r.counts["columns"], r.counts["slabs"]), (12, 4));
         assert_eq!(r.warnings.len(), 1);
         let calls = cli.calls();
         assert!(calls.contains("context") && calls.contains("--out=C:/out") && calls.contains("--json"), "{calls}");
+        assert!(!calls.contains("--drift-factor"), "{calls}");
+    }
+
+    #[test]
+    fn load_context_passes_the_drift_factor_only_when_there_is_a_valid_one() {
+        let cli = FakeCli::ok("ctx_factor", r#"{"format":"placaia-context/1","path":"C:/out/modelo_etabs.json","counts":{},"warnings":[]}"#);
+        load_context(&cli.program, "C:/out", Some(6.8)).unwrap();
+        assert!(cli.calls().contains("--drift-factor=6.8"), "{}", cli.calls());
+        let none = FakeCli::ok("ctx_factor_bad", r#"{"format":"placaia-context/1","path":"p","counts":{},"warnings":[]}"#);
+        load_context(&none.program, "C:/out", Some(0.0)).unwrap();
+        load_context(&none.program, "C:/out", Some(f64::NAN)).unwrap();
+        assert!(!none.calls().contains("--drift-factor"), "{}", none.calls());
     }
 
     #[test]
     fn load_context_refuses_a_blank_folder_and_a_document_of_another_format() {
         let cli = FakeCli::ok("ctx_bad", r#"{"format":"otro/9"}"#);
-        assert!(load_context(&cli.program, " ").unwrap_err().contains("carpeta"));
+        assert!(load_context(&cli.program, " ", None).unwrap_err().contains("carpeta"));
         assert_eq!(cli.calls(), "", "the CLI must not run without a folder");
-        assert!(load_context(&cli.program, "C:/out").unwrap_err().contains("placaia-context/1"));
+        assert!(load_context(&cli.program, "C:/out", None).unwrap_err().contains("placaia-context/1"));
     }
 
     #[test]
     fn load_context_says_in_spanish_that_etabs_is_closed() {
         let closed = FakeCli::new("ctx_closed", r#"{"error":"x","kind":"etabs_not_open"}"#, "", 2);
-        assert!(load_context(&closed.program, "C:/out").unwrap_err().contains("ETABS no está abierto"));
+        assert!(load_context(&closed.program, "C:/out", None).unwrap_err().contains("ETABS no está abierto"));
     }
 
     #[test]
