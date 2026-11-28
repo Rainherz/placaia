@@ -8,8 +8,9 @@ agent uses, so results, runs and files are identical.
     placaia displacement --pier P1 --cases SDX,SDY [--json]
     placaia seismic --static SISMOX,SISMOY --dynamic SX,SY --regular yes|no [--json]
     placaia draw     --section P1_N1-N2.json --approval approval.json [--all-from resultado_design.json] [--json]
+    placaia watch    --out carpeta --config cfg.json [--interval 10] [--jsonl]
 
-`design`, `building`, `status`, `displacement` and `seismic` read the model open in ETABS (Windows, analysed).
+`design`, `building`, `status`, `displacement`, `seismic` and `watch` read the model open in ETABS (Windows, analysed).
 R, the design displacement factor, the combinations and the seismic cases are the engineer's.
 
 With `--json` stdout carries ONE JSON document and nothing else (whatever the tools print goes to
@@ -19,6 +20,10 @@ then {"error": ..., "kind": "etabs_not_open" | "not_analysed" | "approval_refuse
 
 `draw` writes into AutoCAD only with a signed approval file (engineer name + CIP) that names the exact
 section files; without AutoCAD open it writes one DXF instead and says so ("mode": "dxf").
+
+`watch` is the live mode: it keeps running while the engineer works in ETABS, re-designs only the
+piers whose analysis changed and prints one JSON event per line with --jsonl (see placaia.live).
+It never writes to ETABS and never approves anything.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ import argparse
 import contextlib
 import json
 import sys
+import threading
 from pathlib import Path
 
 SIGNS = ["as_exported", "inverted"]
@@ -124,6 +130,56 @@ def _displacement(pier: str, cases: list[str]) -> dict:
             "per_case": {c: d["top_elastic_displacement_cm"] for c, d in per_case.items()}}
 
 
+def _event_line(ev: dict) -> str:
+    """One human-readable line per live event (without --jsonl)."""
+    kind = ev["event"]
+    if kind == "model_opened":
+        return f"Modelo abierto: {ev['model']} ({'analizado' if ev['analysed'] else 'sin analizar'})"
+    if kind == "analysis_detected":
+        return f"Análisis nuevo: {ev['changed']} de {ev['piers']} placas cambiaron"
+    if kind in ("pier_designed", "pier_unchanged"):
+        state = "completo" if ev.get("complete") else "revisar"
+        what = "diseñada" if kind == "pier_designed" else "sin cambios"
+        return f"Placa {ev['pier']} {what}: {ev.get('kg', 0):.0f} kg · {state} · SIN APROBAR"
+    if kind == "error":
+        return f"Error ({ev['kind']}){' ' + ev['pier'] if ev.get('pier') else ''}: {ev['message']}"
+    if kind == "etabs_closed":
+        return "ETABS cerrado: reintentando"
+    return f"Latido: {ev['state']}"
+
+
+def _watch(args: argparse.Namespace) -> int:
+    from . import live
+
+    def emit(ev: dict) -> None:
+        sys.stdout.write((json.dumps(ev) if args.jsonl else _event_line(ev)) + "\n")
+        sys.stdout.flush()
+
+    try:
+        cfg = live.WatchConfig.load(args.config)
+    except (OSError, ValueError) as e:
+        if args.jsonl:
+            sys.stdout.write(json.dumps({"event": "error", "kind": "config", "message": str(e)}) + "\n")
+            sys.stdout.flush()
+        else:
+            print(f"placaia: {e}", file=sys.stderr)
+        return 2
+    stop = threading.Event()
+    if args.exit_on_stdin_close:
+        def watch_stdin() -> None:
+            with contextlib.suppress(Exception):
+                while sys.stdin.read(1024):
+                    pass
+            stop.set()
+
+        threading.Thread(target=watch_stdin, daemon=True).start()
+    watcher = live.Watcher(cfg, args.out, backend=live.EtabsBackend(), emit=emit, interval=args.interval)
+    try:
+        watcher.run(sleep=lambda s: stop.wait(s), should_stop=stop.is_set, max_polls=args.max_polls)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
 def _print_seismic(res: dict) -> None:
     kind = "regular" if res["regular"] else "irregular"
     print(f"Cortante basal mínimo E.030 art. 29.4 · estructura {kind} (artículo por contrastar)")
@@ -205,6 +261,17 @@ def main(argv: list[str] | None = None) -> int:
     ds.add_argument("--cases", required=True, type=_list, help="casos o combinaciones sísmicas, separados por comas")
     _json_arg(ds)
 
+    w = sub.add_parser("watch", help="modo en vivo: rediseña las placas cuyo análisis cambió en ETABS abierto")
+    w.add_argument("--out", required=True, type=Path, help="carpeta de salida (bitácora, revisiones por placa)")
+    w.add_argument("--config", required=True, type=Path,
+                   help="JSON con r, drift_factor, combos, seismic_cases (y opcionales: signs, mua_at, ...)")
+    w.add_argument("--interval", type=float, default=10.0, help="segundos entre lecturas del modelo")
+    w.add_argument("--jsonl", action="store_true", help="un evento JSON por línea en stdout")
+    w.add_argument("--max-polls", type=int, default=0, help="detenerse tras N lecturas (0 = sin límite)")
+    w.add_argument("--exit-on-stdin-close", action="store_true",
+                   help="terminar si el proceso padre cierra la entrada estándar (lo usa la app de escritorio)")
+
+
     sm = sub.add_parser("seismic", help="cortante basal estático vs dinámico y mínimo E.030 29.4 (ETABS abierto)")
     sm.add_argument("--static", required=True, type=_list, help="casos sísmicos estáticos, p. ej. SISMOX,SISMOY")
     sm.add_argument("--dynamic", required=True, type=_list,
@@ -224,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     _json_arg(dr)
 
     args = ap.parse_args(argv)
+    if args.cmd == "watch":
+        return _watch(args)
     from . import mcp_server as srv  # the same tools the agent calls
 
     if args.cmd == "check":

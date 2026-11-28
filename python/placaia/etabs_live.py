@@ -9,7 +9,9 @@ never decides which ones govern.
 from __future__ import annotations
 
 import csv
+import hashlib
 import math
+import os
 from pathlib import Path
 
 TONF = 9806.65  # N
@@ -110,6 +112,42 @@ def case_name(label: str) -> str:
         if label.endswith(step) and len(label) > len(step):
             return label[:-len(step)]
     return label
+
+
+def probe(model, combos: list[str], piers: list[str] | None = None) -> dict:
+    """One cheap, read-only look at the open model for live mode: file name and time, object
+    counts, whether results exist and, per pier, a hash of its forces for the design combinations.
+    Two probes with the same hashes mean the analysis did not change for that pier."""
+    name = model.GetModelFilename(True) or ""
+    analysed = bool(model.GetModelIsLocked())
+    hashes: dict[str, str] = {}
+    if analysed and combos:
+        by_pier: dict[str, list] = {}
+        for r in read_pier_forces(model, combos, piers):
+            by_pier.setdefault(r["pier"], []).append(r)
+        for pier, rows in by_pier.items():
+            canon = sorted((r["story"], r["combo"], r["location"], repr(r["p"]), repr(r["v2"]), repr(r["v3"]),
+                            repr(r["t"]), repr(r["m2"]), repr(r["m3"])) for r in rows)
+            hashes[pier] = hashlib.sha256(repr(canon).encode("utf-8")).hexdigest()[:16]
+    return {"model": name, "analysed": analysed, "mtime": _mtime(name), "counts": _counts(model),
+            "pier_hashes": hashes}
+
+
+def _mtime(path: str) -> float | None:
+    try:
+        return os.stat(path).st_mtime if path else None
+    except OSError:
+        return None
+
+
+def _counts(model) -> dict:
+    out = {}
+    for key, api in (("areas", "AreaObj"), ("frames", "FrameObj"), ("points", "PointObj")):
+        try:
+            out[key] = int(getattr(model, api).Count())
+        except Exception:  # an API without Count(): the fingerprint just loses this part
+            out[key] = None
+    return out
 
 
 def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:

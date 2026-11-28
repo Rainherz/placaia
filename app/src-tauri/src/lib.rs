@@ -2,6 +2,7 @@ pub mod audit;
 pub mod autocad;
 mod commands;
 pub mod etabs;
+pub mod live;
 pub mod service;
 #[cfg(test)]
 mod testing;
@@ -11,6 +12,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::AppState::default())
+        .manage(commands::LiveState::default())
         .invoke_handler(tauri::generate_handler![
             commands::open_project,
             commands::analyze,
@@ -29,7 +31,10 @@ pub fn run() {
             commands::etabs_displacement,
             commands::etabs_design,
             commands::etabs_last_used_get,
-            commands::etabs_last_used_set
+            commands::etabs_last_used_set,
+            commands::live_start,
+            commands::live_stop,
+            commands::live_running
         ])
         .setup(|app| {
             use tauri::Manager;
@@ -43,6 +48,15 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running PlacaIA");
+        .build(tauri::generate_context!())
+        .expect("error while building PlacaIA")
+        .run(|app, event| {
+            // The live watcher is a child process: it must not outlive the app.
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                if let Some(live) = app.try_state::<commands::LiveState>() {
+                    commands::stop_live(&live);
+                }
+            }
+        });
 }

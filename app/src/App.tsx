@@ -7,7 +7,7 @@ import { AssistantPanel } from "./components/AssistantPanel";
 import { BiaxialPanel } from "./components/BiaxialPanel";
 import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
-import { EtabsStep, type EtabsEngine, type OpenTarget } from "./components/EtabsStep";
+import { EtabsStep, type EtabsEngine, type LiveEngine, type OpenTarget } from "./components/EtabsStep";
 import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
 import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
@@ -47,6 +47,12 @@ const etabsEngine: EtabsEngine = {
   pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
   approveGroups: (sign, request, sections) => api.approveGroups(sign, request, sections),
   autocadDraw: (items) => api.autocadDraw(items),
+};
+
+const liveEngine: LiveEngine = {
+  listen: (onEvent) => api.liveListen(onEvent),
+  start: (request) => api.liveStart(request),
+  stop: () => api.liveStop(),
 };
 
 const HINT_NOTE = "Valores del diseño desde ETABS: hm del modelo y δu = factor × desplazamiento elástico. Puedes editarlos.";
@@ -226,7 +232,7 @@ export default function App() {
 
       {etabsSeen && (
         <div hidden={step !== "etabs"}>
-          <EtabsStep desktop={api.desktop} engine={etabsEngine} onOpen={openFromEtabs} />
+          <EtabsStep desktop={api.desktop} engine={etabsEngine} onOpen={openFromEtabs} live={api.desktop ? liveEngine : undefined} />
         </div>
       )}
 

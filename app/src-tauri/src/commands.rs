@@ -8,6 +8,7 @@ use tauri::State;
 use crate::audit::ApprovalRecord;
 use crate::autocad;
 use crate::etabs;
+use crate::live;
 use crate::service::{self, Analysis, ApprovalRequest, BiaxialReport, BoundaryParams, Project, SignRequest, WallShear, WallShearParams};
 use placa_core::boundary::EndCheck;
 
@@ -157,6 +158,48 @@ pub fn etabs_last_used_get(app: tauri::AppHandle, model: String) -> Result<Optio
 #[tauri::command]
 pub fn etabs_last_used_set(app: tauri::AppHandle, model: String, used: etabs::LastUsed) -> Result<(), String> {
     etabs::write_last_used(&data_dir(&app)?, &model, &used)
+}
+
+// ---- "Modo en vivo": `placaia watch --jsonl` as a long-lived child, its lines relayed as events ----
+
+/// The running live watcher, if any. At most one: starting again replaces it.
+#[derive(Default)]
+pub struct LiveState(pub Mutex<Option<live::Supervisor>>);
+
+/// Name of the webview event that carries one watcher event (a JSON object with an `event` field).
+pub const LIVE_EVENT: &str = "live-event";
+
+pub fn stop_live(state: &LiveState) {
+    if let Some(sup) = state.0.lock().ok().and_then(|mut s| s.take()) {
+        sup.stop();
+    }
+}
+
+/// Start (or restart with new values) the live watcher with the engineer's current form values.
+#[tauri::command]
+pub async fn live_start(app: tauri::AppHandle, request: live::LiveRequest) -> Result<live::LaunchInfo, String> {
+    use tauri::{Emitter, Manager};
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    let spec = off_ui(move || live::prepare(&request)).await?;
+    let state = app.state::<LiveState>();
+    stop_live(&state);
+    let emitter = app.clone();
+    let sink: live::Sink = std::sync::Arc::new(move |event| {
+        let _ = emitter.emit(LIVE_EVENT, event);
+    });
+    let supervisor = live::Supervisor::start(cli.program, spec.args.clone(), live::RestartPolicy::default(), sink);
+    *state.0.lock().map_err(|e| e.to_string())? = Some(supervisor);
+    Ok(live::LaunchInfo { out_dir: spec.out_dir, config_path: spec.config_path })
+}
+
+#[tauri::command]
+pub fn live_stop(state: State<'_, LiveState>) {
+    stop_live(&state);
+}
+
+#[tauri::command]
+pub fn live_running(state: State<'_, LiveState>) -> bool {
+    state.0.lock().map(|s| s.as_ref().is_some_and(live::Supervisor::is_running)).unwrap_or(false)
 }
 
 /// Send approved groups to the open AutoCAD (a DXF when it is closed). The signature of every group is

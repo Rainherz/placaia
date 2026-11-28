@@ -1,6 +1,7 @@
 // Backend access. The desktop app calls the Rust commands. The bundled P1A example (also used in a
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { stampEvent, type LaunchInfo, type LiveEvent, type LiveRequest } from "./live";
 import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
 
 export const desktop = isTauri();
@@ -152,6 +153,28 @@ export async function etabsDisplacement(pier: string, cases: string[]): Promise<
 export async function etabsDesign(request: EtabsDesignRequest): Promise<EtabsDesign> {
   needDesktop();
   return invoke<EtabsDesign>("etabs_design", { request });
+}
+
+// ---- "Modo en vivo": `placaia watch` as a long-lived child; its lines arrive as "live-event" ----
+
+/** Start (or restart with the form's current values) the live watcher. It only reads ETABS. */
+export async function liveStart(request: LiveRequest): Promise<LaunchInfo> {
+  needDesktop();
+  return invoke<LaunchInfo>("live_start", { request });
+}
+
+export async function liveStop(): Promise<void> {
+  needDesktop();
+  await invoke("live_stop");
+}
+
+/** Subscribe to the watcher's events; resolves to the function that unsubscribes. */
+export async function liveListen(onEvent: (event: LiveEvent) => void): Promise<() => void> {
+  needDesktop();
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<LiveEvent>("live-event", (e) => {
+    if (typeof e.payload?.event === "string") onEvent(stampEvent(e.payload));
+  });
 }
 
 /** Ask for the output folder. Returns the path, or null if the engineer cancelled. */

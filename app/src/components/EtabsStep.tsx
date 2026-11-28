@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
+import { initialLive, reduceLive } from "../live";
+import type { LaunchInfo, LiveEvent, LivePier, LivePierGroup, LiveRequest } from "../live";
+import { LivePanel } from "./LivePanel";
 import { SignAllPanel, signableGroups, type SignAllEngine } from "./SignAllPanel";
 import type {
   CliInfo, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsGroup, EtabsPier, EtabsStatus, LastUsed, MuaCriterion,
@@ -18,8 +21,18 @@ export interface EtabsEngine extends SignAllEngine {
   saveLastUsed: (model: string, used: LastUsed) => Promise<void>;
 }
 
+/** The live watcher, as this step sees it: the app wires it to the Rust commands and its events. */
+export interface LiveEngine {
+  /** Subscribe to the watcher's events; resolves to the function that unsubscribes. */
+  listen: (onEvent: (event: LiveEvent) => void) => Promise<() => void>;
+  start: (request: LiveRequest) => Promise<LaunchInfo>;
+  stop: () => Promise<void>;
+}
+
 /** A group the engineer wants to review in the verification flow, with what produced it. */
-export interface OpenTarget { section: string; pier: EtabsPier; group: EtabsGroup; request: EtabsDesignRequest }
+export interface OpenTarget { section: string; pier: EtabsPier; group?: EtabsGroup; request: EtabsDesignRequest }
+
+const LIVE_INTERVAL_S = 10;
 
 const ALL = "__all__";
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
@@ -167,10 +180,12 @@ function Results({ design, signs, engine, onOpen }: {
 
 /** Design from the model open in ETABS: read it, set the engineer's parameters, run, and open any group for review.
  * The numbers come from the engine through the `placaia` command line; this step only asks and lists. */
-export function EtabsStep({ desktop, engine, onOpen }: {
+export function EtabsStep({ desktop, engine, onOpen, live }: {
   desktop: boolean;
   engine: EtabsEngine;
   onOpen: (target: OpenTarget) => void;
+  /** Live mode (desktop only): omit it and the toggle is not offered. */
+  live?: LiveEngine;
 }) {
   const [model, setModel] = useState<EtabsStatus | null>(null);
   const [reading, setReading] = useState(false);
@@ -195,6 +210,13 @@ export function EtabsStep({ desktop, engine, onOpen }: {
   const loadedModel = useRef<string | null>(null); // the model file the form was last filled for
   const touched = useRef(new Set<string>()); // fields the engineer has set: a new read never overwrites them
   const touch = (field: string) => touched.current.add(field);
+  const [liveState, dispatchLive] = useReducer(reduceLive, initialLive);
+  const [liveOn, setLiveOn] = useState(false);
+  const [liveBusy, setLiveBusy] = useState(false);
+  const [liveRequest, setLiveRequest] = useState<EtabsDesignRequest | null>(null);
+  const unlisten = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => unlisten.current?.(), []); // the watcher itself is stopped by the backend on exit
 
   useEffect(() => {
     if (!desktop) return;
@@ -247,8 +269,9 @@ export function EtabsStep({ desktop, engine, onOpen }: {
   const cases = names(seismic);
   const rNum = Number(r);
   const factorNum = Number(factor);
-  const ready = model !== null && model.analysed && rNum >= 1 && factorNum > 0 && rConfirmed && factorConfirmed
+  const paramsReady = model !== null && rNum >= 1 && factorNum > 0 && rConfirmed && factorConfirmed
     && combos.length > 0 && cases.length > 0 && folder !== null;
+  const ready = paramsReady && model.analysed;
   const suggested: Suggested | null = model?.suggested ?? null;
   const missing = missingParts({ r: rNum, factor: factorNum, rConfirmed, factorConfirmed, combos: combos.length, cases: cases.length, folder: folder !== null });
   const comboNote = (name: string) => suggested?.combos.find((c) => c.name === name);
@@ -268,6 +291,59 @@ export function EtabsStep({ desktop, engine, onOpen }: {
     mua_at: mua,
     out_dir: folder ?? "",
   });
+
+  const startLive = async () => {
+    if (!live) return;
+    const req = request();
+    setLiveBusy(true);
+    setError(null);
+    try {
+      unlisten.current?.();
+      unlisten.current = null;
+      dispatchLive({ event: "reset" });
+      unlisten.current = await live.listen(dispatchLive); // subscribe first: no event can be missed
+      await live.start({ ...req, interval: LIVE_INTERVAL_S });
+      setLiveRequest(req);
+      setLiveOn(true);
+    } catch (e) {
+      unlisten.current?.();
+      unlisten.current = null;
+      setLiveOn(false);
+      setLiveRequest(null);
+      dispatchLive({ event: "reset" });
+      setError(asText(e));
+    } finally {
+      setLiveBusy(false);
+    }
+  };
+
+  const stopLive = async () => {
+    if (!live) return;
+    setLiveBusy(true);
+    try {
+      await live.stop();
+    } catch (e) {
+      setError(asText(e));
+    } finally {
+      unlisten.current?.();
+      unlisten.current = null;
+      setLiveOn(false);
+      setLiveRequest(null);
+      dispatchLive({ event: "reset" });
+      setLiveBusy(false);
+    }
+  };
+
+  const liveStale = liveOn && liveRequest !== null && JSON.stringify(request()) !== JSON.stringify(liveRequest);
+
+  const openLive = (p: LivePier, g: LivePierGroup) => {
+    if (!g.section || !liveRequest) return;
+    const pier: EtabsPier = {
+      pier: p.pier, found: p.found, complete: p.complete, hm_m: p.hm, delta_u_cm: p.deltaU, seismic_case: p.seismicCase,
+      steel_total_kg: p.kg ?? 0, infeasible_stories: [], advice: null, groups: [],
+    };
+    onOpen({ section: g.section, pier, request: liveRequest });
+  };
 
   const run = async () => {
     const req = request();
@@ -336,7 +412,7 @@ export function EtabsStep({ desktop, engine, onOpen }: {
       {error && <p className="error" role="alert">{error}</p>}
 
       {model && (
-        <form className="etabs-form" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) run(); }}>
+        <form className="etabs-form" onSubmit={(e) => { e.preventDefault(); if (ready && !busy && !liveOn) run(); }}>
           {!suggested && (
             <p className="note etabs-detect">Esta versión de placaia no propone valores del modelo: elige las combinaciones y los casos sísmicos a mano.</p>
           )}
@@ -448,7 +524,7 @@ export function EtabsStep({ desktop, engine, onOpen }: {
 
           <div className="actions">
             <span>
-              <button type="button" className="link" disabled={pier === ALL || cases.length === 0 || busy} onClick={showDisplacement}>Ver desplazamiento</button>
+              <button type="button" className="link" disabled={pier === ALL || cases.length === 0 || busy || liveOn} onClick={showDisplacement}>Ver desplazamiento</button>
               {preview && (
                 <span className="etabs-preview">
                   {" "}<span>hm {num(preview.hm_m, 2)} m · desplazamiento elástico {num(preview.top_elastic_displacement_cm, 3)} cm ({preview.seismic_case})</span>
@@ -456,13 +532,30 @@ export function EtabsStep({ desktop, engine, onOpen }: {
                 </span>
               )}
             </span>
-            <button className="primary" type="submit" disabled={!ready || busy}>{busy ? "Diseñando…" : "Diseñar"}</button>
+            <button className="primary" type="submit" disabled={!ready || busy || liveOn}>{busy ? "Diseñando…" : "Diseñar"}</button>
           </div>
           {!ready && !busy && missing.length > 0 && model.analysed && (
             <p className="muted etabs-hint etabs-missing">Para diseñar falta {missing.join("; ")}.</p>
           )}
+          {liveOn && <p className="muted etabs-hint live-guard">Modo en vivo activo: apágalo para diseñar o leer el desplazamiento a mano, así solo un programa usa ETABS a la vez.</p>}
         </form>
       )}
+
+      {live && model && (
+        <div className="live-toggle">
+          <label className="check switch">
+            <input type="checkbox" role="switch" checked={liveOn} disabled={liveBusy || (!liveOn && !paramsReady)}
+              onChange={() => (liveOn ? stopLive() : startLive())} />
+            Modo en vivo
+          </label>
+          <span className="muted">
+            Vigila el modelo abierto y rediseña solo las placas cuyo análisis cambió. Nunca escribe en ETABS ni aprueba: los diseños quedan SIN APROBAR.
+            {!liveOn && !paramsReady ? " Completa R, factor de δu, combinaciones, casos sísmicos y carpeta de salida." : ""}
+          </span>
+          {liveStale && <button type="button" className="link" disabled={liveBusy} onClick={startLive}>Aplicar los valores actuales</button>}
+        </div>
+      )}
+      {liveOn && <LivePanel state={liveState} onOpen={openLive} />}
 
       {busy && (
         <p className="note" role="status">
