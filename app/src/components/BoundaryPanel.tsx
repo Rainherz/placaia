@@ -49,10 +49,10 @@ export function BoundaryPanel({ stories, fc, initial, locked, onRun }: {
           </select>
         </label>
         <label className="field">δu, desplazamiento en el tope (cm)
-          <input type="number" min="0" step="0.01" value={du} disabled={locked} placeholder="de tu modelo" onChange={(e) => setDu(e.target.value)} />
+          <input type="number" min="0" step="any" value={du} disabled={locked} placeholder="de tu modelo" onChange={(e) => setDu(e.target.value)} />
         </label>
         <label className="field">hm, altura total (m)
-          <input type="number" min="0" step="0.05" value={hm} disabled={locked} placeholder="de tu modelo" onChange={(e) => setHm(e.target.value)} />
+          <input type="number" min="0" step="any" value={hm} disabled={locked} placeholder="de tu modelo" onChange={(e) => setHm(e.target.value)} />
         </label>
         <button className="primary" type="submit" disabled={!ready || busy}>Verificar bordes</button>
       </form>

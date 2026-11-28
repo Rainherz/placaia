@@ -43,10 +43,10 @@ export function ShearPanel({ stories, initial, locked, onRun }: {
           </select>
         </label>
         <label className="field">hm, altura total (m)
-          <input type="number" min="0" step="0.05" value={hm} disabled={locked} placeholder="de tu modelo" onChange={(e) => setHm(e.target.value)} />
+          <input type="number" min="0" step="any" value={hm} disabled={locked} placeholder="de tu modelo" onChange={(e) => setHm(e.target.value)} />
         </label>
         <label className="field">R
-          <input type="number" min="1" step="0.5" value={r} disabled={locked} onChange={(e) => setR(e.target.value)} />
+          <input type="number" min="1" step="any" value={r} disabled={locked} onChange={(e) => setR(e.target.value)} />
         </label>
         <label className="field">Barra horizontal
           <select value={bar} disabled={locked} onChange={(e) => setBar(e.target.value)}>
