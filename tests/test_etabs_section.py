@@ -450,3 +450,20 @@ def test_placement_round_trips_through_the_section_file_and_old_files_still_load
     del old["placement"]
     path.write_text(json.dumps(old), encoding="utf-8")
     assert es.load(path).placement is None
+
+
+def test_missing_pier_row_retries_then_fails_with_a_clear_message():
+    calls = []
+
+    class Tables:
+        def GetTableForDisplayArray(self, key, fields, group):
+            calls.append(key)
+            if len(calls) < 2:  # ETABS busy: empty table once
+                return [1, (), (), 0, (), 0]
+            f = ("Story", "Pier", "AxisAngle")
+            return [1, f, f, 1, ("Story1", "P4", "90"), 0]
+
+    model = type("M", (), {"DatabaseTables": Tables()})()
+    assert es._pier_axis_angle(model, "P4", "Story1") == 90.0
+    with pytest.raises(ValueError, match="P4 en el piso Story9"):
+        es._pier_axis_angle(model, "P4", "Story9")

@@ -414,10 +414,7 @@ def read_segments(model, pier: str, story: str) -> tuple[list[Segment], float, f
         raise ValueError(f"el pier {pier} no tiene muros en el piso {story}")
     if len(materials) != 1:
         raise ValueError(f"el pier {pier} mezcla materiales {sorted(materials)}")
-    t = model.DatabaseTables.GetTableForDisplayArray("Pier Section Properties", [], "All")
-    f, w, d = list(t[2]), len(t[2]), t[4]
-    angle = next(_num(d[i * w + f.index("AxisAngle")]) for i in range(t[3])
-                 if d[i * w + f.index("Pier")] == pier and d[i * w + f.index("Story")] == story)
+    angle = _pier_axis_angle(model, pier, story)
     fc = model.PropMaterial.GetOConcrete_1(materials.pop())[0] * n_per / mm**2  # N/mm²
     return segs, angle, fc
 
@@ -435,6 +432,24 @@ def _plan_ends(plan: list[tuple[float, float]], tol_cm: float = 1.0) -> tuple | 
         if abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / length > tol_cm:
             return None
     return (a, b) if a <= b else (b, a)
+
+
+def _pier_axis_angle(model, pier: str, story: str, attempts: int = 3) -> float:
+    """Axis angle of the pier at the story from "Pier Section Properties". ETABS can hand back an
+    empty table while it is busy (e.g. the model is being touched during a long run), so the read is
+    retried before failing with a clear message instead of an opaque StopIteration."""
+    from .etabs_live import _num
+
+    for _ in range(attempts):
+        t = model.DatabaseTables.GetTableForDisplayArray("Pier Section Properties", [], "All")
+        f, d = list(t[2] or ()), t[4] or ()
+        if f and "AxisAngle" in f:
+            w = len(f)
+            for i in range(t[3]):
+                if d[i * w + f.index("Pier")] == pier and d[i * w + f.index("Story")] == story:
+                    return _num(d[i * w + f.index("AxisAngle")])
+    raise ValueError(f"ETABS no devolvió el pier {pier} en el piso {story} en la tabla Pier Section Properties "
+                     "(¿se modificó o desbloqueó el modelo durante el diseño? vuelve a analizar y reintenta)")
 
 
 # ---------- helpers ----------
