@@ -4,11 +4,12 @@ import type { ModelData, ToolEvent, Turn } from "./assistant";
 import { ApprovalStep } from "./components/ApprovalStep";
 import { AssistantDrawer } from "./components/AssistantDrawer";
 import { AssistantPanel } from "./components/AssistantPanel";
+import { BiaxialPanel } from "./components/BiaxialPanel";
 import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
 import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
-import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isSectionFile } from "./files";
+import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
 import { SectionView } from "./components/SectionView";
 import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
@@ -18,9 +19,10 @@ import type { Analysis, ApprovalRecord, ApprovalRequest, Axis, BoundaryParams, P
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
-type Check = "flexure" | "shear" | "boundary";
+type Check = "flexure" | "biaxial" | "shear" | "boundary";
 const CHECKS: { id: Check; label: string }[] = [
   { id: "flexure", label: "Flexocompresión" },
+  { id: "biaxial", label: "Biaxial" },
   { id: "shear", label: "Corte" },
   { id: "boundary", label: "Elementos de borde" },
 ];
@@ -83,7 +85,8 @@ export default function App() {
   const fail = (e: unknown) => setError(String(e));
 
   const loadFiles = async (f: Files, pier?: string) => {
-    if (!f.cdb || !f.etabs) return;
+    // A PlacaIA .json may carry its own forces, so it opens alone; a .CDB always needs the table.
+    if (!f.cdb || (!f.etabs && !isPlacaiaSection(f.cdb))) return;
     try {
       adopt(await api.openProject(f.cdb, f.etabs, pier));
     } catch (e) {
@@ -137,7 +140,7 @@ export default function App() {
         client: createClient(apiKey),
         history: chat,
         question,
-        ctx: { project, sign, modelData, onTool, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary } },
+        ctx: { project, sign, modelData, onTool, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary, biaxial: api.checkBiaxial } },
       });
       setChat(r.history);
       return r.text;
@@ -262,6 +265,12 @@ export default function App() {
                 <>
                   <h2>Combinaciones <small>{project.forces.length} de ETABS</small></h2>
                   {analysis && <CombosTable rows={analysis.checks} />}
+                </>
+              )}
+              {check === "biaxial" && (
+                <>
+                  <h2>Flexocompresión biaxial <small>E.060 10.2 · φ</small></h2>
+                  <BiaxialPanel key={project.name} sign={sign} onRun={api.checkBiaxial} />
                 </>
               )}
               {check === "shear" && (

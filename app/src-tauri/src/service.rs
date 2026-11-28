@@ -2,6 +2,8 @@
 //! testable on its own; `commands.rs` only adapts it to IPC.
 
 use placa_core::{
+    articles::Article,
+    biaxial::{check_biaxial, BiaxialCheck},
     boundary::{check_boundaries, BoundaryInput, EndCheck},
     check::{verify, PierForce, SignConvention, Verification},
     interaction::Diagram,
@@ -25,6 +27,8 @@ pub struct Project {
     pub piers: Vec<String>,
     pub pier: Option<String>,
     pub forces: Vec<PierForce>,
+    /// The forces came from the section file itself (no separate ETABS table was given).
+    pub forces_in_section: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -65,48 +69,76 @@ pub struct Analysis {
     pub checks: Vec<CheckRow>,
 }
 
+/// What a section file gives the app: the wall, where it was built (PlacaIA sections only) and the
+/// pier forces stored inside it (PlacaIA sections written with their forces; empty otherwise).
+struct SectionFile {
+    wall: Wall,
+    source: Option<SectionSource>,
+    forces: Vec<PierForce>,
+}
+
 /// A section file the app can open: CSiCOL `.CDB`, or a PlacaIA section built from ETABS (`.json`).
-fn read_section(path: &str) -> Result<(Wall, Option<SectionSource>), String> {
+fn read_section(path: &str) -> Result<SectionFile, String> {
     let is_json = std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("json"));
     if is_json {
         let s = placa_io::etabs_section::read(path).map_err(|e| e.to_string())?;
-        Ok((s.wall, Some(s.source)))
+        Ok(SectionFile { wall: s.wall, source: Some(s.source), forces: s.forces })
     } else {
-        Ok((placa_io::cdb::read(path).map_err(|e| e.to_string())?, None))
+        Ok(SectionFile { wall: placa_io::cdb::read(path).map_err(|e| e.to_string())?, source: None, forces: Vec::new() })
     }
 }
 
-/// Open a section (CSiCOL `.CDB` or PlacaIA `.json`) and an ETABS Pier Forces table. With no
-/// `pier`, the section's own pier is used when the table has it, otherwise the first one. A
-/// PlacaIA section is only valid for its story group, so only those stories' forces are loaded.
-pub fn load_project(cdb: &str, etabs: &str, pier: Option<&str>) -> Result<Project, String> {
-    let (wall, section_source) = read_section(cdb)?;
-    let piers = placa_io::etabs::piers(etabs).map_err(|e| e.to_string())?;
+/// Open a section (CSiCOL `.CDB` or PlacaIA `.json`) and its pier forces: an ETABS Pier Forces
+/// table when given, otherwise the forces stored in the `.json` section (one file holds both).
+/// A table always wins over stored forces. With no `pier`, the section's own pier is used when
+/// the forces have it, otherwise the first one. A PlacaIA section is only valid for its story
+/// group, so only those stories' forces are loaded.
+pub fn load_project(section: &str, etabs: Option<&str>, pier: Option<&str>) -> Result<Project, String> {
+    let SectionFile { wall, source: section_source, forces: stored } = read_section(section)?;
+    let (all, forces_in_section, origin) = match etabs {
+        Some(path) => (placa_io::etabs::read(path, None).map_err(|e| e.to_string())?, false, "la tabla de ETABS"),
+        None if !stored.is_empty() => (stored, true, "las fuerzas de la sección"),
+        None => {
+            return Err("La sección no trae fuerzas de pier: elige también la tabla Pier Forces exportada de ETABS.".into());
+        }
+    };
+    let mut piers: Vec<String> = Vec::new();
+    for f in &all {
+        if !piers.contains(&f.pier) {
+            piers.push(f.pier.clone());
+        }
+    }
     let own_pier = section_source.as_ref().map(|s| s.pier.clone()).filter(|p| piers.contains(p));
     let pier = pier.map(str::to_string).or(own_pier).or_else(|| piers.first().cloned());
     if let Some(p) = &pier
         && !piers.contains(p)
     {
-        return Err(format!("El pier {p} no está en la tabla de ETABS (hay: {}).", piers.join(", ")));
+        return Err(format!("El pier {p} no está en {origin} (hay: {}).", piers.join(", ")));
     }
-    let mut forces = placa_io::etabs::read(etabs, pier.as_deref()).map_err(|e| e.to_string())?;
+    let mut forces: Vec<PierForce> = all.into_iter().filter(|f| pier.as_ref().is_none_or(|p| &f.pier == p)).collect();
     if let Some(src) = section_source.as_ref().filter(|s| !s.stories.is_empty()) {
         forces.retain(|f| src.stories.contains(&f.story));
         if forces.is_empty() {
             return Err(format!(
-                "La tabla de ETABS no tiene fuerzas del pier {} en los pisos de la sección ({}).",
+                "{} no tiene fuerzas del pier {} en los pisos de la sección ({}).",
+                if forces_in_section { "La sección" } else { "La tabla de ETABS" },
                 pier.as_deref().unwrap_or("-"),
                 src.stories.join(", ")
             ));
         }
     }
-    let name = pier.clone().unwrap_or_else(|| file_stem(cdb));
+    let name = pier.clone().unwrap_or_else(|| file_stem(section));
     let source = |path: &str| -> Result<SourceFile, String> {
         let name = std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
         Ok(SourceFile { name, sha256: audit::sha256_file(path)? })
     };
-    let sources = Sources { cdb: source(cdb)?, etabs: source(etabs)? };
-    Ok(Project { name, sources, wall, section_source, piers, pier, forces })
+    // Stored forces live in the section file, so its fingerprint covers them too.
+    let cdb = source(section)?;
+    let etabs = match etabs {
+        Some(path) => source(path)?,
+        None => cdb.clone(),
+    };
+    Ok(Project { name, sources: Sources { cdb, etabs }, wall, section_source, piers, pier, forces, forces_in_section })
 }
 
 pub fn analyze(project: &Project, sign: SignConvention) -> Analysis {
@@ -204,6 +236,109 @@ pub fn boundary(project: &Project, sign: SignConvention, params: &BoundaryParams
     Ok(check_boundaries(&w.section, &w.material, &rows, sign, &BoundaryInput { delta_u: params.delta_u, hm: params.hm }))
 }
 
+/// Neutral-axis directions the biaxial check scans around the section.
+pub const BIAXIAL_ANGLES: usize = 72;
+/// Governing combinations reported per sign convention.
+pub const BIAXIAL_GOVERNING: usize = 5;
+
+/// Which sign conventions to evaluate. `Both` reports them side by side, for when the engineer
+/// has not confirmed the convention yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignRequest {
+    AsExported,
+    Inverted,
+    Both,
+}
+
+impl SignRequest {
+    fn conventions(self) -> Vec<SignConvention> {
+        match self {
+            SignRequest::AsExported => vec![SignConvention::AsExported],
+            SignRequest::Inverted => vec![SignConvention::Inverted],
+            SignRequest::Both => vec![SignConvention::AsExported, SignConvention::Inverted],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BiaxialRow {
+    pub story: String,
+    pub combo: String,
+    pub location: String,
+    /// Compression positive (tonf).
+    pub pu: f64,
+    /// Demand moments in the section convention, after the sign choice (tonf·m).
+    pub mu2: f64,
+    pub mu3: f64,
+    /// Design moment capacity along the demand direction at Pu; 0 when Pu is outside the design range.
+    pub capacity: f64,
+    /// |Mu| / |φMn|; null when Pu is outside the design range (no capacity, counted as failing).
+    pub demand_capacity: Option<f64>,
+    pub inside: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BiaxialSignResult {
+    pub sign: SignConvention,
+    pub passes: bool,
+    pub combinations: usize,
+    pub failures: usize,
+    /// Null when some combination has no capacity at its Pu.
+    pub max_demand_capacity: Option<f64>,
+    /// The most demanded combinations, highest ratio first.
+    pub governing: Vec<BiaxialRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BiaxialReport {
+    pub angles: usize,
+    pub signs: Vec<BiaxialSignResult>,
+    /// Code articles the engine applied; every one reports its verification state.
+    pub articles: Vec<Article>,
+}
+
+fn biaxial_row(c: &BiaxialCheck) -> BiaxialRow {
+    BiaxialRow {
+        story: c.force.story.clone(),
+        combo: c.force.combo.clone(),
+        location: c.force.location.clone(),
+        pu: c.pu,
+        mu2: c.mu2,
+        mu3: c.mu3,
+        capacity: c.capacity,
+        demand_capacity: Some(c.demand_capacity).filter(|d| d.is_finite()),
+        inside: c.inside,
+    }
+}
+
+/// Biaxial flexo-compression check (strain compatibility, neutral axis at any angle) of every
+/// combination of the loaded pier, for one sign convention or both side by side.
+pub fn biaxial(project: &Project, request: SignRequest) -> BiaxialReport {
+    let w = &project.wall;
+    let mut articles = Vec::new();
+    let signs = request
+        .conventions()
+        .into_iter()
+        .map(|sign| {
+            let v = check_biaxial(&w.section, &w.material, &project.forces, sign, BIAXIAL_ANGLES);
+            articles = v.articles.clone();
+            let mut ranked: Vec<&BiaxialCheck> = v.checks.iter().collect();
+            // Stable and total: an infinite ratio (no capacity) ranks first, ties keep ETABS order.
+            ranked.sort_by(|a, b| b.demand_capacity.total_cmp(&a.demand_capacity));
+            BiaxialSignResult {
+                sign,
+                passes: v.passes,
+                combinations: v.checks.len(),
+                failures: v.checks.iter().filter(|c| !c.inside).count(),
+                max_demand_capacity: Some(v.max_demand_capacity).filter(|d| d.is_finite()),
+                governing: ranked.into_iter().take(BIAXIAL_GOVERNING).map(biaxial_row).collect(),
+            }
+        })
+        .collect();
+    BiaxialReport { angles: BIAXIAL_ANGLES, signs, articles }
+}
+
 /// Write the reinforcement detail as DXF R12.
 pub fn export_dxf(project: &Project, path: &str) -> Result<(), String> {
     let text = placa_io::dxf::section_drawing(&project.wall, &project.name);
@@ -280,7 +415,7 @@ mod tests {
     const SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/p1a/source");
 
     fn p1a() -> Project {
-        load_project(&format!("{SOURCE}/P1A.CDB"), &format!("{SOURCE}/diseno_P1A.xlsx"), None).unwrap()
+        load_project(&format!("{SOURCE}/P1A.CDB"), Some(&format!("{SOURCE}/diseno_P1A.xlsx")), None).unwrap()
     }
 
     #[test]
@@ -294,7 +429,7 @@ mod tests {
 
     #[test]
     fn unknown_pier_is_reported_with_the_available_ones() {
-        let e = load_project(&format!("{SOURCE}/P1A.CDB"), &format!("{SOURCE}/diseno_P1A.xlsx"), Some("P9")).unwrap_err();
+        let e = load_project(&format!("{SOURCE}/P1A.CDB"), Some(&format!("{SOURCE}/diseno_P1A.xlsx")), Some("P9")).unwrap_err();
         assert!(e.contains("P9") && e.contains("P1a"), "{e}");
     }
 
@@ -395,7 +530,7 @@ mod tests {
     const ETABS_SECTION: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/etabs_section");
 
     fn etabs_project() -> Project {
-        load_project(&format!("{ETABS_SECTION}/rect.json"), &format!("{ETABS_SECTION}/forces.csv"), None).unwrap()
+        load_project(&format!("{ETABS_SECTION}/rect.json"), Some(&format!("{ETABS_SECTION}/forces.csv")), None).unwrap()
     }
 
     /// Copy of the fixture section with some text replaced, in the temp dir.
@@ -430,15 +565,15 @@ mod tests {
     fn extension_dispatch_ignores_case_and_leaves_other_files_to_the_cdb_reader() {
         let upper = std::env::temp_dir().join(format!("placaia_service_{}_upper.JSON", std::process::id()));
         std::fs::copy(format!("{ETABS_SECTION}/rect.json"), &upper).unwrap();
-        let p = load_project(upper.to_str().unwrap(), &format!("{ETABS_SECTION}/forces.csv"), None).unwrap();
+        let p = load_project(upper.to_str().unwrap(), Some(&format!("{ETABS_SECTION}/forces.csv")), None).unwrap();
         assert_eq!(p.wall.section.bars.len(), 6);
-        let e = load_project(&format!("{ETABS_SECTION}/forces.csv"), &format!("{ETABS_SECTION}/forces.csv"), None).unwrap_err();
+        let e = load_project(&format!("{ETABS_SECTION}/forces.csv"), Some(&format!("{ETABS_SECTION}/forces.csv")), None).unwrap_err();
         assert!(e.contains("XSectionComposite"), "{e}");
     }
 
     #[test]
     fn other_json_files_are_refused_in_spanish() {
-        let e = load_project(&format!("{SOURCE}/../section.json"), &format!("{ETABS_SECTION}/forces.csv"), None).unwrap_err();
+        let e = load_project(&format!("{SOURCE}/../section.json"), Some(&format!("{ETABS_SECTION}/forces.csv")), None).unwrap_err();
         assert!(e.contains("no es una sección de PlacaIA"), "{e}");
     }
 
@@ -455,7 +590,7 @@ mod tests {
     #[test]
     fn a_section_whose_stories_are_not_in_the_table_is_reported() {
         let path = edited_section("far.json", "\"stories\": [\"N1\", \"N2\"]", "\"stories\": [\"N8\", \"N9\"]");
-        let e = load_project(&path, &format!("{ETABS_SECTION}/forces.csv"), None).unwrap_err();
+        let e = load_project(&path, Some(&format!("{ETABS_SECTION}/forces.csv")), None).unwrap_err();
         assert!(e.contains("N8") && e.contains("N9") && e.contains("P1"), "{e}");
     }
 
@@ -471,9 +606,9 @@ N1,P1,C,Bottom,-50,5,0,0,0,20
         )
         .unwrap();
         let csv = csv.to_string_lossy().into_owned();
-        let p = load_project(&format!("{ETABS_SECTION}/rect.json"), &csv, None).unwrap();
+        let p = load_project(&format!("{ETABS_SECTION}/rect.json"), Some(&csv), None).unwrap();
         assert_eq!(p.pier.as_deref(), Some("P1"));
-        let other = load_project(&format!("{ETABS_SECTION}/rect.json"), &csv, Some("P2")).unwrap();
+        let other = load_project(&format!("{ETABS_SECTION}/rect.json"), Some(&csv), Some("P2")).unwrap();
         assert_eq!(other.pier.as_deref(), Some("P2")); // the engineer can still pick another pier
     }
 
@@ -491,7 +626,7 @@ N1,P1,C,Bottom,-50,5,0,0,0,20
         let derived = shear(&etabs_project(), SignConvention::AsExported, &params).unwrap();
         assert_eq!(derived.thickness, 30.0); // web 30 = rectangle width
         let path = edited_section("web.json", "\"web\": 30.0", "\"web\": 25.0");
-        let thin = load_project(&path, &format!("{ETABS_SECTION}/forces.csv"), None).unwrap();
+        let thin = load_project(&path, Some(&format!("{ETABS_SECTION}/forces.csv")), None).unwrap();
         assert_eq!(shear(&thin, SignConvention::AsExported, &params).unwrap().thickness, 25.0);
         let p = p1a();
         let w = shear(&p, SignConvention::AsExported, &WallShearParams { story: "N1".into(), hm: 37.25, r: 6.0, bar: "3/8\"".into(), layers: 2 }).unwrap();
@@ -517,5 +652,163 @@ N1,P1,C,Bottom,-50,5,0,0,0,20
         let out = std::env::temp_dir().join("placaia_service_json_test.dxf");
         export_dxf(&etabs_project(), out.to_str().unwrap()).unwrap();
         assert!(std::fs::read_to_string(&out).unwrap().contains("PLACA P1"));
+    }
+
+    // ---- one file: section + forces ----
+
+    fn one_file() -> String {
+        format!("{ETABS_SECTION}/rect_with_forces.json")
+    }
+
+    #[test]
+    fn a_section_with_stored_forces_opens_alone() {
+        let p = load_project(&one_file(), None, None).unwrap();
+        assert!(p.forces_in_section);
+        assert_eq!((p.pier.as_deref(), p.name.as_str(), p.piers.clone()), (Some("P1"), "P1", vec!["P1".to_string()]));
+        assert_eq!(p.forces.len(), 3);
+        // the stored rows are the same as the table's for this story group, so the engine agrees
+        let two = etabs_project();
+        assert!(!two.forces_in_section);
+        assert_eq!(p.forces, two.forces);
+        assert_eq!(
+            analyze(&p, SignConvention::AsExported).summary.max_demand_capacity,
+            analyze(&two, SignConvention::AsExported).summary.max_demand_capacity
+        );
+    }
+
+    #[test]
+    fn the_stored_forces_are_covered_by_the_section_fingerprint() {
+        let p = load_project(&one_file(), None, None).unwrap();
+        assert_eq!(p.sources.cdb.name, "rect_with_forces.json");
+        assert_eq!(p.sources.etabs, p.sources.cdb);
+        assert_eq!(p.sources.cdb.sha256.len(), 64);
+    }
+
+    #[test]
+    fn a_table_still_wins_over_stored_forces() {
+        let csv = std::env::temp_dir().join(format!("placaia_service_{}_table_wins.csv", std::process::id()));
+        std::fs::write(&csv, "Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3\nN1,P1,Other,Bottom,-70,7,0,0,0,30\n").unwrap();
+        let p = load_project(&one_file(), Some(csv.to_str().unwrap()), None).unwrap();
+        assert!(!p.forces_in_section);
+        assert_eq!(p.forces.len(), 1);
+        assert_eq!(p.forces[0].combo, "Other");
+        assert_eq!(p.sources.etabs.name, csv.file_name().unwrap().to_string_lossy());
+    }
+
+    #[test]
+    fn without_forces_anywhere_the_engineer_is_asked_for_the_table() {
+        for section in [format!("{ETABS_SECTION}/rect.json"), format!("{SOURCE}/P1A.CDB")] {
+            let e = load_project(&section, None, None).unwrap_err();
+            assert!(e.contains("no trae fuerzas") && e.contains("Pier Forces"), "{e}");
+        }
+    }
+
+    #[test]
+    fn stored_forces_respect_the_pier_and_the_story_group() {
+        let e = load_project(&one_file(), None, Some("P9")).unwrap_err();
+        assert!(e.contains("P9") && e.contains("P1") && e.contains("de la sección"), "{e}");
+        let text = std::fs::read_to_string(one_file()).unwrap().replace("\"stories\": [\"N1\", \"N2\"]", "\"stories\": [\"N8\"]");
+        let path = std::env::temp_dir().join(format!("placaia_service_{}_stored_far.json", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let e = load_project(path.to_str().unwrap(), None, None).unwrap_err();
+        assert!(e.contains("N8") && e.contains("P1"), "{e}");
+    }
+
+    // ---- biaxial ----
+
+    fn biaxial_of(p: &Project, sign: SignConvention) -> BiaxialSignResult {
+        let request = match sign {
+            SignConvention::AsExported => SignRequest::AsExported,
+            SignConvention::Inverted => SignRequest::Inverted,
+        };
+        biaxial(p, request).signs.remove(0)
+    }
+
+    #[test]
+    fn biaxial_reports_both_signs_side_by_side_from_the_engine() {
+        let p = p1a();
+        let both = biaxial(&p, SignRequest::Both);
+        assert_eq!(both.angles, BIAXIAL_ANGLES);
+        assert_eq!(both.signs.iter().map(|s| s.sign).collect::<Vec<_>>(), vec![SignConvention::AsExported, SignConvention::Inverted]);
+        let w = &p.wall;
+        for s in &both.signs {
+            let direct = placa_core::biaxial::check_biaxial(&w.section, &w.material, &p.forces, s.sign, BIAXIAL_ANGLES);
+            assert_eq!((s.combinations, s.passes), (90, direct.passes));
+            assert_eq!(s.max_demand_capacity, Some(direct.max_demand_capacity));
+            assert_eq!(s.failures, direct.checks.iter().filter(|c| !c.inside).count());
+        }
+    }
+
+    #[test]
+    fn the_two_signs_are_different_questions_for_the_asymmetric_p1a() {
+        let both = biaxial(&p1a(), SignRequest::Both);
+        assert_ne!(both.signs[0].max_demand_capacity, both.signs[1].max_demand_capacity);
+    }
+
+    #[test]
+    fn a_single_sign_request_evaluates_only_that_sign() {
+        let p = p1a();
+        let one = biaxial(&p, SignRequest::Inverted);
+        assert_eq!(one.signs.len(), 1);
+        assert_eq!(one.signs[0], biaxial(&p, SignRequest::Both).signs[1]);
+    }
+
+    #[test]
+    fn the_five_governing_rows_are_the_highest_ratios_first() {
+        let p = p1a();
+        for s in biaxial(&p, SignRequest::Both).signs {
+            assert_eq!(s.governing.len(), 5);
+            let dcs: Vec<f64> = s.governing.iter().map(|r| r.demand_capacity.unwrap()).collect();
+            assert!(dcs.windows(2).all(|w| w[0] >= w[1]), "{dcs:?}");
+            assert_eq!(Some(dcs[0]), s.max_demand_capacity);
+            let r = &s.governing[0];
+            assert!(!r.story.is_empty() && !r.combo.is_empty() && !r.location.is_empty());
+            assert_eq!(r.inside, dcs[0] <= 1.0);
+        }
+    }
+
+    #[test]
+    fn biaxial_with_fewer_rows_than_five_lists_them_all() {
+        let r = biaxial_of(&etabs_project(), SignConvention::AsExported);
+        assert_eq!((r.combinations, r.governing.len()), (3, 3));
+    }
+
+    #[test]
+    fn biaxial_applies_unverified_articles_of_the_engine() {
+        let r = biaxial(&p1a(), SignRequest::AsExported);
+        assert_eq!(r.articles, placa_core::articles::for_module("biaxial"));
+        assert!(!r.articles.is_empty() && r.articles.iter().all(|a| !a.verified && !a.reference.is_empty()));
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["articles"][0]["verified"], false);
+        assert!(json["articles"][0]["code"].as_str().unwrap().starts_with("E060"));
+    }
+
+    #[test]
+    fn a_pu_beyond_the_design_range_has_no_ratio_and_fails_instead_of_breaking_the_json() {
+        let mut p = etabs_project();
+        p.forces[0].p = -1.0e6; // far above the axial capacity
+        let r = biaxial_of(&p, SignConvention::AsExported);
+        assert!(!r.passes && r.failures >= 1);
+        assert_eq!(r.max_demand_capacity, None);
+        assert_eq!(r.governing[0].demand_capacity, None); // ranks first
+        assert!(!r.governing[0].inside);
+        let json = serde_json::to_value(&r).unwrap();
+        assert!(json["max_demand_capacity"].is_null() && json["governing"][0]["demand_capacity"].is_null());
+        assert!(r.governing[1].demand_capacity.is_some());
+    }
+
+    #[test]
+    fn biaxial_works_on_a_single_file_project() {
+        let p = load_project(&one_file(), None, None).unwrap();
+        let r = biaxial(&p, SignRequest::Both);
+        assert!(r.signs.iter().all(|s| s.combinations == 3));
+    }
+
+    #[test]
+    fn sign_request_is_read_from_the_ipc_names() {
+        for (text, want) in [("as_exported", SignRequest::AsExported), ("inverted", SignRequest::Inverted), ("both", SignRequest::Both)] {
+            assert_eq!(serde_json::from_str::<SignRequest>(&format!("\"{text}\"")).unwrap(), want);
+        }
+        assert!(serde_json::from_str::<SignRequest>("\"neither\"").is_err());
     }
 }

@@ -344,6 +344,10 @@ tr[data-state="fail"] .dc-bar span { background: var(--steel); }
 .end-card h3 { font: 700 16px var(--font-display); text-transform: uppercase; letter-spacing: 0.05em; margin: 0 0 4px; }
 .end-card > p { margin: 0; }
 .end-card .calc-out { margin-top: 8px; }
+.end-card .table-wrap { margin-top: 8px; }
+.end-card h3 .chosen { margin-left: 8px; font: 600 11px var(--font-mono); letter-spacing: 0.04em; text-transform: none; color: var(--ink-2); border: 1px solid var(--rule); padding: 1px 6px; }
+.articles-title { font: 700 14px var(--font-display); text-transform: uppercase; letter-spacing: 0.05em; margin: 16px 0 6px; }
+.articles { margin: 0; padding-left: 18px; font-size: 13px; display: grid; gap: 4px; }
 
 /* ================= assistant drawer ================= */
 .drawer {

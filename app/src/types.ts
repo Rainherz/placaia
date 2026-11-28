@@ -1,6 +1,8 @@
 // Shapes returned by the Rust backend (app/src-tauri/src/service.rs). Units: cm, kg/cm², tonf, tonf·m.
 
 export type Sign = "as_exported" | "inverted";
+/** Which sign conventions a biaxial check evaluates; "both" reports them side by side. */
+export type SignRequest = Sign | "both";
 export type Axis = "strong" | "weak";
 export type Point = [number, number]; // (M, P)
 
@@ -33,6 +35,8 @@ export interface Project {
   piers: string[];
   pier: string | null;
   forces: PierForce[];
+  /** True when the forces came from the section .json itself (no separate ETABS table). */
+  forces_in_section?: boolean;
 }
 
 export interface Diagram { nominal: Point[]; design: Point[]; p0: number; pt: number; phi_pn_max: number }
@@ -65,6 +69,20 @@ export interface EndCheck {
   needs_by_displacement: boolean; stress_max: number; needs_by_stress: boolean;
   length: number; rho_end: number; rho_ok: boolean;
 }
+
+/** One biaxial combination. `demand_capacity` is null when Pu is outside the design range (no capacity). */
+export interface BiaxialRow {
+  story: string; combo: string; location: string;
+  pu: number; mu2: number; mu3: number; capacity: number;
+  demand_capacity: number | null; inside: boolean;
+}
+export interface BiaxialSignResult {
+  sign: Sign; passes: boolean; combinations: number; failures: number;
+  max_demand_capacity: number | null; governing: BiaxialRow[];
+}
+/** A code article applied by the engine; `verified: false` until checked line by line against the official text. */
+export interface Article { code: string; description: string; verified: boolean; reference: string }
+export interface BiaxialReport { angles: number; signs: BiaxialSignResult[]; articles: Article[] }
 
 export const BARS = ['3/8"', '1/2"', '5/8"', '3/4"', '1"'];
 

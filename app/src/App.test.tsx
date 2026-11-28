@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Analysis, Project, Sign } from "./types";
+import type { Analysis, BiaxialReport, Project, Sign, SignRequest } from "./types";
 
 const project: Project = {
   name: "P1a",
@@ -26,6 +26,16 @@ const analysis = (sign: Sign): Analysis => ({
   checks: [{ story: "N1", combo: "Comb1", location: "Bottom", pu: 500, m3: 10, m2: 1, dc_strong: 1.2, dc_weak: 0.1, passes: sign === "inverted" }],
 });
 
+const biaxialRow = { story: "N1", combo: "Comb1", location: "Bottom", pu: 500, mu2: 1, mu3: 10, capacity: 100, demand_capacity: 0.1, inside: true };
+const biaxialReport: BiaxialReport = {
+  angles: 72,
+  signs: [
+    { sign: "as_exported", passes: true, combinations: 2, failures: 0, max_demand_capacity: 0.1, governing: [biaxialRow] },
+    { sign: "inverted", passes: false, combinations: 2, failures: 1, max_demand_capacity: 1.3, governing: [{ ...biaxialRow, demand_capacity: 1.3, inside: false }] },
+  ],
+  articles: [{ code: "E060_2009.10.2", description: "Compatibilidad de deformaciones", verified: false, reference: "E.060-2009, art. 10.2 (por contrastar con el texto oficial)" }],
+};
+const checkBiaxial = vi.fn(async (_sign: SignRequest) => biaxialReport);
 const analyze = vi.fn(async (sign: Sign) => analysis(sign));
 vi.mock("./api", () => ({
   desktop: false,
@@ -33,6 +43,7 @@ vi.mock("./api", () => ({
   openProject: vi.fn(),
   pickFile: vi.fn(),
   analyze: (sign: Sign) => analyze(sign),
+  checkBiaxial: (sign: SignRequest) => checkBiaxial(sign),
   exampleInputs: vi.fn(async () => null),
   shear: vi.fn(),
   boundary: vi.fn(),
@@ -44,10 +55,29 @@ vi.mock("./api", () => ({
 
 const { default: App } = await import("./App");
 
-beforeEach(() => analyze.mockClear());
+beforeEach(() => { analyze.mockClear(); checkBiaxial.mockClear(); });
 afterEach(cleanup);
 
 const step = (name: RegExp) => screen.getByRole("button", { name });
+
+describe("biaxial tab", () => {
+  it("evaluates both sign conventions side by side once the sign is chosen, and lists the unverified articles", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Usar archivos de ejemplo/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continuar" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Ver resultados" }));
+    await screen.findByText("CUMPLE");
+    expect(checkBiaxial).not.toHaveBeenCalled(); // only when the tab is opened
+
+    fireEvent.click(screen.getByRole("tab", { name: "Biaxial" }));
+    expect(screen.getByRole("tabpanel", { name: "Biaxial" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: /Biaxial, signo Como ETABS/ })).toBeTruthy();
+    expect(screen.getByRole("region", { name: /Biaxial, signo Invertido/ })).toBeTruthy();
+    expect(checkBiaxial).toHaveBeenCalledWith("both");
+    expect(screen.getByRole("heading", { name: "Artículos aplicados (sin verificar)" })).toBeTruthy();
+  });
+});
 
 describe("guided flow", () => {
   it("starts at step 1 with nothing loaded and the later steps locked", () => {

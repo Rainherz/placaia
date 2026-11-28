@@ -6,7 +6,7 @@ use placa_core::check::SignConvention;
 use tauri::State;
 
 use crate::audit::ApprovalRecord;
-use crate::service::{self, Analysis, ApprovalRequest, BoundaryParams, Project, WallShear, WallShearParams};
+use crate::service::{self, Analysis, ApprovalRequest, BiaxialReport, BoundaryParams, Project, SignRequest, WallShear, WallShearParams};
 use placa_core::boundary::EndCheck;
 
 #[derive(Default)]
@@ -19,10 +19,10 @@ pub struct Db(pub Mutex<rusqlite::Connection>);
 pub fn open_project(
     state: State<'_, AppState>,
     cdb_path: String,
-    etabs_path: String,
+    etabs_path: Option<String>,
     pier: Option<String>,
 ) -> Result<Project, String> {
-    let project = service::load_project(&cdb_path, &etabs_path, pier.as_deref())?;
+    let project = service::load_project(&cdb_path, etabs_path.as_deref(), pier.as_deref())?;
     *state.0.lock().map_err(|e| e.to_string())? = Some(project.clone());
     Ok(project)
 }
@@ -47,6 +47,11 @@ pub fn shear(state: State<'_, AppState>, sign: SignConvention, params: WallShear
 #[tauri::command]
 pub fn boundary(state: State<'_, AppState>, sign: SignConvention, params: BoundaryParams) -> Result<Vec<EndCheck>, String> {
     with_project(&state, |p| service::boundary(p, sign, &params))
+}
+
+#[tauri::command]
+pub fn check_biaxial(state: State<'_, AppState>, sign: SignRequest) -> Result<BiaxialReport, String> {
+    with_project(&state, |p| Ok(service::biaxial(p, sign)))
 }
 
 #[tauri::command]

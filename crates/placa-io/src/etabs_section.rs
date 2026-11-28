@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use placa_core::check::PierForce;
 use placa_core::section::{Bar, Material, Rect, Section};
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,10 @@ pub struct SectionSource {
 pub struct EtabsSection {
     pub wall: Wall,
     pub source: SectionSource,
+    /// Pier forces stored in the file (ETABS signs, tonf, tonf·m); empty when the file has none.
+    pub forces: Vec<PierForce>,
+    /// Where those forces came from (table file, combinations), kept as written.
+    pub forces_source: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +49,10 @@ struct File {
     bars: Vec<Bar>,
     #[serde(default)]
     web: Option<f64>,
+    #[serde(default)]
+    forces: Vec<PierForce>,
+    #[serde(default)]
+    forces_source: Option<serde_json::Value>,
 }
 
 fn invalid(detail: impl std::fmt::Display) -> Error {
@@ -84,5 +93,7 @@ pub fn parse(text: &str) -> Result<EtabsSection> {
     Ok(EtabsSection {
         wall: Wall { section: Section { rects: f.rects, bars: f.bars, web: f.web }, material: f.material, polygon: f.polygon },
         source,
+        forces: f.forces,
+        forces_source: f.forces_source.filter(|v| !v.is_null()),
     })
 }

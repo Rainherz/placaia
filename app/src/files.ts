@@ -14,3 +14,6 @@ const extensionOf = (path: string) => {
 
 export const isSectionFile = (path: string) => ["cdb", "json"].includes(extensionOf(path));
 export const isForcesFile = (path: string) => FORCES_EXTENSIONS.includes(extensionOf(path));
+
+/** A PlacaIA section (.json) may carry its own pier forces, so it can be opened without a forces table. */
+export const isPlacaiaSection = (path: string) => extensionOf(path) === "json";

@@ -1,12 +1,12 @@
 // Backend access. The desktop app calls the Rust commands. The bundled P1A example (also used in a
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Analysis, ApprovalRecord, ApprovalRequest, BoundaryParams, EndCheck, Project, ShearParams, Sign, WallShear } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, BiaxialReport, BoundaryParams, EndCheck, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
 
 export const desktop = isTauri();
 
 type PerSign = { analysis: Analysis; shear: WallShear; boundary: EndCheck[] };
-type Demo = { project: Project; example: { shear: ShearParams; boundary: BoundaryParams }; signs: Record<Sign, PerSign> };
+type Demo = { project: Project; example: { shear: ShearParams; boundary: BoundaryParams }; biaxial: BiaxialReport; signs: Record<Sign, PerSign> };
 
 let demo: Promise<Demo> | null = null;
 let usingDemo = false;
@@ -25,7 +25,8 @@ export async function pickFile(title: string, extensions: string[]): Promise<str
   return typeof path === "string" ? path : null;
 }
 
-export async function openProject(cdbPath: string, etabsPath: string, pier?: string): Promise<Project> {
+/** `etabsPath` may be null when the section is a PlacaIA .json that carries its own forces. */
+export async function openProject(cdbPath: string, etabsPath: string | null, pier?: string): Promise<Project> {
   const project = await invoke<Project>("open_project", { cdbPath, etabsPath, pier: pier ?? null });
   usingDemo = false;
   return project;
@@ -61,6 +62,15 @@ export async function shear(sign: Sign, params: ShearParams): Promise<WallShear>
 export async function boundary(sign: Sign, params: BoundaryParams): Promise<EndCheck[]> {
   if (demoMode()) return (await loadDemo()).signs[sign].boundary;
   return invoke<EndCheck[]>("boundary", { sign, params });
+}
+
+/** Biaxial check; "both" evaluates the two sign conventions and reports them side by side. */
+export async function checkBiaxial(sign: SignRequest): Promise<BiaxialReport> {
+  if (demoMode()) {
+    const { biaxial } = await loadDemo();
+    return { ...biaxial, signs: biaxial.signs.filter((s) => sign === "both" || s.sign === sign) };
+  }
+  return invoke<BiaxialReport>("check_biaxial", { sign });
 }
 
 /** Ask where to save and write the DXF. Returns the path, or null if the engineer cancelled. */

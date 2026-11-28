@@ -12,6 +12,7 @@ pub fn run() {
             commands::analyze,
             commands::shear,
             commands::boundary,
+            commands::check_biaxial,
             commands::export_dxf,
             commands::analyze_alternative,
             commands::approve,

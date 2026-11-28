@@ -7,6 +7,7 @@ const SUGGESTIONS = [
   "¿Por qué cumple o no cumple esta placa?",
   "Propón un armado con menos acero y verifícalo.",
   "Explica el diseño por corte del piso N1.",
+  "Verifica la flexocompresión biaxial con ambos signos.",
 ];
 
 /** Chat with the design assistant. The engine calls it makes are shown inline, so the engineer

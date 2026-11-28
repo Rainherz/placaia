@@ -116,3 +116,33 @@ fn pier_force_csv_written_by_the_adapter_is_read_back() {
     assert_eq!((f.p, f.v2, f.m3), (-50.0, 5.0, 20.0));
     assert_eq!(rows[1].m3, -12.5);
 }
+
+#[test]
+fn a_section_file_carries_its_own_pier_forces() {
+    let s = etabs_section::read(format!("{DIR}/rect_with_forces.json")).unwrap();
+    assert_eq!(s.forces.len(), 3);
+    let f = &s.forces[1];
+    assert_eq!((f.story.as_str(), f.pier.as_str(), f.combo.as_str(), f.location.as_str()), ("N1", "P1", "Comb1", "Top"));
+    assert_eq!((f.p, f.v2, f.m3), (-45.0, 5.0, -12.5)); // ETABS signs kept as stored
+    assert_eq!(s.forces_source.as_ref().unwrap()["file"], "forces.csv");
+    // the geometry is read exactly as without forces
+    let bare = etabs_section::read(format!("{DIR}/rect.json")).unwrap();
+    assert_eq!((s.wall, s.source), (bare.wall, bare.source));
+}
+
+#[test]
+fn a_section_file_without_forces_exposes_none() {
+    let s = etabs_section::read(format!("{DIR}/rect.json")).unwrap();
+    assert!(s.forces.is_empty());
+    assert!(s.forces_source.is_none());
+}
+
+#[test]
+fn malformed_stored_forces_are_refused_in_spanish() {
+    let base = std::fs::read_to_string(format!("{DIR}/rect_with_forces.json")).unwrap();
+    for text in [base.replace("\"m3\": 20.0", "\"m3\": \"x\""), base.replace("\"pier\": \"P1\", \"combo\": \"Comb1\", \"location\": \"Bottom\", \"p\": -50.0", "\"pier\": \"P1\", \"combo\": \"Comb1\", \"location\": \"Bottom\"")] {
+        let e = etabs_section::parse(&text).unwrap_err();
+        assert!(matches!(e, Error::Section(_)), "{e}");
+        assert!(e.to_string().contains("no es una sección de PlacaIA"), "{e}");
+    }
+}

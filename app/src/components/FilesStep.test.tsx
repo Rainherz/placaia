@@ -51,4 +51,22 @@ describe("FilesStep", () => {
     render(<FilesStep {...props} project={project()} />);
     expect(screen.queryByText(/Modelo /)).toBeNull();
   });
+
+  it("says the forces come from the section file and keeps the table optional", () => {
+    const onPick = vi.fn();
+    render(<FilesStep {...props} onPick={onPick} files={{ cdb: String.raw`C:\obra\P1.json`, etabs: null }} project={project({ forces_in_section: true })} />);
+    expect(screen.getByText("Fuerzas · en el archivo de sección")).toBeTruthy();
+    expect(screen.getByText(/2 combinaciones/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Elegir .xlsx o .csv" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Usar otra tabla .xlsx o .csv (opcional)" }));
+    expect(onPick).toHaveBeenCalledWith("etabs");
+    expect((screen.getByRole("button", { name: "Continuar" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("explains that a .json with forces needs no table, and keeps asking for it otherwise", () => {
+    render(<FilesStep {...props} project={null} />);
+    expect(screen.getByText(/ya trae las fuerzas/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Elegir .xlsx o .csv" })).toBeTruthy();
+    expect(screen.getByText("Fuerzas · ETABS Pier Forces")).toBeTruthy();
+  });
 });

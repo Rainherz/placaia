@@ -27,12 +27,15 @@ export function FilesStep({ desktop, files, project, onPick, onExample, onPier, 
   onContinue: () => void;
 }) {
   const steel = project?.wall.section.bars.reduce((s, b) => s + b.area, 0) ?? 0;
+  // The forces were read from the section file itself and no table has been chosen to replace them.
+  const inSection = project?.forces_in_section === true && !files.etabs;
   return (
     <section className="step-page">
       <h1>Carga la sección y las fuerzas de la placa</h1>
       <p className="lede">
         Necesitas la sección, ya sea el <b>.CDB</b> de CSiCOL o el <b>.json</b> de sección PlacaIA generado desde ETABS,
-        y la tabla <b>Pier Forces</b> exportada de ETABS a Excel o CSV. No hace falta tener ETABS instalado.
+        y la tabla <b>Pier Forces</b> exportada de ETABS a Excel o CSV. Si la sección PlacaIA ya trae las fuerzas,
+        la tabla es opcional. No hace falta tener ETABS instalado.
       </p>
 
       <div className="slots">
@@ -52,9 +55,11 @@ export function FilesStep({ desktop, files, project, onPick, onExample, onPier, 
           {project?.section_source && <p className="slot-read">{sourceText(project.section_source)}</p>}
         </div>
         <div className="slot">
-          <span className="slot-kind">Fuerzas · ETABS Pier Forces</span>
+          <span className="slot-kind">{inSection ? "Fuerzas · en el archivo de sección" : "Fuerzas · ETABS Pier Forces"}</span>
           {desktop ? (
-            <button className="file" onClick={() => onPick("etabs")}>{fileName(files.etabs) ?? "Elegir .xlsx o .csv"}</button>
+            <button className="file" onClick={() => onPick("etabs")}>
+              {fileName(files.etabs) ?? (inSection ? "Usar otra tabla .xlsx o .csv (opcional)" : "Elegir .xlsx o .csv")}
+            </button>
           ) : (
             <span className="muted">Disponible en la app de escritorio</span>
           )}

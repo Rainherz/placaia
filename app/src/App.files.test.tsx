@@ -17,12 +17,22 @@ const project: Project = {
 };
 
 const pickFile = vi.fn<(title: string, extensions: string[]) => Promise<string | null>>();
-const openProject = vi.fn(async (_cdb: string, _etabs: string, _pier?: string) => project);
+const NO_FORCES = "La sección no trae fuerzas de pier: elige también la tabla Pier Forces exportada de ETABS.";
+const withForces = { ...project, forces_in_section: true };
+// a section that carries its forces opens alone; any other needs the table
+let stored = false;
+const openProject = vi.fn(async (_cdb: string, etabs: string | null, _pier?: string): Promise<Project> => {
+  if (etabs === null) {
+    if (!stored) throw NO_FORCES;
+    return withForces;
+  }
+  return project;
+});
 vi.mock("./api", () => ({
   desktop: true,
   isDemo: () => false,
   openDemo: vi.fn(),
-  openProject: (cdb: string, etabs: string, pier?: string) => openProject(cdb, etabs, pier),
+  openProject: (cdb: string, etabs: string | null, pier?: string) => openProject(cdb, etabs, pier),
   pickFile: (title: string, extensions: string[]) => pickFile(title, extensions),
   analyze: vi.fn(),
   exampleInputs: vi.fn(async () => null),
@@ -36,7 +46,7 @@ vi.mock("./api", () => ({
 
 const { default: App } = await import("./App");
 
-beforeEach(() => { pickFile.mockReset(); openProject.mockClear(); });
+beforeEach(() => { pickFile.mockReset(); openProject.mockClear(); stored = false; });
 afterEach(cleanup);
 
 describe("opening files in the desktop app", () => {
@@ -46,11 +56,36 @@ describe("opening files in the desktop app", () => {
     fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
     await screen.findByRole("button", { name: "P1.json" });
     expect(pickFile).toHaveBeenCalledWith("Sección CSiCOL (.CDB) o sección PlacaIA desde ETABS (.json)", expect.arrayContaining(["CDB", "cdb", "json"]));
-    expect(openProject).not.toHaveBeenCalled(); // needs the forces table too
+    // a .json is tried on its own first; this one carries no forces, so the engineer is told to add the table
+    expect(openProject).toHaveBeenCalledWith(String.raw`C:\obra\P1.json`, null, undefined);
+    expect((await screen.findByRole("alert")).textContent).toContain("elige también la tabla");
 
     fireEvent.click(screen.getByRole("button", { name: "Elegir .xlsx o .csv" }));
-    await waitFor(() => expect(openProject).toHaveBeenCalledWith(String.raw`C:\obra\P1.json`, String.raw`C:\obra\forces.csv`, undefined));
+    await waitFor(() => expect(openProject).toHaveBeenLastCalledWith(String.raw`C:\obra\P1.json`, String.raw`C:\obra\forces.csv`, undefined));
     expect(await screen.findByText(/Modelo Edificio\.EDB/)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("opens a section .json that carries its forces from that one file", async () => {
+    stored = true;
+    pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1.json`);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
+    expect(await screen.findByText("Fuerzas · en el archivo de sección")).toBeTruthy();
+    expect(openProject).toHaveBeenCalledTimes(1);
+    expect(openProject).toHaveBeenCalledWith(String.raw`C:\obra\P1.json`, null, undefined);
+    expect(pickFile).toHaveBeenCalledTimes(1); // the forces table was never asked for
+    expect((screen.getByRole("button", { name: "Continuar" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("still needs the forces table for a CSiCOL .CDB", async () => {
+    pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1A.CDB`).mockResolvedValueOnce(String.raw`C:\obra\forces.xlsx`);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
+    await screen.findByRole("button", { name: "P1A.CDB" });
+    expect(openProject).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Elegir .xlsx o .csv" }));
+    await waitFor(() => expect(openProject).toHaveBeenCalledWith(String.raw`C:\obra\P1A.CDB`, String.raw`C:\obra\forces.xlsx`, undefined));
   });
 
   it("refuses a section file of another type without calling the backend", async () => {
@@ -68,8 +103,10 @@ describe("opening files in the desktop app", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
     await screen.findByRole("button", { name: "P1.json" });
+    await screen.findByText(/elige también la tabla/); // the .json alone had no forces
+    openProject.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Elegir .xlsx o .csv" }));
-    expect((await screen.findByRole("alert")).textContent).toMatch(/\.xlsx.*\.csv/);
-    expect(openProject).not.toHaveBeenCalled();
+    await screen.findByText(/\.xlsx.*\.csv/);
+    expect(openProject).not.toHaveBeenCalled(); // the wrong file never reaches the backend
   });
 });
