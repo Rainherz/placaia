@@ -99,5 +99,6 @@ def test_impossible_demands_retry_the_extended_grid_and_name_the_stories(fake_et
     monkeypatch.setattr(srv, "etabs_export_pier_forces", huge)
     res = srv.design_pier("PX", str(fake_etabs / "imposible"), r=4.86, drift_factor=4.131, combos=["Comb1"],
                           seismic_cases=["SDX"])
-    assert res["found"] is False and res["extended_grid"] is True
+    assert res["found"] is False and res["complete"] is False and res["steel_total_kg"] == 0.0
+    assert res["extended_grid"] is True
     assert res["infeasible_stories"] == ["N2"] and "grilla" in res["advice"]

@@ -635,7 +635,8 @@ def design_pier(
         grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list)
         result["extended_grid"] = True
     if not grouping["found"]:
-        return {**result, "found": False, "infeasible_stories": grouping.get("infeasible_stories", []),
+        return {**result, "found": False, "complete": False, "steel_total_kg": 0.0,
+                "infeasible_stories": grouping.get("infeasible_stories", []),
                 "advice": "ningún armado de la grilla cumple flexocompresión en esos pisos: amplía la grilla "
                           "(diámetros, longitudes de núcleo) o revisa la sección en el modelo"}
     groups = []
