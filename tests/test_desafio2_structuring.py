@@ -24,6 +24,8 @@ from placaia.desafio2.architecture import Rect
 
 DATOS = Path(__file__).resolve().parent.parent / "datos"
 TEMPLATE = DATOS / "06_Plantilla_Propuesta_Estructural.xlsx"
+# The hackathon files are local data, not part of the repository: CI skips the tests that read them.
+HAS_DATOS = (DATOS / "03_Geometria_Arquitectonica.csv").exists() and TEMPLATE.exists()
 FOOTPRINT = Rect(0.0, 15.0, 0.0, 24.0)
 BAND = 0.25  # wall/beam allowance on a room boundary (m)
 EPS = 1e-9
@@ -103,6 +105,8 @@ def engine(monkeypatch):
 
 @pytest.fixture(scope="module")
 def arch():
+    if not HAS_DATOS:
+        pytest.skip("datos/ del desafío no disponible")
     return architecture.load_architecture(DATOS)
 
 
@@ -147,6 +151,7 @@ def test_rooms_read_from_the_plan_tile_each_apartment(arch):
         assert sorted(r.kind for r in rooms).count("dormitorio") == 2
 
 
+@pytest.mark.skipif(not HAS_DATOS, reason="datos/ del desafío no disponible")
 def test_cross_check_reports_a_csv_that_disagrees_with_json_and_dxf(tmp_path):
     for name in (architecture.CSV_NAME, architecture.JSON_NAME, architecture.DXF_NAME):
         shutil.copy(DATOS / name, tmp_path / name)

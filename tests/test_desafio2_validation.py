@@ -13,6 +13,8 @@ from placaia.desafio2 import validation
 DATOS = Path(__file__).resolve().parent.parent / "datos"
 TEMPLATE = DATOS / "06_Plantilla_Propuesta_Estructural.xlsx"
 CASES_XLSX = DATOS / "05_Casos_de_Validacion.xlsx"
+# The hackathon workbooks are local data, not part of the repository: CI skips these checks.
+needs_datos = pytest.mark.skipif(not (TEMPLATE.exists() and CASES_XLSX.exists()), reason="datos/ del desafío no disponible")
 
 CASES = [
     {"case": "A", "length_m": 6.0, "w_kn_m": 25.0, "b_cm": 30.0, "h_cm": 60.0, "fc_mpa": 28.0},
@@ -98,12 +100,14 @@ def test_difference_is_relative_to_the_reference():
         assert r["Diferencia"] == pytest.approx(abs(r["Resultado prototipo"] - ref) / abs(ref), abs=1e-15)
 
 
+@needs_datos
 def test_load_cases_reads_the_official_workbook():
     cases = validation.load_cases(CASES_XLSX)
     assert [c["case"] for c in cases] == ["A", "B", "C"]
     assert cases[2] == CASES[2]
 
 
+@needs_datos
 def test_write_validation_fills_sheet_and_keeps_the_rest(tmp_path):
     out = tmp_path / "propuesta.xlsx"
     rows = validation.validate_cases(CASES)
@@ -127,6 +131,7 @@ def test_write_validation_fills_sheet_and_keeps_the_rest(tmp_path):
         assert a == b, name
 
 
+@needs_datos
 def test_write_validation_does_not_modify_the_template(tmp_path):
     before = TEMPLATE.read_bytes()
     validation.write_validation(TEMPLATE, tmp_path / "x.xlsx", validation.validate_cases(CASES))
