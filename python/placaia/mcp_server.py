@@ -361,8 +361,33 @@ def core_confinement(wall: Wall, tie: str) -> list[dict]:
         hoop_only = max([stations[-1] - stations[0]] + [across_gap])
         hx_max = design_confinement(b=b_, h=h_, db_long=db, hx=hoop_only, tie=tie,
                                     fc=wall.material["fc"], fy=wall.material["fy"])["hx_max"]
-        supported, closer = _supported_stations(stations, hx_max)
-        hx = max([s2 - s1 for s1, s2 in zip(supported, supported[1:])] + [across_gap])
+        mid_across = (across[0] + across[-1]) / 2
+
+        def local_b(z1: float, z2: float) -> float:
+            """Wall thickness where the span lies: at a joint the span may sit across a thicker
+            flange, whose own thickness then sets hx_max (E.060 21.9.7.5 is per confined zone)."""
+            zm = (z1 + z2) / 2
+            px, py = (mid_across, zm) if along_y else (zm, mid_across)
+            inside_r = [min(r["w"], r["h"]) for r in wall.rects
+                        if r["x"] - 1e-6 <= px <= r["x"] + r["w"] + 1e-6 and r["y"] - 1e-6 <= py <= r["y"] + r["h"] + 1e-6]
+            return max(inside_r + [b_])
+
+        limits: dict[float, float] = {}
+
+        def limit(z1: float, z2: float) -> float:
+            lb = local_b(z1, z2)
+            if lb <= b_ + 1e-9:
+                return hx_max
+            if lb not in limits:
+                limits[lb] = design_confinement(b=lb, h=h_, db_long=db, hx=hoop_only, tie=tie,
+                                                fc=wall.material["fc"], fy=wall.material["fy"])["hx_max"]
+            return limits[lb]
+
+        supported, closer = _supported_stations(stations, hx_max, limit)
+        spans = list(zip(supported, supported[1:]))
+        # Spans in thicker zones are checked against their own limit; hx reports the governing one
+        # relative to the core's own limit (unchanged for cores without a thicker zone).
+        hx = max([(z2 - z1) * hx_max / limit(z1, z2) for z1, z2 in spans] + [across_gap])
         r = design_confinement(b=b_, h=h_, db_long=db, hx=hx, tie=tie, fc=wall.material["fc"], fy=wall.material["fy"])
         cross = [z for z in supported[1:-1]] if len(across) > 1 else []
         lines = [[(across[0], z), (across[-1], z)] if along_y else [(z, across[0]), (z, across[-1])] for z in cross]
@@ -403,14 +428,17 @@ def core_details(wall: Wall, ends: list[dict]) -> list[dict]:
     return out
 
 
-def _supported_stations(stations: list[float], hx_max: float) -> tuple[list[float], bool]:
+def _supported_stations(stations: list[float], hx_max: float, limit=None) -> tuple[list[float], bool]:
     """End bars plus the fewest intermediate bars so consecutive supported bars are <= hx_max apart
-    (greedy farthest-reach, optimal for points on a line). Second value: some gap is too wide anyway."""
+    (greedy farthest-reach, optimal for points on a line). Second value: some gap is too wide anyway.
+    `limit(z1, z2)`, when given, is the hx_max of that span (thicker zones allow wider spans)."""
+    lim = limit or (lambda z1, z2: hx_max)
     if len(stations) <= 2:
-        return stations, len(stations) == 2 and stations[1] - stations[0] > hx_max + 1e-9
+        return stations, len(stations) == 2 and stations[1] - stations[0] > lim(stations[0], stations[1]) + 1e-9
     chosen, i, closer = [stations[0]], 0, False
     while i < len(stations) - 1:
-        reach = [j for j in range(i + 1, len(stations)) if stations[j] - stations[i] <= hx_max + 1e-9]
+        reach = [j for j in range(i + 1, len(stations))
+                 if stations[j] - stations[i] <= lim(stations[i], stations[j]) + 1e-9]
         if not reach:  # neighbour already beyond hx_max: only closer bars fix it
             closer, nxt = True, i + 1
         else:

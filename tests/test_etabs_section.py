@@ -414,3 +414,15 @@ def test_thin_walls_keep_both_curtains():
     wall = es.build_wall([Segment((0, 0), (0, 300), 15)], axis_angle=90, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
     assert sorted({b["x"] for b in wall.bars}) == [6.0, 9.0]
     assert all("_seg" not in b for b in wall.bars)
+
+
+def test_core_at_a_t_joint_uses_the_flange_thickness_inside_the_flange():
+    # P2-like: 15 cm web between two 25 cm flanges. The web core's widest gap (13 cm) lies across
+    # the flange thickness, where hx_max comes from the 25 cm flange (2·25/3), not the 15 cm web.
+    layout = Layout(core_bar='1"', core_length=100, core_spacing=10, web_bar='3/8"', web_spacing=25)
+    segs = [Segment((25, 12.5), (25, 452.5), 15), Segment((0, 12.5), (32.5, 12.5), 25),
+            Segment((0, 452.5), (32.5, 452.5), 25)]
+    wall = es.build_wall(segs, axis_angle=90, fc_mpa=21, fy_kg_cm2=4200, layout=layout)
+    res = srv.core_confinement(wall, '3/8"')
+    assert all(c["hx_ok"] and not c["needs_closer_bars"] for c in res)
+    assert all(c["hx"] <= c["hx_max"] + 1e-9 for c in res)
