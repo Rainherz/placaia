@@ -37,7 +37,10 @@ fn interaction(section: &str, material: &str, axis: &str) -> PyResult<String> {
 #[derive(Serialize)]
 struct VerifyOut<'a> {
     passes: bool,
+    #[serde(serialize_with = "placa_core::check::serialize_dc")]
     max_demand_capacity: f64,
+    /// Some combination has no capacity at all (Pu beyond the design range).
+    out_of_range: bool,
     failures: usize,
     #[serde(flatten)]
     result: &'a placa_core::check::Verification,
@@ -54,6 +57,7 @@ fn verify(section: &str, material: &str, forces: &str, sign: &str) -> PyResult<S
     dump(&VerifyOut {
         passes: r.passes(),
         max_demand_capacity: r.max_demand_capacity(),
+        out_of_range: r.checks.iter().any(|c| c.strong.out_of_range || c.weak.out_of_range),
         failures: r.failures().count(),
         result: &r,
     })

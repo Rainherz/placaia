@@ -126,11 +126,15 @@ def check_wall(
             failures.append({
                 "story": f["story"], "combo": f["combo"], "location": f["location"], "pu_t": round(c["pu"], 1),
                 "dc_strong": round(c["strong"]["demand_capacity"], 3), "dc_weak": round(c["weak"]["demand_capacity"], 3),
+                # Pu beyond the design range (e.g. above the pure-compression capacity): no capacity exists,
+                # the engine reports a capped ratio and this flag instead of an infinite value.
+                "out_of_range": c["strong"]["out_of_range"] or c["weak"]["out_of_range"],
             })
     return {
         "passes": r["passes"],
         "combinations": len(forces),
         "max_demand_capacity": r["max_demand_capacity"],
+        "out_of_range": r["out_of_range"],
         "failures": failures,
         "steel_area_cm2": round(wall.steel_area, 2),
         "rho": wall.steel_area / wall.concrete_area,
@@ -169,9 +173,10 @@ def check_wall_biaxial(
     worst = sorted(r["checks"], key=lambda c: -c["demand_capacity"])[:5]
     return {
         "passes": r["passes"], "max_demand_capacity": r["max_demand_capacity"], "combinations": len(forces),
+        "out_of_range": r["out_of_range"],
         "governing": [{"story": c["force"]["story"], "combo": c["force"]["combo"], "location": c["force"]["location"],
                        "pu_t": round(c["pu"], 1), "mu2": round(c["mu2"], 1), "mu3": round(c["mu3"], 1),
-                       "dc": round(c["demand_capacity"], 3)} for c in worst],
+                       "dc": round(c["demand_capacity"], 3), "out_of_range": c["out_of_range"]} for c in worst],
         "failures": sum(1 for c in r["checks"] if not c["inside"]), "sign": sign, "angles": r["angles"],
     }
 
@@ -1043,6 +1048,7 @@ def design_pier(
             "flexure_ok": all(c["passes"] for c in checks.values()), "boundary_needed_cm": need,
             "biaxial_demand_capacity": {s: b["max_demand_capacity"] for s, b in biaxial.items()},
             "biaxial_ok": all(b["passes"] for b in biaxial.values()),
+            "biaxial_out_of_range": any(b["out_of_range"] for b in biaxial.values()),
             "shear": shear, "shear_ok": all(x["ok"] and x["spacing"] >= 10 and x["web_ok"] for x in shear),
             "web_layouts_rejected": opt_res.get("web_rejected", 0),
             "core_details": [{"core": c["core"], "detail": c.get("detail"), "s": c.get("s")}

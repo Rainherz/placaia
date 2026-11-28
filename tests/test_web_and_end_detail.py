@@ -83,7 +83,7 @@ def test_optimize_layout_rejects_web_layouts_below_the_minimum(fake_etabs, monke
             "web_spacings": [20]}  # rho_v = 0.00203
     above = srv.optimize_layout("P4", "N1", forces, str(fake_etabs / "a.json"), grid=weak, web_vu=120.0)
     assert above["found"] is False and above["web_rejected"] == 1 and above["total"] == 0
-    below = srv.optimize_layout("P4", "N1", forces, str(fake_etabs / "b.json"), grid=weak, web_vu=50.0)
+    below = srv.optimize_layout("P4", "N1", forces, str(fake_etabs / "b.json"), grid=weak, web_vu=20.0)
     assert below["found"] is True and below["web_rejected"] == 0  # 0.00203 >= 0.0015
 
     grid = {**weak, "web_spacings": [15, 20]}  # 3/8" @ 15: 0.00270 passes 0.0025

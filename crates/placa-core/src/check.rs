@@ -1,6 +1,6 @@
 //! Flexo-compression check of every ETABS pier-force row against both interaction diagrams.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::interaction::{interaction, Axis, Diagram};
 use crate::section::{Material, Section};
@@ -38,12 +38,26 @@ impl SignConvention {
     }
 }
 
+/// Value written to JSON in place of a non-finite demand/capacity ratio (a combination with no
+/// capacity at all, e.g. Pu beyond the pure-compression limit). `serde_json` would write `null`
+/// for an infinite `f64`, which crashes every consumer, so the wire format carries this large
+/// finite cap together with an explicit `out_of_range` flag; it always fails the check.
+pub const DC_CAP: f64 = 999.0;
+
+/// `serialize_with` helper: finite ratios as they are, non-finite ones as [`DC_CAP`].
+pub fn serialize_dc<S: Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_f64(if v.is_finite() { *v } else { DC_CAP })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct AxisCheck {
     pub mu: f64,
     pub capacity: f64,
+    #[serde(serialize_with = "serialize_dc")]
     pub demand_capacity: f64,
     pub inside: bool,
+    /// The axial load is beyond the design range: no moment capacity exists (ratio is infinite).
+    pub out_of_range: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -90,7 +104,7 @@ fn check_axis(d: &Diagram, mu: f64, pu: f64) -> AxisCheck {
     let ratio = if capacity > 0.0 { mu.abs() / capacity } else if inside { 0.0 } else { f64::INFINITY };
     // A point outside the polygon is never reported below 1, even where the crossing is ambiguous.
     let demand_capacity = if inside { ratio } else { ratio.max(1.0001) };
-    AxisCheck { mu, capacity, demand_capacity, inside }
+    AxisCheck { mu, capacity, demand_capacity, inside, out_of_range: !demand_capacity.is_finite() }
 }
 
 pub fn verify(sec: &Section, mat: &Material, forces: &[PierForce], sign: SignConvention) -> Verification {
@@ -110,4 +124,31 @@ pub fn verify(sec: &Section, mat: &Material, forces: &[PierForce], sign: SignCon
         })
         .collect();
     Verification { strong, weak, checks }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::section::{Bar, Rect};
+
+    #[test]
+    fn uniaxial_without_capacity_serialises_a_finite_capped_ratio_and_a_flag() {
+        let sec = Section {
+            rects: vec![Rect { x: 0.0, y: 0.0, w: 30.0, h: 300.0 }],
+            bars: (0..6)
+                .map(|i| Bar { x: 6.0, y: 6.0 + 57.6 * i as f64, area: 2.84, designation: "3/4\"".into() })
+                .collect(),
+            web: None,
+        };
+        let mat = Material { fc: 280.0, fy: 4200.0 };
+        let f = PierForce {
+            story: "N1".into(), pier: "P".into(), combo: "C".into(), location: "Bottom".into(),
+            p: -1e5, v2: 0.0, v3: 0.0, t: 0.0, m2: 1.0, m3: 1.0,
+        };
+        let v = verify(&sec, &mat, &[f], SignConvention::AsExported);
+        assert!(!v.passes() && v.max_demand_capacity().is_infinite());
+        let j = serde_json::to_value(&v).unwrap();
+        assert_eq!(j["checks"][0]["strong"]["demand_capacity"].as_f64(), Some(DC_CAP));
+        assert_eq!(j["checks"][0]["strong"]["out_of_range"], true);
+    }
 }
