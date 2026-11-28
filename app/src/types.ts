@@ -62,7 +62,11 @@ export interface Summary {
   max_demand_capacity: number; steel_area: number; rho: number;
 }
 
-export interface Analysis { sign: Sign; summary: Summary; strong: Diagram; weak: Diagram; checks: CheckRow[] }
+export interface Analysis {
+  sign: Sign; summary: Summary; strong: Diagram; weak: Diagram; checks: CheckRow[];
+  /** Zone of each bar (cores and web) as the engine reads the layout. */
+  zones?: Zone[];
+}
 
 export const dcOf = (c: CheckRow) => Math.max(c.dc_strong, c.dc_weak);
 

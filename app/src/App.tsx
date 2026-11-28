@@ -296,6 +296,8 @@ export default function App() {
   const shownAnalysis = previewing ? proposal!.analysis_after : analysis;
   // The original curve stays visible behind the proposal (pending or accepted) for comparison.
   const comparing = !!(baseline && proposal && (previewing || proposal.revision.applied));
+  // Zones for the detail drawing: the proposal's own when it is shown or applied, else the engine's reading.
+  const detailZones = proposal && (previewing || proposal.revision.applied) ? proposal.revision.after.zones : shownAnalysis?.zones ?? null;
   const shownWall = project && previewing ? { ...project.wall, section: proposal!.revision.section_after } : project?.wall;
   const governing = shownAnalysis
     ? shownAnalysis.checks.reduce((best, c, i, all) => (dcOf(c) > dcOf(all[best]) ? i : best), 0)
@@ -386,7 +388,7 @@ export default function App() {
                 <div className="segmented small" role="group" aria-label="Vista de la sección">
                   <button aria-pressed={sectionView === "plan"} onClick={() => setSectionView("plan")}>Planta</button>
                   <button aria-pressed={sectionView === "3d"} onClick={() => setSectionView("3d")}>3D</button>
-                  {proposal && <button aria-pressed={sectionView === "detail"} onClick={() => setSectionView("detail")}>Detalle</button>}
+                  {detailZones && <button aria-pressed={sectionView === "detail"} onClick={() => setSectionView("detail")}>Detalle</button>}
                 </div>
                 <span className="sign-chip">
                   Signo de M: <b>{SIGN_LABEL[sign]}</b>
@@ -400,15 +402,15 @@ export default function App() {
               </div>
               <div className="section-row">
               {shownAnalysis && <StoryElevation rows={shownAnalysis.checks} selected={shownIndex} onSelect={setPicked} />}
-              {sectionView === "detail" && proposal ? (
+              {sectionView === "detail" && detailZones ? (
                 <div className="detail-sheet">
                   <ArmadoDrawing
                     wall={shownWall!}
                     section={shownWall!.section}
-                    zones={proposal.revision.after.zones}
+                    zones={detailZones}
                     title={`Placa ${project.name}`}
                     subtitle={`(${stories[0] ?? ""} @ ${stories[stories.length - 1] ?? ""} Nivel)`}
-                    highlight={previewing ? [...new Set(proposal.revision.steps.steps.map((x) => x.zone))] : []}
+                    highlight={previewing && proposal ? [...new Set(proposal.revision.steps.steps.map((x) => x.zone))] : []}
                   />
                 </div>
               ) : sectionView === "3d" ? <Wall3D wall={shownWall!} state={current?.state ?? null} /> : <SectionView

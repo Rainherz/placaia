@@ -71,6 +71,8 @@ pub struct Analysis {
     pub strong: Diagram,
     pub weak: Diagram,
     pub checks: Vec<CheckRow>,
+    /// Zone of each bar (end cores and web), as the engine reads the layout: for the detail drawing.
+    pub zones: Vec<placa_core::redesign::Zone>,
 }
 
 /// What a section file gives the app: the wall, where it was built (PlacaIA sections only) and the
@@ -184,6 +186,7 @@ pub fn analyze(project: &Project, sign: SignConvention) -> Analysis {
         strong: r.strong,
         weak: r.weak,
         checks,
+        zones: placa_core::redesign::zones(&w.section),
     }
 }
 
@@ -632,6 +635,17 @@ mod tests {
         assert_eq!(r.cdb, p.sources.cdb);
         assert_eq!(r.hm, Some(37.25));
         assert_eq!(crate::audit::list(&conn, 10).unwrap(), vec![r]);
+    }
+
+    #[test]
+    fn analysis_names_the_zone_of_every_bar_for_the_detail_drawing() {
+        use placa_core::redesign::Zone;
+        let p = p1a();
+        for sign in [SignConvention::AsExported, SignConvention::Inverted] {
+            let a = analyze(&p, sign);
+            assert_eq!(a.zones.len(), p.wall.section.bars.len());
+            assert!(a.zones.contains(&Zone::LowEnd) && a.zones.contains(&Zone::HighEnd) && a.zones.contains(&Zone::Web));
+        }
     }
 
     #[test]
