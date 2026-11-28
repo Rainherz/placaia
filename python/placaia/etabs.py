@@ -25,6 +25,13 @@ NUMERIC = ("p", "v2", "v3", "t", "m2", "m3")
 def read_pier_forces(path: str | Path, pier: str | None = None) -> list[dict]:
     """Return pier-force rows (tonf, tonf·m; ETABS sign: P < 0 in compression)."""
     path = Path(path)
+    if path.suffix.lower() == ".json":  # a PlacaIA section file that carries its own forces
+        import json
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not data.get("forces"):
+            raise ValueError(f"{path.name} no trae fuerzas: vuelve a armarla con las combinaciones o pasa la tabla")
+        return [dict(r) for r in data["forces"] if pier is None or r["pier"] == pier]
     if path.suffix.lower() == ".csv":
         with path.open(encoding="utf-8-sig", newline="") as f:
             rows = _parse(list(csv.reader(f)))

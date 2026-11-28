@@ -1,6 +1,8 @@
 """Wall sections built from ETABS wall panels: exact geometry for known L/T/rectangular shapes,
 bar layout from the engineer's parameters, and a section file every engine tool can read."""
 
+import json
+
 import pytest
 
 from placaia import etabs_section as es
@@ -333,3 +335,22 @@ def test_middle_layer_of_core_bars_fixes_hx_across_thick_walls(tmp_path):
     assert all(c["hx_ok"] and not c["needs_middle_layer"] for c in conf3 if c["s"] is not None)
     with pytest.raises(ValueError, match="capas"):
         Layout('1"', 60, 10, '3/8"', 20, core_layers=4)
+
+
+def test_one_section_file_carries_its_forces_for_every_check(tmp_path):
+    wall = es.build_wall([Segment((0, 0), (0, 600), 30)], axis_angle=90, fc_mpa=34.3, fy_kg_cm2=4200, layout=LAYOUT)
+    path = es.save(wall, tmp_path / "w.json", source={"pier": "PX", "story": "N1", "stories": ["N1", "N2"]})
+    rows = [{"story": s, "pier": "PX", "combo": "Comb1", "location": "Bottom", "p": -300.0, "v2": 80.0, "v3": 0.0,
+             "t": 0.0, "m2": 0.0, "m3": m3} for s, m3 in (("N1", 900.0), ("N2", 100.0), ("N3", 9999.0))]
+    es.attach_forces(path, rows, {"file": "f.csv", "combos": ["Comb1"]})
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert [r["story"] for r in stored["forces"]] == ["N1", "N2"]  # only its story group
+    one = srv.check_wall(str(path), pier="PX")  # no forces table needed
+    two = srv.check_wall(str(path), str(path), pier="PX")
+    assert one["combinations"] == 2 and one["max_demand_capacity"] == two["max_demand_capacity"]
+    assert srv.check_wall_biaxial(str(path), pier="PX")["combinations"] == 2
+    shear = srv.design_shear(str(path), str(path), story="N1", hm=20, pier="PX", r=4.86)
+    assert shear["vu"] > 0
+    bare = es.save(wall, tmp_path / "bare.json", source={"pier": "PX", "story": "N1"})
+    with pytest.raises(ValueError, match="fuerzas"):
+        srv.check_wall(str(bare), pier="PX")

@@ -7,6 +7,7 @@ Run with `placaia-mcp` (stdio).
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -59,6 +60,15 @@ def _wall(cdb_path: str) -> Wall:
     return csicol.read_cdb(cdb_path)
 
 
+def _forces_path(cdb_path: str, etabs_path: str | None) -> str:
+    """The forces table to use: the one given, or the section file itself when it carries forces."""
+    if etabs_path:
+        return etabs_path
+    if cdb_path.lower().endswith(".json") and json.loads(Path(cdb_path).read_text(encoding="utf-8")).get("forces"):
+        return cdb_path
+    raise ValueError("falta la tabla de fuerzas (etabs_path): la sección no trae fuerzas propias")
+
+
 @lru_cache(maxsize=16)
 def _forces(etabs_path: str, pier: str | None) -> tuple[dict, ...]:
     rows = etabs.read_pier_forces(etabs_path, pier=pier)
@@ -91,7 +101,7 @@ def read_wall(cdb_path: str) -> dict:
 @runs.traced("check_wall", norm=NORM, articles=_articles("interaction", "section"), files=("cdb_path", "etabs_path"))
 def check_wall(
     cdb_path: str,
-    etabs_path: str,
+    etabs_path: str | None = None,
     pier: str | None = None,
     sign: Sign = "as_exported",
     replace_diameters: dict[str, str] | None = None,
@@ -100,7 +110,9 @@ def check_wall(
     """Check the ETABS pier-force combinations of `stories` against the E.060 P-M diagrams (both
     axes). A section built from ETABS covers only its own group of stories, which is the default;
     for a .CDB the default is every story in the file. replace_diameters swaps bar sizes to test an
-    alternative, e.g. {'1"': '3/4"'}."""
+    alternative, e.g. {'1"': '3/4"'}. etabs_path may be omitted when the section file (.json) carries
+    its own forces."""
+    etabs_path = _forces_path(cdb_path, etabs_path)
     wall = _load(cdb_path, replace_diameters)
     stories = _stories(cdb_path, stories)
     forces = [f for f in _forces(etabs_path, pier) if stories is None or f["story"] in stories]
@@ -140,12 +152,14 @@ def _stories(cdb_path: str, requested: list[str] | None) -> list[str] | None:
 @mcp.tool()
 @runs.traced("check_wall_biaxial", norm=NORM, articles=_articles("biaxial"), files=("cdb_path", "etabs_path"))
 def check_wall_biaxial(
-    cdb_path: str, etabs_path: str, pier: str | None = None, sign: Sign = "as_exported",
+    cdb_path: str, etabs_path: str | None = None, pier: str | None = None, sign: Sign = "as_exported",
     stories: list[str] | None = None, angles: int = 72,
 ) -> dict:
     """Biaxial flexo-compression check (M2 and M3 acting together): for every combination, the
     ratio of the demand moment to the design contour φMn at its Pu, measured along the demand
-    direction. Complements check_wall, which checks each axis on its own."""
+    direction. Complements check_wall, which checks each axis on its own. etabs_path may be omitted
+    when the section file carries its own forces."""
+    etabs_path = _forces_path(cdb_path, etabs_path)
     wall = _wall(cdb_path)
     stories = _stories(cdb_path, stories)
     forces = [f for f in _forces(etabs_path, pier) if stories is None or f["story"] in stories]
@@ -460,6 +474,7 @@ def etabs_build_section(
     fy: float = 4200.0,
     stories: list[str] | None = None,
     core_layers: int = 2,
+    combos: list[str] | None = None,
 ) -> dict:
     """Build the wall section of `pier` at `story` from the open ETABS model's wall panels and save
     it as a section file (.json) usable as cdb_path by every tool. ETABS has no wall rebar, so the
@@ -467,7 +482,9 @@ def etabs_build_section(
     core_spacing, web bars elsewhere at web_spacing, two layers, cover to bar centre (cm), fy kg/cm².
     `stories` is the group of floors this section stands for (default: just `story`); the wall
     geometry must be identical in all of them. core_layers = 3 adds a middle layer of core bars for
-    thick walls. Never invent the layout: ask the engineer."""
+    thick walls. With combos (chosen by the engineer) the pier forces of the group are read from the
+    analysed model and stored in the same file, so one file per wall group is enough for every check.
+    Never invent the layout: ask the engineer."""
     model = etabs_live.connect()
     layout = etabs_section.Layout(core_bar, core_length, core_spacing, web_bar, web_spacing, cover, core_layers)
     group = list(stories) if stories else [story]
@@ -481,7 +498,11 @@ def etabs_build_section(
     source = {"etabs_model": model.GetModelFilename(True), "pier": pier, "story": story, "stories": group,
               "axis_angle": angle, "panels": len(segs), "layout": etabs_section.layout_dict(layout)}
     path = etabs_section.save(wall, out_path, source)
+    if combos:  # same file carries the demands of its story group
+        rows = etabs_live.read_pier_forces(model, combos=combos, piers=[pier])
+        etabs_section.attach_forces(path, rows, {"etabs_model": source["etabs_model"], "combos": list(combos)})
     _wall.cache_clear()
+    _forces.cache_clear()
     return {"path": str(path), "sha256": approvals.sha256_file(path), **source,
             **{k: v for k, v in read_wall(str(path)).items() if k != "available_diameters"},
             "web_thickness_cm": wall.web}
@@ -577,6 +598,10 @@ def optimize_layout(
     lay = layouts[best["id"]]
     built = etabs_build_section(out_path, pier, story, lay.core_bar, lay.core_length, lay.core_spacing,
                                 lay.web_bar, lay.web_spacing, cover, fy, stories=group, core_layers=lay.core_layers)
+    etabs_section.attach_forces(out_path, forces, {"file": Path(etabs_path).name,
+                                                   "sha256": approvals.sha256_file(etabs_path),
+                                                   "combos": sorted({f["combo"] for f in forces})})
+    built["sha256"] = approvals.sha256_file(out_path)
     return {"found": True, "layout": etabs_section.layout_dict(lay), "steel_kg_per_m": best["cost"],
             "max_demand_capacity": best["max_demand_capacity"], "per_sign": best["per_sign"],
             "evaluated": res["evaluated"], "total": res["total"], "section": built["path"],

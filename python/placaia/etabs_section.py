@@ -283,6 +283,20 @@ def require_same(segs, angle, fc, other: tuple, story: str, other_story: str) ->
         raise ValueError(f"la geometría del pier en {other_story} difiere de {story}: arma otra sección para ese piso")
 
 
+def attach_forces(path: str | Path, rows: list[dict], source: dict) -> Path:
+    """Store the pier forces of the section's story group inside the section file, so one file
+    holds everything the checks need (geometry, reinforcement, materials and demands)."""
+    path = Path(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    group = set(stories(path))
+    data["forces"] = [r for r in rows if r["story"] in group]
+    if not data["forces"]:
+        raise ValueError(f"no hay fuerzas para los pisos {sorted(group)} de {path.name}")
+    data["forces_source"] = source
+    path.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
 def layout_dict(layout: Layout) -> dict:
     return asdict(layout)
 

@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
 
     c = sub.add_parser("check", help="verificar una sección (.CDB o .json) contra las fuerzas de ETABS")
     c.add_argument("--cdb", required=True, type=Path, help="sección CSiCOL (.CDB) o de PlacaIA (.json)")
-    c.add_argument("--etabs", required=True, type=Path, help="tabla Pier Forces (.xlsx o .csv)")
+    c.add_argument("--etabs", type=Path, help="tabla Pier Forces (.xlsx o .csv); opcional si la sección .json trae sus fuerzas")
     c.add_argument("--pier", help="pier a filtrar, p. ej. P1a")
     c.add_argument("--sign", choices=SIGNS, default="as_exported")
     c.add_argument("--biaxial", action="store_true", help="también la verificación biaxial M2-M3")
@@ -78,7 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     from . import mcp_server as srv  # the same tools the agent calls
 
     if args.cmd == "check":
-        r = srv.check_wall(str(args.cdb), str(args.etabs), pier=args.pier, sign=args.sign)
+        etabs_path = str(args.etabs) if args.etabs else None
+        r = srv.check_wall(str(args.cdb), etabs_path, pier=args.pier, sign=args.sign)
         w = srv.read_wall(str(args.cdb))
         print(f"Sección: {sum(w['bars'].values())} barras, As = {w['steel_area_cm2']:.1f} cm², f'c = {w['fc_kg_cm2']:.0f}")
         print(f"Combinaciones: {r['combinations']}  signo: {args.sign}  corrida: {r['run_id']}")
@@ -88,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
                   f"D/C={max(f['dc_strong'], f['dc_weak']):.2f}")
         ok = r["passes"]
         if args.biaxial:
-            bi = srv.check_wall_biaxial(str(args.cdb), str(args.etabs), pier=args.pier, sign=args.sign)
+            bi = srv.check_wall_biaxial(str(args.cdb), etabs_path, pier=args.pier, sign=args.sign)
             print(f"Biaxial: D/C máx {bi['max_demand_capacity']:.2f}  ->  {'CUMPLE' if bi['passes'] else 'NO CUMPLE'}"
                   f"  corrida: {bi['run_id']}")
             ok = ok and bi["passes"]
