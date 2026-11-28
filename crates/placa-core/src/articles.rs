@@ -102,13 +102,25 @@ const ENTRIES: [Entry; 11] = [
     ),
 ];
 
-/// Every article the engine applies, across all modules.
+/// Modules that keep their articles next to their own code, by module name.
+fn module_articles() -> [(&'static str, &'static [Article]); 4] {
+    [
+        ("spectrum", &crate::spectrum::ARTICLES),
+        ("biaxial", &crate::biaxial::ARTICLES),
+        ("beam", &crate::beam::ARTICLES),
+        ("predim", &crate::predim::ARTICLES),
+    ]
+}
+
+/// Every article the engine applies, across all modules (each code once: 9.3.2, for instance,
+/// is shared by the uniaxial and biaxial diagrams).
 pub fn registry() -> Vec<Article> {
     let mut all: Vec<Article> = ENTRIES.iter().map(|e| e.article.clone()).collect();
-    all.extend(crate::spectrum::ARTICLES.iter().cloned());
-    for a in crate::biaxial::ARTICLES.iter() {
-        if !all.iter().any(|x| x.code == a.code) {
-            all.push(a.clone()); // 9.3.2 is shared with the uniaxial diagram
+    for (_, articles) in module_articles() {
+        for a in articles {
+            if !all.iter().any(|x| x.code == a.code) {
+                all.push(a.clone());
+            }
         }
     }
     all
@@ -117,11 +129,8 @@ pub fn registry() -> Vec<Article> {
 /// Articles applied by one module (its file name without extension, e.g. "shear").
 /// Unknown modules and modules without cited articles return an empty list.
 pub fn for_module(name: &str) -> Vec<Article> {
-    if name == "spectrum" {
-        return crate::spectrum::ARTICLES.to_vec();
-    }
-    if name == "biaxial" {
-        return crate::biaxial::ARTICLES.to_vec();
+    if let Some((_, articles)) = module_articles().into_iter().find(|(m, _)| *m == name) {
+        return articles.to_vec();
     }
     ENTRIES
         .iter()
