@@ -101,6 +101,24 @@ pub fn analyze(project: &Project, sign: SignConvention) -> Analysis {
     }
 }
 
+/// Re-run the flexure check with some bar diameters swapped, e.g. {"1\"": "3/4\""}.
+/// The loaded project is not modified; this is what the assistant uses to test alternatives.
+pub fn analyze_alternative(
+    project: &Project,
+    sign: SignConvention,
+    replace: &std::collections::BTreeMap<String, String>,
+) -> Result<Analysis, String> {
+    let mut alt = project.clone();
+    for (from, to) in replace {
+        let area = placa_core::rebar::area(to).ok_or_else(|| format!("Diámetro de barra no disponible: {to}"))?;
+        for b in alt.wall.section.bars.iter_mut().filter(|b| &b.designation == from) {
+            b.designation = to.clone();
+            b.area = area;
+        }
+    }
+    Ok(analyze(&alt, sign))
+}
+
 /// In-plane shear design for one story. hm and R must come from the engineer's model.
 pub fn shear(project: &Project, sign: SignConvention, params: &WallShearParams) -> Result<WallShear, String> {
     if !(params.hm > 0.0 && params.r >= 1.0 && params.layers >= 1) {
@@ -206,6 +224,20 @@ mod tests {
         export_dxf(&p, out.to_str().unwrap()).unwrap();
         let text = std::fs::read_to_string(&out).unwrap();
         assert!(text.contains("PLACA P1a") && text.trim_end().ends_with("EOF"));
+    }
+
+    #[test]
+    fn alternative_swaps_diameters_and_reverifies() {
+        let p = p1a();
+        let base = analyze(&p, SignConvention::Inverted);
+        let swap = std::collections::BTreeMap::from([("1\"".to_string(), "3/4\"".to_string())]);
+        let alt = analyze_alternative(&p, SignConvention::Inverted, &swap).unwrap();
+        assert!((alt.summary.steel_area - (base.summary.steel_area - 40.0 * (5.10 - 2.84))).abs() < 0.01);
+        assert!(alt.summary.max_demand_capacity > base.summary.max_demand_capacity);
+        // the loaded project itself is untouched
+        assert_eq!(p.wall.section.bars.iter().filter(|b| b.designation == "1\"").count(), 40);
+        let bad = std::collections::BTreeMap::from([("1\"".to_string(), "7/8\"".to_string())]);
+        assert!(analyze_alternative(&p, SignConvention::Inverted, &bad).is_err());
     }
 
     #[test]

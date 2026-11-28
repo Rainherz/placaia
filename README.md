@@ -12,6 +12,10 @@ PlacaIA **verifica placas de concreto armado según la E.060** a partir de los a
 
 Qué comparar y cómo reportar: **[guía de prueba](docs/guia-prueba-ingeniero.md)**.
 
+### Asistente de IA
+
+En **Resultados → Asistente IA** ingresas tu clave de API de Anthropic (se guarda solo en tu equipo). El asistente explica resultados y propone armados, pero **cada número sale del motor**: verifica alternativas, corte y bordes con herramientas, y usa los hm y δu que tú ingresaste. No puede aprobar.
+
 ### Datos que debes confirmar tú
 
 | Dato | Por qué importa |
@@ -69,6 +73,6 @@ CI corre las pruebas **en Windows** en cada push y publica el instalador.
 - [ ] Exportar IFC desde la app (hoy solo por CLI o MCP)
 - [ ] Estribos en el DXF
 - [ ] Confirmar con un ingeniero: amplificación Mn/Mua del corte en la base y en la altura crítica (E.060)
-- [ ] Asistente de IA dentro de la app
+- [x] Asistente de IA dentro de la app (Claude Opus 5 con herramientas del motor; sin herramienta para aprobar)
 - [ ] Aprobación con firma y trazabilidad en SQLite
 - [ ] Probar con más placas además de la P1A

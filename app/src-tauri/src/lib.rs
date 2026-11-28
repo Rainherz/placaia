@@ -11,7 +11,8 @@ pub fn run() {
             commands::analyze,
             commands::shear,
             commands::boundary,
-            commands::export_dxf
+            commands::export_dxf,
+            commands::analyze_alternative
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {

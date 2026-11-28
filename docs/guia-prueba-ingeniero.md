@@ -46,4 +46,8 @@ Anota también:
 ## Qué todavía no hace esta versión
 
 - Exportar IFC y dibujar los estribos en el DXF.
-- Asistente de IA y aprobación con firma.
+- Aprobación con firma.
+
+## Asistente de IA (opcional)
+
+Si tienes una clave de API de Anthropic, en **Resultados → Asistente IA** puedes preguntar, por ejemplo, *"Propón un armado con menos acero y verifícalo"*. Debajo de cada respuesta verás qué cálculos hizo el motor. Cuéntanos si alguna respuesta te pareció incorrecta o poco clara.

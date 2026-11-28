@@ -1,0 +1,204 @@
+// AI assistant: Claude converses and proposes; every number comes from the Rust engine through
+// the tools below. There is deliberately no tool to approve, and hm / δu come only from the
+// engineer's inputs in the app, never from the model.
+import Anthropic from "@anthropic-ai/sdk";
+import { betaTool } from "@anthropic-ai/sdk/helpers/beta/json-schema";
+import { dcOf, type Analysis, type BoundaryParams, type EndCheck, type Project, type ShearParams, type Sign, type WallShear } from "./types";
+
+export const MODEL = "claude-opus-5";
+
+export interface ModelData { hm?: number; delta_u?: number }
+
+export interface Engine {
+  analyze: (sign: Sign) => Promise<Analysis>;
+  alternative: (sign: Sign, replace: Record<string, string>) => Promise<Analysis>;
+  shear: (sign: Sign, p: ShearParams) => Promise<WallShear>;
+  boundary: (sign: Sign, p: BoundaryParams) => Promise<EndCheck[]>;
+}
+
+export interface ToolEvent { name: string; input: unknown; ok: boolean; summary: string }
+
+export interface AssistantContext {
+  project: Project;
+  sign: Sign;
+  modelData: ModelData;
+  engine: Engine;
+  onTool: (e: ToolEvent) => void;
+}
+
+export type Turn = { role: "user" | "assistant"; content: string };
+
+const SIGN_TEXT: Record<Sign, string> = { as_exported: "como ETABS", inverted: "invertido" };
+
+function flexure(a: Analysis) {
+  const worst = [...a.checks]
+    .sort((x, y) => dcOf(y) - dcOf(x))
+    .slice(0, 5)
+    .map((c) => ({ story: c.story, combo: c.combo, location: c.location, pu_t: Math.round(c.pu * 10) / 10, dc: Math.round(dcOf(c) * 100) / 100, passes: c.passes }));
+  return {
+    passes: a.summary.passes,
+    combinations: a.summary.combinations,
+    failures: a.summary.failures,
+    max_demand_capacity: Math.round(a.summary.max_demand_capacity * 100) / 100,
+    steel_area_cm2: Math.round(a.summary.steel_area * 10) / 10,
+    rho: Math.round(a.summary.rho * 10000) / 10000,
+    worst,
+  };
+}
+
+/** Runs an engine call, reports it to the UI, and turns failures into text the model can explain. */
+async function guarded(ctx: AssistantContext, name: string, input: unknown, call: () => Promise<{ data: unknown; summary: string }>) {
+  try {
+    const { data, summary } = await call();
+    ctx.onTool({ name, input, ok: true, summary });
+    return JSON.stringify(data);
+  } catch (e) {
+    const msg = String(e instanceof Error ? e.message : e);
+    ctx.onTool({ name, input, ok: false, summary: msg });
+    return `ERROR: ${msg}`;
+  }
+}
+
+const verdict = (passes: boolean, dc: number) => `${passes ? "cumple" : "no cumple"}, D/C ${dc.toFixed(2)}`;
+
+export function buildTools(ctx: AssistantContext) {
+  const stories = [...new Set(ctx.project.forces.map((f) => f.story))].sort();
+  return [
+    betaTool({
+      name: "get_results",
+      description: "Resultado actual de flexocompresión (E.060) de la placa cargada con la convención de signo elegida por el ingeniero: si cumple, D/C máximo y las combinaciones más exigidas.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      run: () => guarded(ctx, "get_results", {}, async () => {
+        const f = flexure(await ctx.engine.analyze(ctx.sign));
+        return { data: f, summary: verdict(f.passes, f.max_demand_capacity) };
+      }),
+    }),
+    betaTool({
+      name: "check_alternative",
+      description: "Verifica con el motor un armado alternativo cambiando diámetros de barras de la sección, por ejemplo {\"1\\\"\": \"3/4\\\"\"}. Devuelve si cumple, D/C y acero total. No modifica el diseño cargado.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          replace_diameters: {
+            type: "object",
+            description: "Mapa diámetro actual → diámetro nuevo. Disponibles: 3/8\", 1/2\", 5/8\", 3/4\", 1\".",
+            additionalProperties: { type: "string" },
+          },
+        },
+        required: ["replace_diameters"],
+        additionalProperties: false,
+      },
+      run: (input) => guarded(ctx, "check_alternative", input, async () => {
+        const replace = input.replace_diameters as Record<string, string>;
+        const f = flexure(await ctx.engine.alternative(ctx.sign, replace));
+        return { data: f, summary: `${Object.entries(replace).map(([a, b]) => `${a}→${b}`).join(", ")}: ${verdict(f.passes, f.max_demand_capacity)}, As ${f.steel_area_cm2} cm²` };
+      }),
+    }),
+    betaTool({
+      name: "design_shear",
+      description: "Diseño por corte en el plano (E.060) de un piso. Usa la altura hm que ingresó el ingeniero; si no la ingresó, devuelve un aviso para pedírsela.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          story: { type: "string", enum: stories },
+          r: { type: "number", description: "Coeficiente R. Por defecto 6." },
+          bar: { type: "string", enum: ['3/8"', '1/2"', '5/8"', '3/4"', '1"'] },
+          layers: { type: "integer", minimum: 1 },
+        },
+        required: ["story"],
+        additionalProperties: false,
+      },
+      run: (input) => guarded(ctx, "design_shear", input, async () => {
+        const hm = ctx.modelData.hm;
+        if (!hm) throw new Error("Falta hm (altura total de la placa). Pide al ingeniero que la ingrese en la pestaña Corte; no la supongas.");
+        const p: ShearParams = { story: input.story, hm, r: input.r ?? 6, bar: input.bar ?? '3/8"', layers: input.layers ?? 2 };
+        const w = await ctx.engine.shear(ctx.sign, p);
+        return {
+          data: { params: p, governing: { combo: w.governing.combo, location: w.governing.location, v2: w.governing.v2 }, mn: w.mn, ...w.result },
+          summary: `${p.story}: Vu ${w.result.vu.toFixed(1)} t, Ø${p.bar} × ${p.layers} @ ${w.result.spacing} cm`,
+        };
+      }),
+    }),
+    betaTool({
+      name: "check_boundary_elements",
+      description: "Verifica elementos de borde (E.060 21.9.7) en ambos extremos para un piso y ubicación. Usa δu y hm que ingresó el ingeniero; si faltan, devuelve un aviso para pedírselos.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          story: { type: "string", enum: stories },
+          location: { type: "string", enum: ["Bottom", "Top"] },
+        },
+        required: ["story", "location"],
+        additionalProperties: false,
+      },
+      run: (input) => guarded(ctx, "check_boundary_elements", input, async () => {
+        const { hm, delta_u } = ctx.modelData;
+        if (!hm || !delta_u) throw new Error("Faltan δu y/o hm. Pide al ingeniero que los ingrese en la pestaña Elementos de borde; no los supongas.");
+        const ends = await ctx.engine.boundary(ctx.sign, { story: input.story, location: input.location, delta_u, hm });
+        const needs = ends.filter((e) => e.needs_by_displacement || e.needs_by_stress).length;
+        return { data: ends, summary: `${input.story}: ${needs} de ${ends.length} extremos necesitan elemento de borde` };
+      }),
+    }),
+  ];
+}
+
+export function systemPrompt(project: Project, sign: Sign, data: ModelData) {
+  const bars = new Map<string, number>();
+  for (const b of project.wall.section.bars) bars.set(b.designation, (bars.get(b.designation) ?? 0) + 1);
+  const layout = [...bars].map(([d, n]) => `${n} Ø${d}`).join(", ");
+  return [
+    "Eres el asistente de diseño de PlacaIA para placas de concreto armado según la norma peruana E.060.",
+    "Respondes en español neutro, breve y técnico, a un ingeniero estructural.",
+    "Reglas:",
+    "- Nunca calcules capacidades, cuantías ni demandas por tu cuenta: usa siempre las herramientas, que llaman al motor de cálculo verificado.",
+    "- No puedes aprobar ni firmar un diseño. La aprobación es decisión del ingeniero responsable.",
+    "- La convención de signo de M, hm y δu los define el ingeniero desde su modelo. No los supongas; si faltan, pídelos.",
+    "- Cuando propongas un armado alternativo, verifícalo antes con check_alternative y di si cumple y cuánto acero ahorra o agrega.",
+    "- Si una herramienta devuelve ERROR, explica qué falta o qué está mal.",
+    "",
+    `Placa ${project.name}: f'c ${project.wall.material.fc} kg/cm², fy ${project.wall.material.fy} kg/cm², ${layout}.`,
+    `Combinaciones de ETABS: ${project.forces.length}. Convención de signo elegida por el ingeniero: ${SIGN_TEXT[sign]}.`,
+    `hm: ${data.hm ? `${data.hm} m` : "no ingresado"}. δu: ${data.delta_u ? `${data.delta_u} cm` : "no ingresado"}.`,
+  ].join("\n");
+}
+
+type ToolRunnerClient = Pick<Anthropic, "beta">;
+
+/** One question. Earlier turns go back as plain text; tool results stay inside each turn. */
+export async function ask({ client, history, question, ctx }: {
+  client: ToolRunnerClient;
+  history: Turn[];
+  question: string;
+  ctx: AssistantContext;
+}): Promise<{ text: string; history: Turn[] }> {
+  const final = await client.beta.messages.toolRunner({
+    model: MODEL,
+    max_tokens: 16000,
+    betas: ["server-side-fallback-2026-07-01"],
+    fallbacks: "default",
+    system: systemPrompt(ctx.project, ctx.sign, ctx.modelData),
+    tools: buildTools(ctx),
+    max_iterations: 8,
+    messages: [...history, { role: "user", content: question }],
+  });
+  const text =
+    final.stop_reason === "refusal"
+      ? "El modelo no pudo responder esta consulta. Reformúlala o revisa los resultados directamente."
+      : final.content.filter((b) => b.type === "text").map((b) => b.text).join("\n").trim() || "(sin respuesta)";
+  return { text, history: [...history, { role: "user", content: question }, { role: "assistant", content: text }] };
+}
+
+export function createClient(apiKey: string): ToolRunnerClient {
+  // Desktop app: the key belongs to the engineer and stays on their machine.
+  return new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
+}
+
+/** Plain-language messages for API failures, by SDK error class. */
+export function apiMessage(e: unknown): string {
+  if (e instanceof Anthropic.AuthenticationError) return "La clave de API no es válida. Revísala con “Cambiar clave”.";
+  if (e instanceof Anthropic.PermissionDeniedError) return "Tu clave no tiene acceso a este modelo.";
+  if (e instanceof Anthropic.RateLimitError) return "Se alcanzó el límite de uso. Espera un momento y vuelve a preguntar.";
+  if (e instanceof Anthropic.APIConnectionError) return "No hay conexión con Claude. Revisa tu internet.";
+  if (e instanceof Anthropic.APIError) return `Claude devolvió un error (${e.status ?? "?"}). Intenta de nuevo.`;
+  return e instanceof Error ? e.message : String(e);
+}

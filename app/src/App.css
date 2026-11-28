@@ -84,7 +84,8 @@
   flex: 1;
   display: grid;
   grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto auto;
+  align-content: start;
   grid-template-areas:
     "section title"
     "checks  checks"
@@ -338,3 +339,18 @@ tr[data-state="fail"] .dc-bar span { background: var(--steel); }
 .end-card .calc-out { margin-top: 10px; }
 @media (max-width: 700px) { .ends { grid-template-columns: 1fr; } }
 .warn { display: block; font: 600 12.5px var(--font-body); margin-top: 4px; }
+
+/* ---------- assistant ---------- */
+.chat { display: flex; flex-direction: column; gap: 10px; }
+.chat-log { display: flex; flex-direction: column; gap: 10px; max-height: 420px; overflow: auto; padding-right: 4px; }
+.msg { max-width: 78ch; padding: 8px 12px; border: 1px solid var(--rule); }
+.msg-user { align-self: flex-end; background: var(--paper); }
+.msg-assistant { align-self: flex-start; border-left: 3px solid var(--capacity); }
+.msg-text { margin: 0; white-space: pre-wrap; }
+.tool { margin: 0 0 6px; font: 12px var(--font-mono); color: var(--ink-2); }
+.tool::before { content: "▸ "; color: var(--capacity); }
+.tool-error { color: var(--steel); }
+.chat-input { display: flex; gap: 10px; align-items: center; }
+.chat-input input { flex: 1; font: 14px var(--font-body); padding: 8px 10px; background: var(--paper); color: var(--ink); border: 1px solid var(--rule); }
+.calc-form input.key { width: 320px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

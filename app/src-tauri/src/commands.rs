@@ -49,3 +49,12 @@ pub fn boundary(state: State<'_, AppState>, sign: SignConvention, params: Bounda
 pub fn export_dxf(state: State<'_, AppState>, path: String) -> Result<(), String> {
     with_project(&state, |p| service::export_dxf(p, &path))
 }
+
+#[tauri::command]
+pub fn analyze_alternative(
+    state: State<'_, AppState>,
+    sign: SignConvention,
+    replace: std::collections::BTreeMap<String, String>,
+) -> Result<Analysis, String> {
+    with_project(&state, |p| service::analyze_alternative(p, sign, &replace))
+}

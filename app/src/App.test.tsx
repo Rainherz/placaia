@@ -36,6 +36,7 @@ vi.mock("./api", () => ({
   shear: vi.fn(),
   boundary: vi.fn(),
   exportDxf: vi.fn(),
+  alternative: vi.fn(),
 }));
 
 const { default: App } = await import("./App");
@@ -83,6 +84,8 @@ describe("guided flow", () => {
     expect(screen.getByRole("button", { name: "Calcular corte" })).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Elementos de borde" }));
     expect(screen.getByRole("button", { name: "Verificar bordes" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Asistente IA" }));
+    expect(screen.getByLabelText(/Clave de API/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Cambiar signo/ }));
     expect(step(/Signo de M/).getAttribute("aria-current")).toBe("step");

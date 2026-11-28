@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import * as api from "./api";
+import type { ModelData, ToolEvent, Turn } from "./assistant";
+import { AssistantPanel } from "./components/AssistantPanel";
 import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
 import { FilesStep, type Files } from "./components/FilesStep";
@@ -13,12 +15,18 @@ import type { Analysis, Axis, BoundaryParams, Project, ShearParams, Sign } from 
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
-type Check = "flexure" | "shear" | "boundary";
+type Check = "flexure" | "shear" | "boundary" | "assistant";
 const CHECKS: { id: Check; label: string }[] = [
   { id: "flexure", label: "Flexocompresión" },
   { id: "shear", label: "Corte" },
   { id: "boundary", label: "Elementos de borde" },
+  { id: "assistant", label: "Asistente IA" },
 ];
+
+const KEY_STORE = "placaia.anthropic-key";
+const readKey = () => { try { return localStorage.getItem(KEY_STORE) ?? ""; } catch { return ""; } };
+const writeKey = (k: string) => { try { if (k) localStorage.setItem(KEY_STORE, k); else localStorage.removeItem(KEY_STORE); } catch { /* private mode */ } };
+
 
 export default function App() {
   const [step, setStep] = useState<StepId>("files");
@@ -32,6 +40,9 @@ export default function App() {
   const [check, setCheck] = useState<Check>("flexure");
   const [example, setExample] = useState<{ shear: ShearParams; boundary: BoundaryParams } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [apiKey, setApiKey] = useState(readKey);
+  const [modelData, setModelData] = useState<ModelData>({});
+  const [chat, setChat] = useState<Turn[]>([]);
 
   const reachable = useMemo(() => {
     const s = new Set<StepId>(["files"]);
@@ -48,7 +59,12 @@ export default function App() {
     setAnalysis(null);
     setError(null);
     setCheck("flexure");
-    api.exampleInputs().then(setExample, () => setExample(null));
+    setModelData({});
+    setChat([]);
+    api.exampleInputs().then((ex) => {
+      setExample(ex);
+      if (ex) setModelData({ hm: ex.boundary.hm, delta_u: ex.boundary.delta_u }); // demo: template example values
+    }, () => setExample(null));
   };
 
   const fail = (e: unknown) => setError(String(e));
@@ -90,6 +106,29 @@ export default function App() {
       fail(e);
     }
   };
+
+  const runShear = (p: ShearParams) => { setModelData((d) => ({ ...d, hm: p.hm })); return api.shear(sign!, p); };
+  const runBoundary = (p: BoundaryParams) => { setModelData((d) => ({ ...d, hm: p.hm, delta_u: p.delta_u })); return api.boundary(sign!, p); };
+
+  const askAssistant = async (question: string, onTool: (e: ToolEvent) => void) => {
+    if (!project || !sign) throw new Error("Primero carga los archivos y elige el signo.");
+    const { ask, createClient, apiMessage } = await import("./assistant"); // loads the SDK only when used
+    try {
+      const r = await ask({
+        client: createClient(apiKey),
+        history: chat,
+        question,
+        ctx: { project, sign, modelData, onTool, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary } },
+      });
+      setChat(r.history);
+      return r.text;
+    } catch (e) {
+      throw new Error(apiMessage(e));
+    }
+  };
+
+  // The conversation is about one sign convention; changing it starts over.
+  useEffect(() => setChat([]), [sign]);
 
   useEffect(() => {
     if (step !== "results" || !sign) return;
@@ -161,14 +200,26 @@ export default function App() {
           {check === "shear" && (
             <section className="panel panel-wide" role="tabpanel" aria-label="Corte">
               <h2>Corte en el plano <small>E.060 · φ 0.85</small></h2>
-              <ShearPanel key={`${sign}-${demo}`} stories={stories} initial={example?.shear ?? null} locked={demo} onRun={(p) => api.shear(sign, p)} />
+              <ShearPanel key={`${sign}-${demo}`} stories={stories} initial={example?.shear ?? null} locked={demo} onRun={runShear} />
             </section>
           )}
 
           {check === "boundary" && (
             <section className="panel panel-wide" role="tabpanel" aria-label="Elementos de borde">
               <h2>Elementos de borde <small>E.060 21.9.7</small></h2>
-              <BoundaryPanel key={`${sign}-${demo}`} stories={stories} fc={project.wall.material.fc} initial={example?.boundary ?? null} locked={demo} onRun={(p) => api.boundary(sign, p)} />
+              <BoundaryPanel key={`${sign}-${demo}`} stories={stories} fc={project.wall.material.fc} initial={example?.boundary ?? null} locked={demo} onRun={runBoundary} />
+            </section>
+          )}
+
+          {check === "assistant" && (
+            <section className="panel panel-wide" role="tabpanel" aria-label="Asistente IA">
+              <h2>Asistente de diseño <small>Claude · las cifras vienen del motor</small></h2>
+              <AssistantPanel
+                hasKey={apiKey !== ""}
+                onSaveKey={(k) => { writeKey(k); setApiKey(k); }}
+                onForgetKey={() => { writeKey(""); setApiKey(""); }}
+                onAsk={askAssistant}
+              />
             </section>
           )}
 

@@ -47,6 +47,12 @@ export async function analyze(sign: Sign): Promise<Analysis> {
   return invoke<Analysis>("analyze", { sign });
 }
 
+/** Flexure check with some bar diameters swapped. Needs the engine, so desktop only. */
+export async function alternative(sign: Sign, replace: Record<string, string>): Promise<Analysis> {
+  if (demoMode()) throw new Error("Verificar armados alternativos está disponible en la app de escritorio con tus archivos.");
+  return invoke<Analysis>("analyze_alternative", { sign, replace });
+}
+
 export async function shear(sign: Sign, params: ShearParams): Promise<WallShear> {
   if (demoMode()) return (await loadDemo()).signs[sign].shear;
   return invoke<WallShear>("shear", { sign, params });
