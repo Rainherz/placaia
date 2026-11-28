@@ -227,13 +227,38 @@ def _even(a: float, b: float, s: float) -> list[float]:
 def _dedupe(bars: list[dict], tol: float) -> list[dict]:
     """Bars of joined walls that land on the same spot become one (the larger one is kept)."""
     out: list[dict] = []
-    cells: dict[tuple[int, int], list[dict]] = {}  # kept bars by tol-sized cell: only neighbours can be within tol
+    # Merge only bars of DIFFERENT walls meeting at a joint; the curtains of one wall stay apart however thin
+    # the wall is. A bar can only meet a bar of another wall inside that wall's bounding box grown by `tol`, so
+    # the neighbour search runs for those bars only; the others (and a lone wall) go straight through.
+    boxes: dict = {}
+    for b in bars:
+        box = boxes.setdefault(b.get("_seg"), [b["x"], b["y"], b["x"], b["y"]])
+        box[0], box[1] = min(box[0], b["x"]), min(box[1], b["y"])
+        box[2], box[3] = max(box[2], b["x"]), max(box[3], b["y"])
+    reach = tol + 1e-6
+    joined = len(boxes) > 1
+    cells: dict[tuple[int, int], list[dict]] = {}  # kept bars by tol-sized cell, only those that can meet another wall's
+    floor, hypot = math.floor, math.hypot
     for b in sorted(bars, key=lambda b: (-b["area"], b["y"], b["x"])):
-        i, j = math.floor(b["x"] / tol), math.floor(b["y"] / tol)
-        # Merge only bars of DIFFERENT walls meeting at a joint; the curtains of one wall stay
-        # apart however thin the wall is.
-        near = (o for di in (-1, 0, 1) for dj in (-1, 0, 1) for o in cells.get((i + di, j + dj), ()))
-        if all(math.hypot(b["x"] - o["x"], b["y"] - o["y"]) > tol or b.get("_seg") == o.get("_seg") for o in near):
+        bx, by, seg = b["x"], b["y"], b.get("_seg")
+        if not joined or not any(
+                other != seg and x0 - reach <= bx <= x1 + reach and y0 - reach <= by <= y1 + reach
+                for other, (x0, y0, x1, y1) in boxes.items()):
+            out.append(b)
+            continue
+        i, j = floor(bx / tol), floor(by / tol)
+        clash = False
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                for o in cells.get((i + di, j + dj), ()):
+                    if o.get("_seg") != seg and hypot(bx - o["x"], by - o["y"]) <= tol:
+                        clash = True
+                        break
+                if clash:
+                    break
+            if clash:
+                break
+        if not clash:
             out.append(b)
             cells.setdefault((i, j), []).append(b)
     return sorted(out, key=lambda b: (b["y"], b["x"]))
@@ -241,20 +266,35 @@ def _dedupe(bars: list[dict], tol: float) -> list[dict]:
 
 # ---------- wall assembly and file ----------
 
-def build_wall(segments_plan: list[Segment], axis_angle: float, fc_mpa: float, fy_kg_cm2: float,
-               layout: Layout) -> Wall:
-    """Section in cm with its origin at the lower-left corner of the outline."""
+def _normalised(segments_plan: list[Segment], axis_angle: float) -> tuple[list[Segment], float, float]:
+    """Merged local segments moved so the outline's lower-left corner is the origin, and that corner's offset."""
     segs = merge(to_local(segments_plan, axis_angle))
     raw = rectangles(segs)
     x0, y0 = min(r["x0"] for r in raw), min(r["y0"] for r in raw)
     segs = [Segment((_r(s.a[0] - x0), _r(s.a[1] - y0)), (_r(s.b[0] - x0), _r(s.b[1] - y0)), s.t) for s in segs]
+    return segs, x0, y0
+
+
+def _web_list(segs: list[Segment]) -> list[dict]:
+    return [{"t": s.t, "l": _r(_end(s) - _start(s) + _joint_extension(s, s.a, segs) + _joint_extension(s, s.b, segs))}
+            for s in segs if _vertical(s)]
+
+
+def wall_webs(segments_plan: list[Segment], axis_angle: float) -> list[dict]:
+    """The walls along local 2 ({t, l}, cm) that `build_wall` records in `Wall.webs`, without placing any bar:
+    they depend on the geometry only, so a check on the web steel can discard a layout before it is built."""
+    return _web_list(_normalised(segments_plan, axis_angle)[0])
+
+
+def build_wall(segments_plan: list[Segment], axis_angle: float, fc_mpa: float, fy_kg_cm2: float,
+               layout: Layout) -> Wall:
+    """Section in cm with its origin at the lower-left corner of the outline."""
+    segs, x0, y0 = _normalised(segments_plan, axis_angle)
     rects = [{k: _r(v) for k, v in r.items()} for r in disjoint(rectangles(segs))]
     webs = {(_line(s), s.t) for s in segs if _vertical(s)}  # walls along local 2 resist V2
-    web_list = [{"t": s.t, "l": _r(_end(s) - _start(s) + _joint_extension(s, s.a, segs) + _joint_extension(s, s.b, segs))}
-                for s in segs if _vertical(s)]
     return Wall(rects=rects, bars=place_bars(segs, layout), polygon=outline(rects), cores=core_zones(segs, layout),
                 material={"fc": round(fc_mpa * KG_CM2_PER_MPA, 1), "fy": fy_kg_cm2},
-                web=next(iter(webs))[1] if len(webs) == 1 else None, webs=web_list,
+                web=next(iter(webs))[1] if len(webs) == 1 else None, webs=_web_list(segs),
                 placement={"axis_angle_deg": axis_angle, "offset_cm": [_r(x0), _r(y0)]})
 
 

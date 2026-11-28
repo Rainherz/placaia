@@ -1,0 +1,468 @@
+{
+ "base_m": 0.0,
+ "base_story": "N1",
+ "complete": true,
+ "delta_u_cm": 12.393,
+ "forces": "<OUT>\\PX_forces.csv",
+ "forces_sha256": "eac5906527e79a77b96b3d528590fd0c1466f54fb14b7df2fdc23bb8e523be24",
+ "found": true,
+ "groups": [
+  {
+   "biaxial_demand_capacity": {
+    "as_exported": 0.9337275159128166,
+    "inverted": 0.9337275159128162
+   },
+   "biaxial_ok": true,
+   "biaxial_out_of_range": false,
+   "boundary_needed_cm": 142.06936551975437,
+   "core_details": [
+    {
+     "core": 0,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 1,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 2,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 3,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 4,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 5,
+     "detail": "special",
+     "s": 7.5
+    }
+   ],
+   "cores_failing_hx": [],
+   "cores_needing_closer_bars": [],
+   "dxf": "<OUT>\\PX_N1-N2.dxf",
+   "flexure_ok": true,
+   "found": true,
+   "layout": {
+    "core_bar": "1\"",
+    "core_layers": 2,
+    "core_length": 150,
+    "core_spacing": 10,
+    "cover": 6.0,
+    "web_bar": "3/8\"",
+    "web_spacing": 20
+   },
+   "max_demand_capacity": {
+    "as_exported": 0.9326541185105466,
+    "inverted": 0.9326541185105467
+   },
+   "memoria": "<OUT>\\memoria_PX_N1-N2.xlsx",
+   "section": "<OUT>\\PX_N1-N2.json",
+   "shear": [
+    {
+     "amplification": 1.5323542011382836,
+     "amplified": true,
+     "bar": "3/8\"",
+     "ok": true,
+     "rho_h": 0.004543999999999999,
+     "rho_h_min": 0.0025,
+     "rho_v": 0.0028399999999999996,
+     "rho_v_min": 0.0025,
+     "spacing": 12.5,
+     "story": "N1",
+     "vu": 415.3292826765204,
+     "vu_threshold": 85.34733739256312,
+     "web_ok": true
+    },
+    {
+     "amplification": 1.5323542011382836,
+     "amplified": true,
+     "bar": "3/8\"",
+     "ok": true,
+     "rho_h": 0.0032457142857142854,
+     "rho_h_min": 0.0025,
+     "rho_v": 0.0028399999999999996,
+     "rho_v_min": 0.0025,
+     "spacing": 17.5,
+     "story": "N2",
+     "vu": 363.41312234195533,
+     "vu_threshold": 85.34733739256312,
+     "web_ok": true
+    }
+   ],
+   "shear_note": null,
+   "shear_ok": true,
+   "steel": {
+    "concrete_m3": 14.512500000000001,
+    "confinement_kg": 1669.776012,
+    "confinement_ordinary_kg": 0.0,
+    "confinement_special_kg": 1669.776012,
+    "horizontal_kg": 455.35495000000003,
+    "kg_per_m3": 456.25216159173135,
+    "longitudinal_kg": 4180.925700000001,
+    "net_kg": 6306.056662000001,
+    "total_kg": 6621.359495100001
+   },
+   "stories": [
+    "N1",
+    "N2"
+   ],
+   "title": "PLACA PX (1er @ 2do NIVEL)",
+   "web_layouts_rejected": 40
+  },
+  {
+   "biaxial_demand_capacity": {
+    "as_exported": 0.989272000273078,
+    "inverted": 0.98927200027308
+   },
+   "biaxial_ok": true,
+   "biaxial_out_of_range": false,
+   "boundary_needed_cm": 109.41978373883873,
+   "core_details": [
+    {
+     "core": 0,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 1,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 2,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 3,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 4,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 5,
+     "detail": "special",
+     "s": 7.5
+    }
+   ],
+   "cores_failing_hx": [],
+   "cores_needing_closer_bars": [],
+   "dxf": "<OUT>\\PX_N3-N4.dxf",
+   "flexure_ok": true,
+   "found": true,
+   "layout": {
+    "core_bar": "3/4\"",
+    "core_layers": 2,
+    "core_length": 110,
+    "core_spacing": 10,
+    "cover": 6.0,
+    "web_bar": "3/8\"",
+    "web_spacing": 20
+   },
+   "max_demand_capacity": {
+    "as_exported": 0.9886058015838481,
+    "inverted": 0.9886058015838479
+   },
+   "memoria": "<OUT>\\memoria_PX_N3-N4.xlsx",
+   "section": "<OUT>\\PX_N3-N4.json",
+   "shear": [
+    {
+     "amplification": 1.5323542011382836,
+     "amplified": true,
+     "bar": "3/8\"",
+     "ok": true,
+     "rho_h": 0.002524444444444444,
+     "rho_h_min": 0.0025,
+     "rho_v": 0.0028399999999999996,
+     "rho_v_min": 0.0025,
+     "spacing": 22.5,
+     "story": "N3",
+     "vu": 311.49696200739027,
+     "vu_threshold": 85.34733739256312,
+     "web_ok": true
+    },
+    {
+     "amplification": 1.5323542011382836,
+     "amplified": true,
+     "bar": "3/8\"",
+     "ok": true,
+     "rho_h": 0.002524444444444444,
+     "rho_h_min": 0.0025,
+     "rho_v": 0.0028399999999999996,
+     "rho_v_min": 0.0025,
+     "spacing": 22.5,
+     "story": "N4",
+     "vu": 259.58080167282526,
+     "vu_threshold": 85.34733739256312,
+     "web_ok": true
+    }
+   ],
+   "shear_note": null,
+   "shear_ok": true,
+   "steel": {
+    "concrete_m3": 14.512500000000001,
+    "confinement_kg": 1230.3612720000003,
+    "confinement_ordinary_kg": 0.0,
+    "confinement_special_kg": 1230.3612720000003,
+    "horizontal_kg": 299.57562500000006,
+    "kg_per_m3": 243.52387161757107,
+    "longitudinal_kg": 1835.9109000000003,
+    "net_kg": 3365.8477970000004,
+    "total_kg": 3534.1401868500006
+   },
+   "stories": [
+    "N3",
+    "N4"
+   ],
+   "title": "PLACA PX (3er @ 4to NIVEL)",
+   "web_layouts_rejected": 120
+  },
+  {
+   "biaxial_demand_capacity": {
+    "as_exported": 0.9977226955828187,
+    "inverted": 0.9977226955828183
+   },
+   "biaxial_ok": true,
+   "biaxial_out_of_range": false,
+   "boundary_needed_cm": 65.07260532599759,
+   "core_details": [
+    {
+     "core": 0,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 1,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 2,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 3,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 4,
+     "detail": "special",
+     "s": 7.5
+    },
+    {
+     "core": 5,
+     "detail": "special",
+     "s": 7.5
+    }
+   ],
+   "cores_failing_hx": [],
+   "cores_needing_closer_bars": [],
+   "dxf": "<OUT>\\PX_N5-N8.dxf",
+   "flexure_ok": true,
+   "found": true,
+   "layout": {
+    "core_bar": "5/8\"",
+    "core_layers": 2,
+    "core_length": 70,
+    "core_spacing": 17.5,
+    "cover": 6.0,
+    "web_bar": "3/8\"",
+    "web_spacing": 17.5
+   },
+   "max_demand_capacity": {
+    "as_exported": 0.996106051190674,
+    "inverted": 0.9961060511906745
+   },
+   "memoria": "<OUT>\\memoria_PX_N5-N8.xlsx",
+   "section": "<OUT>\\PX_N5-N8.json",
+   "shear": [
+    {
+     "amplification": 1.0,
+     "amplified": false,
+     "bar": "3/8\"",
+     "ok": true,
+     "rho_h": 0.002524444444444444,
+     "rho_h_min": 0.0025,
+     "rho_v": 0.0032457142857142854,
+     "rho_v_min": 0.0025,
+     "spacing": 22.5,
+     "story": "N5",
+     "vu": 135.52,
+     "vu_threshold": 85.34733739256312,
+     "web_ok": true
+    },
+    {
+     "amplification": 1.0,
+     "amplified": false,
+     "bar": "3/8\"",
+     "ok": true,
+     "rho_h": 0.002524444444444444,
+     "rho_h_min": 0.0025,
+     "rho_v": 0.0032457142857142854,
+     "rho_v_min": 0.0025,
+     "spacing": 22.5,
+     "story": "N6",
+     "vu": 101.64,
+     "vu_threshold": 85.34733739256312,
+     "web_ok": true
+    },
+    {
+     "amplification": 1.0,
+     "amplified": false,
+     "bar": "3/8\"",
+     "ok": true,
+     "rho_h": 0.0020654545454545452,
+     "rho_h_min": 0.002,
+     "rho_v": 0.0032457142857142854,
+     "rho_v_min": 0.0015,
+     "spacing": 27.5,
+     "story": "N7",
+     "vu": 67.76,
+     "vu_threshold": 85.34733739256312,
+     "web_ok": true
+    },
+    {
+     "amplification": 1.0,
+     "amplified": false,
+     "bar": "3/8\"",
+     "ok": true,
+     "rho_h": 0.0020654545454545452,
+     "rho_h_min": 0.002,
+     "rho_v": 0.0032457142857142854,
+     "rho_v_min": 0.0015,
+     "spacing": 27.5,
+     "story": "N8",
+     "vu": 33.88,
+     "vu_threshold": 85.34733739256312,
+     "web_ok": true
+    }
+   ],
+   "shear_note": null,
+   "shear_ok": true,
+   "steel": {
+    "concrete_m3": 29.025000000000002,
+    "confinement_kg": 1207.387305,
+    "confinement_ordinary_kg": 0.0,
+    "confinement_special_kg": 1207.387305,
+    "horizontal_kg": 527.2531,
+    "kg_per_m3": 114.17891532299743,
+    "longitudinal_kg": 1421.5910400000002,
+    "net_kg": 3156.2314450000003,
+    "total_kg": 3314.0430172500005
+   },
+   "stories": [
+    "N5",
+    "N6",
+    "N7",
+    "N8"
+   ],
+   "title": "PLACA PX (5to @ 8vo NIVEL)",
+   "web_layouts_rejected": 200
+  }
+ ],
+ "hm_m": 21.6,
+ "levels_m": {
+  "N1": [
+   0.0,
+   2.7
+  ],
+  "N2": [
+   2.7,
+   5.4
+  ],
+  "N3": [
+   5.4,
+   8.1
+  ],
+  "N4": [
+   8.1,
+   10.8
+  ],
+  "N5": [
+   10.8,
+   13.5
+  ],
+  "N6": [
+   13.5,
+   16.2
+  ],
+  "N7": [
+   16.2,
+   18.9
+  ],
+  "N8": [
+   18.9,
+   21.6
+  ]
+ },
+ "pier": "PX",
+ "section_sha256": {
+  "PX_N1-N2.json": "20577e8ca44c3ef5eaed0855c07b3efcd2e810100c480f270b7ae9ffca1de891",
+  "PX_N3-N4.json": "65edb5f3e4fba17549bdafa909dfda9ccf0d98e1be389216d1bf869ed3aedc3f",
+  "PX_N5-N8.json": "6f1072c0f18a3098d922a59a57a90d5a180c49ea0753c69ac3f8906a5ba81ae2"
+ },
+ "seismic_case": "SDX",
+ "steel_total_kg": 13469.542699200003,
+ "stories": [
+  "N1",
+  "N2",
+  "N3",
+  "N4",
+  "N5",
+  "N6",
+  "N7",
+  "N8"
+ ],
+ "stories_m": {
+  "N1": [
+   0.0,
+   2.7
+  ],
+  "N2": [
+   2.7,
+   5.4
+  ],
+  "N3": [
+   5.4,
+   8.1
+  ],
+  "N4": [
+   8.1,
+   10.8
+  ],
+  "N5": [
+   10.8,
+   13.5
+  ],
+  "N6": [
+   13.5,
+   16.2
+  ],
+  "N7": [
+   16.2,
+   18.9
+  ],
+  "N8": [
+   18.9,
+   21.6
+  ]
+ },
+ "tie_bar": "3/8\"",
+ "two_stories_m": 10.8
+}

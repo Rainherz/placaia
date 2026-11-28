@@ -58,3 +58,25 @@ def group_stories(
     """
     data = {"heights": heights, "candidates": candidates, "feasible": feasible, "max_groups": max_groups}
     return json.loads(_core.group_stories(json.dumps(data)))
+
+
+def evaluate_many(
+    candidates: list[tuple[str, float, str]],
+    force_sets: list[list[dict]],
+    material: dict,
+    signs: Iterable[Sign] = ALL_SIGNS,
+) -> list[list[list[tuple[bool, float]]]]:
+    """Check every candidate against every set of force rows under every sign, in one parallel engine call.
+
+    `candidates` is [(id, cost, section_json)] with the section already serialised ({"rects", "bars"}), so a
+    section that is checked again (another story, a retry) is serialised once. Returns
+    `[candidate][force set][sign] -> (passes, max_demand_capacity)` in the order given, with the numbers
+    `core.verify` gives for that section, rows and sign. The engine builds each candidate's diagrams once for
+    all the sets and signs.
+    """
+    items = ",".join(f'{{"id":{json.dumps(i)},"cost":{c!r},"section":{s}}}' for i, c, s in candidates)
+    out = _core.evaluate_many(
+        f"[{items}]", json.dumps(force_sets), json.dumps(material), json.dumps(list(signs)),
+    )
+    return [[[(o["passes"], o["max_demand_capacity"]) for o in per_sign] for per_sign in per_set]
+            for per_set in json.loads(out)]

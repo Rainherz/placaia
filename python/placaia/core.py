@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+from collections import OrderedDict
+from collections.abc import Callable, Sequence
 from typing import Literal
 
 from . import _core
@@ -10,11 +13,47 @@ from .model import Wall
 
 Sign = Literal["as_exported", "inverted"]
 
+# Design memory. The engine is a pure function of its JSON arguments (and of the engine version, constant for
+# the process), so a result is stored under the SHA-256 of the arguments and returned again, as a fresh parse,
+# whenever the same section, material, forces and parameters come back: boundary / middle-layer / closer-bar
+# retries and the final per-sign checks of a group repeat many calls verbatim. Bounded, FIFO eviction; it only
+# ever skips recomputation, never changes a number, and has no persistence to invalidate.
+_MEMO: OrderedDict[tuple, str] = OrderedDict()
+_MEMO_MAX = 512
+
+
+def _digest(*parts: str) -> str:
+    h = hashlib.sha256()
+    for p in parts:
+        h.update(p.encode("utf-8"))
+        h.update(b"\x00")
+    return h.hexdigest()
+
+
+def _remember(key: tuple, value: str) -> None:
+    _MEMO[key] = value
+    while len(_MEMO) > _MEMO_MAX:
+        _MEMO.popitem(last=False)
+
+
+def _memoised(name: str, args: Sequence[str], compute: Callable[[], str]) -> dict:
+    key = (name, _digest(*args))
+    hit = _MEMO.get(key)
+    if hit is None:
+        hit = compute()
+        _remember(key, hit)
+    return json.loads(hit)
+
+
+def clear_memo() -> None:
+    """Forget every memoised engine result (tests, memory pressure)."""
+    _MEMO.clear()
+
 
 def verify(wall: Wall, forces: list[dict], sign: Sign = "as_exported") -> dict:
     """Check every ETABS pier-force row against the strong- and weak-axis diagrams."""
-    out = _core.verify(json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), sign)
-    return json.loads(out)
+    args = (json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), sign)
+    return _memoised("verify", args, lambda: _core.verify(*args))
 
 
 def interaction(wall: Wall, axis: Literal["strong", "weak"] = "strong") -> dict:
@@ -40,11 +79,9 @@ def web_check(**inputs) -> dict:
 
 def check_boundaries(wall: Wall, forces: list[dict], delta_u: float, hm: float, sign: Sign = "as_exported") -> list[dict]:
     """Boundary-element check at both wall ends. delta_u in cm, hm in m."""
-    out = _core.check_boundaries(
-        json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), sign,
-        json.dumps({"delta_u": delta_u, "hm": hm}),
-    )
-    return json.loads(out)
+    args = (json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), sign,
+            json.dumps({"delta_u": delta_u, "hm": hm}))
+    return _memoised("check_boundaries", args, lambda: _core.check_boundaries(*args))
 
 
 def design_confinement(**inputs) -> dict:
@@ -79,7 +116,42 @@ def takeoff(**inputs) -> dict:
 
 def check_biaxial(wall: Wall, forces: list[dict], sign: Sign = "as_exported", angles: int = 72) -> dict:
     """Biaxial P-M2-M3 check by placa-core: demand/capacity along the demand direction at Pu."""
-    out = _core.check_biaxial(json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), sign, angles)
+    return check_biaxial_signs(wall, forces, (sign,), angles)[sign]
+
+
+def check_biaxial_signs(wall: Wall, forces: list[dict], signs: Sequence[Sign] = ("as_exported", "inverted"),
+                        angles: int = 72) -> dict[str, dict]:
+    """`check_biaxial` for several sign conventions with one engine call: the contour at each Pu does not depend
+    on the sign, so it is built once. Each sign's result is the one a call for that sign alone gives and is
+    memoised, so asking for the signs one at a time afterwards is free."""
+    signs = tuple(dict.fromkeys(signs))
+    sec, mat, rows = json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces)
+    keys = {sg: ("check_biaxial", _digest(sec, mat, rows, sg, str(angles))) for sg in signs}
+    found = {sg: _MEMO[keys[sg]] for sg in signs if keys[sg] in _MEMO}  # read before inserting: eviction is FIFO
+    missing = [sg for sg in signs if sg not in found]
+    if missing:
+        out = json.loads(_core.check_biaxial_signs(sec, mat, rows, json.dumps(missing), angles))
+        for sg, result in zip(missing, out):
+            found[sg] = json.dumps(result)
+            _remember(keys[sg], found[sg])
+    return {sg: json.loads(found[sg]) for sg in signs}
+
+
+def biaxial_first_failure(wall: Wall, forces: list[dict], signs: Sequence[Sign] = ("as_exported", "inverted"),
+                          angles: int = 72) -> int | None:
+    """Index in `forces` of the first row that fails the biaxial check under any of `signs`, or None when every row
+    passes: the verdict of `check_biaxial` without computing the rows after the first failure. For screening many
+    candidate sections; put the rows most likely to fail first."""
+    return _core.biaxial_first_failure(
+        json.dumps(wall.section()), json.dumps(wall.material), json.dumps(forces), json.dumps(list(signs)), angles)
+
+
+def biaxial_first_failures(sections: Sequence[str], material: dict, forces: list[dict],
+                           signs: Sequence[Sign] = ("as_exported", "inverted"), angles: int = 72) -> list[int | None]:
+    """`biaxial_first_failure` for several sections (each given as its section JSON) against the same rows, in one
+    parallel engine call: one entry per section, in order."""
+    out = _core.biaxial_first_failures(
+        "[" + ",".join(sections) + "]", json.dumps(material), json.dumps(forces), json.dumps(list(signs)), angles)
     return json.loads(out)
 
 

@@ -187,6 +187,62 @@ fn check_biaxial(
     ))
 }
 
+/// Biaxial check of every pier-force row for several sign conventions in one call: the contour at each Pu
+/// is built once and shared by the signs. Returns a JSON list of verifications in the order of `signs`.
+#[pyfunction]
+fn check_biaxial_signs(
+    py: Python<'_>,
+    section: &str,
+    material: &str,
+    forces: &str,
+    signs: &str,
+    angles: usize,
+) -> PyResult<String> {
+    let sec: Section = parse("section", section)?;
+    let mat: Material = parse("material", material)?;
+    let forces: Vec<PierForce> = parse("pier forces", forces)?;
+    let signs: Vec<SignConvention> = parse("sign conventions", signs)?;
+    let out = py.detach(|| placa_core::biaxial::check_biaxial_signs(&sec, &mat, &forces, &signs, angles));
+    dump(&out)
+}
+
+/// Index of the first pier-force row (in the order given) that fails the biaxial check under any of `signs`, or
+/// `None` when all pass: a cheap screen for many candidate sections (see `placa_core::biaxial::first_failing_row`).
+#[pyfunction]
+fn biaxial_first_failure(
+    py: Python<'_>,
+    section: &str,
+    material: &str,
+    forces: &str,
+    signs: &str,
+    angles: usize,
+) -> PyResult<Option<usize>> {
+    let sec: Section = parse("section", section)?;
+    let mat: Material = parse("material", material)?;
+    let forces: Vec<PierForce> = parse("pier forces", forces)?;
+    let signs: Vec<SignConvention> = parse("sign conventions", signs)?;
+    Ok(py.detach(|| placa_core::biaxial::first_failing_row(&sec, &mat, &forces, &signs, angles)))
+}
+
+/// [`biaxial_first_failure`] for a JSON list of sections: a JSON list with the first failing row index (or null)
+/// of each one, screened in parallel.
+#[pyfunction]
+fn biaxial_first_failures(
+    py: Python<'_>,
+    sections: &str,
+    material: &str,
+    forces: &str,
+    signs: &str,
+    angles: usize,
+) -> PyResult<String> {
+    let secs: Vec<Section> = parse("sections", sections)?;
+    let mat: Material = parse("material", material)?;
+    let forces: Vec<PierForce> = parse("pier forces", forces)?;
+    let signs: Vec<SignConvention> = parse("sign conventions", signs)?;
+    let out = py.detach(|| placa_core::biaxial::first_failing_rows(&secs, &mat, &forces, &signs, angles));
+    dump(&out)
+}
+
 /// Simply supported beam under a uniform load, solved by the stiffness method; `input_json`
 /// follows placa_core::beam::SimpleInput.
 #[pyfunction]
@@ -244,6 +300,9 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(takeoff, m)?)?;
     m.add_function(wrap_pyfunction!(dynamic_shear_check, m)?)?;
     m.add_function(wrap_pyfunction!(check_biaxial, m)?)?;
+    m.add_function(wrap_pyfunction!(check_biaxial_signs, m)?)?;
+    m.add_function(wrap_pyfunction!(biaxial_first_failure, m)?)?;
+    m.add_function(wrap_pyfunction!(biaxial_first_failures, m)?)?;
     m.add_function(wrap_pyfunction!(predim_slab, m)?)?;
     m.add_function(wrap_pyfunction!(predim_beam, m)?)?;
     m.add_function(wrap_pyfunction!(predim_wall, m)?)?;
