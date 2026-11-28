@@ -84,8 +84,15 @@ describe("guided flow", () => {
     expect(screen.getByRole("button", { name: "Calcular corte" })).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Elementos de borde" }));
     expect(screen.getByRole("button", { name: "Verificar bordes" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: "Asistente IA" }));
+    expect(screen.queryByRole("tab", { name: /Asistente/ })).toBeNull(); // the assistant is a side panel, not a tab
+    const toggle = screen.getByRole("button", { name: /Asistente IA/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByLabelText(/Clave de API/)).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByLabelText(/Clave de API/)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Cambiar signo/ }));
     expect(step(/Signo de M/).getAttribute("aria-current")).toBe("step");

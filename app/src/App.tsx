@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import * as api from "./api";
 import type { ModelData, ToolEvent, Turn } from "./assistant";
+import { AssistantDrawer } from "./components/AssistantDrawer";
 import { AssistantPanel } from "./components/AssistantPanel";
 import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
@@ -15,15 +16,16 @@ import type { Analysis, Axis, BoundaryParams, Project, ShearParams, Sign } from 
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
-type Check = "flexure" | "shear" | "boundary" | "assistant";
+type Check = "flexure" | "shear" | "boundary";
 const CHECKS: { id: Check; label: string }[] = [
   { id: "flexure", label: "Flexocompresión" },
   { id: "shear", label: "Corte" },
   { id: "boundary", label: "Elementos de borde" },
-  { id: "assistant", label: "Asistente IA" },
 ];
 
 const KEY_STORE = "placaia.anthropic-key";
+const CHAT_STORE = "placaia.chat-open";
+const readChatOpen = () => { try { return localStorage.getItem(CHAT_STORE) === "1"; } catch { return false; } };
 const readKey = () => { try { return localStorage.getItem(KEY_STORE) ?? ""; } catch { return ""; } };
 const writeKey = (k: string) => { try { if (k) localStorage.setItem(KEY_STORE, k); else localStorage.removeItem(KEY_STORE); } catch { /* private mode */ } };
 
@@ -43,6 +45,11 @@ export default function App() {
   const [apiKey, setApiKey] = useState(readKey);
   const [modelData, setModelData] = useState<ModelData>({});
   const [chat, setChat] = useState<Turn[]>([]);
+  const [chatOpen, setChatOpen] = useState(readChatOpen);
+  const toggleChat = () => setChatOpen((o) => {
+    try { localStorage.setItem(CHAT_STORE, o ? "0" : "1"); } catch { /* private mode */ }
+    return !o;
+  });
 
   const reachable = useMemo(() => {
     const s = new Set<StepId>(["files"]);
@@ -138,7 +145,7 @@ export default function App() {
   }, [step, sign]);
 
   return (
-    <div className="sheet">
+    <div className={`sheet${step === "results" ? " sheet-fit" : ""}`}>
       <header className="toolbar">
         <div className="brand">Placa<span>IA</span></div>
         <Stepper current={step} reachable={reachable} onGo={setStep} />
@@ -170,82 +177,81 @@ export default function App() {
       )}
 
       {step === "results" && project && sign && (
-        <main className="board">
-          <section className="panel panel-section">
-            <div className="panel-head">
-              <h2>Sección <small>planta · cm</small></h2>
-              <span className="sign-chip">
-                Signo de M: <b>{SIGN_LABEL[sign]}</b>
-                <button className="link" onClick={() => setStep("sign")}>Cambiar signo</button>
-                {api.desktop && !demo ? (
-                  <button className="link" onClick={exportDxf}>Exportar DXF</button>
-                ) : (
-                  <span className="muted" title="Disponible en la app de escritorio con tus archivos">Exportar DXF (escritorio)</span>
-                )}
-              </span>
-            </div>
-            <SectionView wall={project.wall} />
-          </section>
+        <div className="workspace" data-chat={chatOpen ? "open" : "closed"}>
+          <main className="board">
+            {analysis && (
+              <TitleBlock name={project.name} summary={analysis.summary} sign={sign} fc={project.wall.material.fc} />
+            )}
 
-          {analysis && (
-            <TitleBlock name={project.name} summary={analysis.summary} sign={sign} fc={project.wall.material.fc} />
-          )}
-
-          <div className="checks" role="tablist" aria-label="Verificación">
-            {CHECKS.map((c) => (
-              <button key={c.id} role="tab" aria-selected={check === c.id} onClick={() => setCheck(c.id)}>{c.label}</button>
-            ))}
-          </div>
-
-          {check === "shear" && (
-            <section className="panel panel-wide" role="tabpanel" aria-label="Corte">
-              <h2>Corte en el plano <small>E.060 · φ 0.85</small></h2>
-              <ShearPanel key={`${sign}-${demo}`} stories={stories} initial={example?.shear ?? null} locked={demo} onRun={runShear} />
-            </section>
-          )}
-
-          {check === "boundary" && (
-            <section className="panel panel-wide" role="tabpanel" aria-label="Elementos de borde">
-              <h2>Elementos de borde <small>E.060 21.9.7</small></h2>
-              <BoundaryPanel key={`${sign}-${demo}`} stories={stories} fc={project.wall.material.fc} initial={example?.boundary ?? null} locked={demo} onRun={runBoundary} />
-            </section>
-          )}
-
-          {check === "assistant" && (
-            <section className="panel panel-wide" role="tabpanel" aria-label="Asistente IA">
-              <h2>Asistente de diseño <small>Claude · las cifras vienen del motor</small></h2>
-              <AssistantPanel
-                hasKey={apiKey !== ""}
-                onSaveKey={(k) => { writeKey(k); setApiKey(k); }}
-                onForgetKey={() => { writeKey(""); setApiKey(""); }}
-                onAsk={askAssistant}
-              />
-            </section>
-          )}
-
-          {check === "flexure" && (<>
-          <section className="panel panel-table">
-            <h2>Combinaciones <small>{project.forces.length} de ETABS</small></h2>
-            {analysis && <CombosTable rows={analysis.checks} />}
-          </section>
-
-          <section className="panel panel-chart">
-            <div className="panel-head">
-              <h2>Diagrama de interacción <small>E.060 · φ</small></h2>
-              <div className="segmented small" role="group" aria-label="Eje">
-                <button aria-pressed={axis === "strong"} onClick={() => setAxis("strong")}>0° · M3</button>
-                <button aria-pressed={axis === "weak"} onClick={() => setAxis("weak")}>90° · M2</button>
+            <section className="panel panel-section">
+              <div className="panel-head">
+                <h2>Sección <small>planta · cm</small></h2>
+                <span className="sign-chip">
+                  Signo de M: <b>{SIGN_LABEL[sign]}</b>
+                  <button className="link" onClick={() => setStep("sign")}>Cambiar signo</button>
+                  {api.desktop && !demo ? (
+                    <button className="link" onClick={exportDxf}>Exportar DXF</button>
+                  ) : (
+                    <span className="muted" title="Disponible en la app de escritorio con tus archivos">Exportar DXF (escritorio)</span>
+                  )}
+                </span>
               </div>
+              <SectionView wall={project.wall} />
+            </section>
+
+            <section className="panel panel-chart">
+              <div className="panel-head">
+                <h2>Diagrama de interacción <small>E.060 · φ</small></h2>
+                <div className="segmented small" role="group" aria-label="Eje">
+                  <button aria-pressed={axis === "strong"} onClick={() => setAxis("strong")}>0° · M3</button>
+                  <button aria-pressed={axis === "weak"} onClick={() => setAxis("weak")}>90° · M2</button>
+                </div>
+              </div>
+              {analysis && <InteractionChart diagram={analysis[axis]} rows={analysis.checks} axis={axis} />}
+              <p className="chart-key">
+                <span className="k k-design" />Diseño φPn–φMn
+                <span className="k k-nominal" />Nominal
+                <span className="k k-fail" />Fuera del diagrama
+              </p>
+            </section>
+
+            <div className="checks" role="tablist" aria-label="Verificación">
+              {CHECKS.map((c) => (
+                <button key={c.id} role="tab" aria-selected={check === c.id} onClick={() => setCheck(c.id)}>{c.label}</button>
+              ))}
             </div>
-            {analysis && <InteractionChart diagram={analysis[axis]} rows={analysis.checks} axis={axis} />}
-            <p className="chart-key">
-              <span className="k k-design" />Diseño φPn–φMn
-              <span className="k k-nominal" />Nominal
-              <span className="k k-fail" />Fuera del diagrama
-            </p>
-          </section>
-          </>)}
-        </main>
+
+            <section className="panel panel-work" role="tabpanel" aria-label={CHECKS.find((c) => c.id === check)?.label}>
+              {check === "flexure" && (
+                <>
+                  <h2>Combinaciones <small>{project.forces.length} de ETABS</small></h2>
+                  {analysis && <CombosTable rows={analysis.checks} />}
+                </>
+              )}
+              {check === "shear" && (
+                <>
+                  <h2>Corte en el plano <small>E.060 · φ 0.85</small></h2>
+                  <ShearPanel key={`${sign}-${demo}`} stories={stories} initial={example?.shear ?? null} locked={demo} onRun={runShear} />
+                </>
+              )}
+              {check === "boundary" && (
+                <>
+                  <h2>Elementos de borde <small>E.060 21.9.7</small></h2>
+                  <BoundaryPanel key={`${sign}-${demo}`} stories={stories} fc={project.wall.material.fc} initial={example?.boundary ?? null} locked={demo} onRun={runBoundary} />
+                </>
+              )}
+            </section>
+          </main>
+
+          <AssistantDrawer open={chatOpen} onToggle={toggleChat}>
+            <AssistantPanel
+              hasKey={apiKey !== ""}
+              onSaveKey={(k) => { writeKey(k); setApiKey(k); }}
+              onForgetKey={() => { writeKey(""); setApiKey(""); }}
+              onAsk={askAssistant}
+            />
+          </AssistantDrawer>
+        </div>
       )}
     </div>
   );
