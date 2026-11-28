@@ -66,6 +66,8 @@ vi.mock("./api", () => ({
   etabsCliSet: vi.fn(),
   etabsStatus: vi.fn(async () => status),
   etabsDisplacement: vi.fn(),
+  etabsLastUsed: vi.fn(async () => null),
+  etabsSaveLastUsed: vi.fn(async () => {}),
   etabsDesign: () => etabsDesign(),
 }));
 

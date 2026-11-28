@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
-  CliInfo, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsGroup, EtabsPier, EtabsStatus, MuaCriterion, Sign,
+  CliInfo, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsGroup, EtabsPier, EtabsStatus, LastUsed, MuaCriterion,
+  SeismicCase, Sign, Suggested, SuggestedPier,
 } from "../types";
 
 /** What this step needs from the backend; the app wires it to the Rust commands. */
@@ -11,6 +12,9 @@ export interface EtabsEngine {
   displacement: (pier: string, cases: string[]) => Promise<EtabsDisplacement>;
   design: (request: EtabsDesignRequest) => Promise<EtabsDesign>;
   pickFolder: () => Promise<string | null>;
+  /** R and the δu factor last designed with this model file, to offer back (to confirm). */
+  lastUsed: (model: string) => Promise<LastUsed | null>;
+  saveLastUsed: (model: string, used: LastUsed) => Promise<void>;
 }
 
 /** A group the engineer wants to review in the verification flow, with what produced it. */
@@ -38,6 +42,37 @@ function Ratios({ values }: { values: Partial<Record<Sign, number>> }) {
       ))}
     </>
   );
+}
+
+const DETECTED = "Detectado de ETABS";
+const LAST_USED_NOTE = "Último valor usado en este modelo: confirma que sigue vigente.";
+
+const pierLabel = (name: string, p: SuggestedPier | undefined) =>
+  !p ? name : `${name} · ${p.from_story === p.to_story ? p.from_story : `${p.from_story}-${p.to_story}`}`;
+
+const caseLabel = (c: SeismicCase) => (c.direction ? `${c.name} (${c.direction})` : c.name);
+
+/** One line about the spectrum behind a case; null when ETABS gave nothing to say. */
+function spectrumNote(c: SeismicCase): string | null {
+  const sp = c.spectrum;
+  if (!sp) return null;
+  if (sp.plateau_g === null) return `${c.name}: espectro «${sp.function}» (no es una función de usuario): revisa su Sa en ETABS.`;
+  return `${c.name}: espectro de usuario «${sp.function}», meseta ${num(sp.plateau_g, 4)} g (máximo × factor de escala): compárala con ZUCS/R.`;
+}
+
+/** What still stops the engineer from designing, in the order of the form. */
+function missingParts(f: {
+  r: number; factor: number; rConfirmed: boolean; factorConfirmed: boolean; combos: number; cases: number; folder: boolean;
+}): string[] {
+  const write = [f.r >= 1 ? null : "R", f.factor > 0 ? null : "el factor de δu"].filter(Boolean);
+  const confirm = [f.r >= 1 && !f.rConfirmed ? "R" : null, f.factor > 0 && !f.factorConfirmed ? "el factor de δu" : null].filter(Boolean);
+  return [
+    write.length ? `escribir ${write.join(" y ")}` : null,
+    confirm.length ? `confirmar ${confirm.join(" y ")}` : null,
+    f.combos === 0 ? "elegir al menos una combinación" : null,
+    f.cases === 0 ? "indicar los casos sísmicos" : null,
+    f.folder ? null : "elegir la carpeta de salida",
+  ].filter((x): x is string => x !== null);
 }
 
 function groupName(g: EtabsGroup) {
@@ -129,18 +164,25 @@ export function EtabsStep({ desktop, engine, onOpen }: {
   const [reading, setReading] = useState(false);
   const [r, setR] = useState("");
   const [factor, setFactor] = useState("");
+  // R and the δu factor come back from the last design as suggestions: the engineer confirms them (or types their own).
+  const [rConfirmed, setRConfirmed] = useState(false);
+  const [factorConfirmed, setFactorConfirmed] = useState(false);
   const [combos, setCombos] = useState<string[]>([]);
   const [seismic, setSeismic] = useState("");
   const [signChoice, setSignChoice] = useState<Sign | "both">("both");
   const [mua, setMua] = useState<MuaCriterion>("base");
   const [pier, setPier] = useState(ALL);
   const [folder, setFolder] = useState<string | null>(null);
+  const [folderDetected, setFolderDetected] = useState(false);
   const [busy, setBusy] = useState(false);
   const [design, setDesign] = useState<{ result: EtabsDesign; request: EtabsDesignRequest } | null>(null);
   const [preview, setPreview] = useState<EtabsDisplacement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cli, setCli] = useState<CliInfo | null>(null);
   const [cliPath, setCliPath] = useState("");
+  const loadedModel = useRef<string | null>(null); // the model file the form was last filled for
+  const touched = useRef(new Set<string>()); // fields the engineer has set: a new read never overwrites them
+  const touch = (field: string) => touched.current.add(field);
 
   useEffect(() => {
     if (!desktop) return;
@@ -152,9 +194,21 @@ export function EtabsStep({ desktop, engine, onOpen }: {
     setError(null);
     try {
       const s = await engine.status();
+      let last: LastUsed | null = null;
+      try {
+        last = s.model ? await engine.lastUsed(s.model) : null;
+      } catch {
+        last = null; // remembering is a convenience: the form works without it
+      }
       setModel(s);
-      setCombos((c) => c.filter((x) => s.combos.includes(x)));
-      setPier((p) => (p === ALL || s.piers.includes(p) ? p : ALL));
+      if (loadedModel.current !== s.model) { // another model: start from a clean form
+        loadedModel.current = s.model;
+        touched.current = new Set();
+        setR(""); setFactor(""); setRConfirmed(false); setFactorConfirmed(false);
+        setCombos([]); setSeismic(""); setFolder(null); setFolderDetected(false);
+        setPier(ALL); setPreview(null); setDesign(null);
+      }
+      prefill(s, last);
     } catch (e) {
       setModel(null);
       setError(asText(e));
@@ -163,11 +217,34 @@ export function EtabsStep({ desktop, engine, onOpen }: {
     }
   };
 
-  const toggle = (c: string) => setCombos((cs) => (cs.includes(c) ? cs.filter((x) => x !== c) : [...cs, c]));
+  /** Fill every field the engineer has not set yet: what was detected in the model, then the last design's R and factor. */
+  const prefill = (s: EtabsStatus, last: LastUsed | null) => {
+    const sg = s.suggested ?? null;
+    const known = new Set(s.combos);
+    if (touched.current.has("combos")) setCombos((c) => c.filter((x) => known.has(x)));
+    else setCombos(sg ? sg.combos.filter((c) => c.selected && known.has(c.name)).map((c) => c.name) : []);
+    if (!touched.current.has("seismic") && sg && sg.seismic_cases.length > 0) setSeismic(sg.seismic_cases.map((c) => c.name).join(", "));
+    if (!touched.current.has("folder") && sg?.out_dir) { setFolder(sg.out_dir); setFolderDetected(true); }
+    if (!touched.current.has("r") && last?.r) { setR(String(last.r)); setRConfirmed(false); }
+    if (!touched.current.has("factor") && last?.drift_factor) { setFactor(String(last.drift_factor)); setFactorConfirmed(false); }
+    setPier((p) => (p === ALL || s.piers.includes(p) ? p : ALL));
+  };
+
+  const chooseCombos = (next: string[] | ((cs: string[]) => string[])) => { touch("combos"); setCombos(next); };
+  const toggle = (c: string) => chooseCombos((cs) => (cs.includes(c) ? cs.filter((x) => x !== c) : [...cs, c]));
   const cases = names(seismic);
   const rNum = Number(r);
   const factorNum = Number(factor);
-  const ready = model !== null && model.analysed && rNum >= 1 && factorNum > 0 && combos.length > 0 && cases.length > 0 && folder !== null;
+  const ready = model !== null && model.analysed && rNum >= 1 && factorNum > 0 && rConfirmed && factorConfirmed
+    && combos.length > 0 && cases.length > 0 && folder !== null;
+  const suggested: Suggested | null = model?.suggested ?? null;
+  const missing = missingParts({ r: rNum, factor: factorNum, rConfirmed, factorConfirmed, combos: combos.length, cases: cases.length, folder: folder !== null });
+  const comboNote = (name: string) => suggested?.combos.find((c) => c.name === name);
+  const detectedCombos = model && suggested ? suggested.combos.filter((c) => c.selected && model.combos.includes(c.name)).length : 0;
+  const pierRange = (name: string) => suggested?.piers.find((p) => p.pier === name);
+  const hasLastR = !rConfirmed && r !== "";
+  const hasLastFactor = !factorConfirmed && factor !== "";
+  const spectra = suggested?.seismic_cases.map(spectrumNote).filter((x): x is string => x !== null) ?? [];
 
   const request = (): EtabsDesignRequest => ({
     pier: pier === ALL ? null : pier,
@@ -187,6 +264,7 @@ export function EtabsStep({ desktop, engine, onOpen }: {
     setDesign(null);
     try {
       setDesign({ result: await engine.design(req), request: req });
+      if (model?.model) engine.saveLastUsed(model.model, { r: req.r, drift_factor: req.drift_factor }).catch(() => {});
     } catch (e) {
       setError(asText(e));
     } finally {
@@ -197,7 +275,7 @@ export function EtabsStep({ desktop, engine, onOpen }: {
   const chooseFolder = async () => {
     try {
       const path = await engine.pickFolder();
-      if (path) setFolder(path);
+      if (path) { touch("folder"); setFolder(path); setFolderDetected(false); }
     } catch (e) {
       setError(asText(e));
     }
@@ -226,14 +304,14 @@ export function EtabsStep({ desktop, engine, onOpen }: {
     <section className="step-page etabs-step">
       <h1>Diseña desde el modelo abierto en ETABS</h1>
       <p className="lede">
-        PlacaIA lee el modelo analizado que tienes abierto en ETABS, agrupa los pisos y propone el armado de cada placa con el
-        motor de cálculo. R, el factor de δu, las combinaciones y los casos sísmicos son tuyos: aquí no hay valores por defecto.
-        Nada se escribe en ETABS ni se aprueba sin tu firma.
+        PlacaIA lee el modelo analizado que tienes abierto en ETABS, propone las combinaciones y los casos sísmicos, agrupa los
+        pisos y calcula el armado de cada placa con el motor de cálculo. Todo lo detectado se puede cambiar; R y el factor de δu
+        los confirmas tú. Nada se escribe en ETABS ni se aprueba sin tu firma.
       </p>
       {!desktop && <p className="muted">Disponible en la app de escritorio, en un equipo con ETABS abierto.</p>}
 
       <div className="actions etabs-read">
-        <button className="primary" disabled={!desktop || reading} onClick={read}>{reading ? "Leyendo…" : "Leer modelo abierto"}</button>
+        <button className={model ? "file" : "primary"} disabled={!desktop || reading} onClick={read}>{reading ? "Leyendo…" : "Leer modelo abierto"}</button>
         {model && (
           <p className="slot-read etabs-model">
             <span className="strong">{model.model}</span>{model.version ? ` · ETABS ${model.version}` : ""} ·{" "}
@@ -247,38 +325,90 @@ export function EtabsStep({ desktop, engine, onOpen }: {
 
       {model && (
         <form className="etabs-form" onSubmit={(e) => { e.preventDefault(); if (ready && !busy) run(); }}>
+          {!suggested && (
+            <p className="note etabs-detect">Esta versión de placaia no propone valores del modelo: elige las combinaciones y los casos sísmicos a mano.</p>
+          )}
+          {suggested && suggested.warnings.length > 0 && (
+            <ul className="etabs-warnings muted">{suggested.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+          )}
           <div className="calc-form">
-            <label className="field">R
-              <input type="number" min="1" step="any" value={r} onChange={(e) => setR(e.target.value)} />
-            </label>
-            <label className="field">Factor de δu
-              <input type="number" min="0" step="any" value={factor} onChange={(e) => setFactor(e.target.value)} />
-            </label>
-            <label className="field">Casos sísmicos
-              <input type="text" className="wide" value={seismic} placeholder="p. ej. SDX, SDY" onChange={(e) => setSeismic(e.target.value)} />
-            </label>
+            <div className="etabs-cell">
+              <label className="field">R
+                <input type="number" min="1" step="any" value={r} onChange={(e) => { touch("r"); setRConfirmed(true); setR(e.target.value); }} />
+              </label>
+              {hasLastR && (
+                <span className="etabs-confirm">
+                  <button type="button" className="confirm-badge" aria-label="Confirmar R" onClick={() => { touch("r"); setRConfirmed(true); }}>confirmar</button>
+                  <span className="muted">{LAST_USED_NOTE}</span>
+                </span>
+              )}
+            </div>
+            <div className="etabs-cell">
+              <label className="field">Factor de δu
+                <input type="number" min="0" step="any" value={factor} onChange={(e) => { touch("factor"); setFactorConfirmed(true); setFactor(e.target.value); }} />
+              </label>
+              {hasLastFactor && (
+                <span className="etabs-confirm">
+                  <button type="button" className="confirm-badge" aria-label="Confirmar el factor de δu" onClick={() => { touch("factor"); setFactorConfirmed(true); }}>confirmar</button>
+                  <span className="muted">{LAST_USED_NOTE}</span>
+                </span>
+              )}
+            </div>
+            <div className="etabs-cell">
+              <label className="field">Casos sísmicos
+                <input type="text" className="wide" value={seismic} placeholder="p. ej. SDX, SDY" onChange={(e) => { touch("seismic"); setSeismic(e.target.value); }} />
+              </label>
+              {suggested && suggested.seismic_cases.length > 0 && (
+                <span className="muted etabs-note">{DETECTED}: casos de espectro de respuesta {suggested.seismic_cases.map(caseLabel).join(", ")}.</span>
+              )}
+              {suggested && suggested.seismic_cases.length === 0 && (
+                <span className="muted etabs-note">No se detectaron casos de espectro de respuesta: escribe los casos sísmicos a mano.</span>
+              )}
+            </div>
             <label className="field">Placa
               <select value={pier} onChange={(e) => { setPier(e.target.value); setPreview(null); }}>
                 <option value={ALL}>Todas las placas</option>
-                {model.piers.map((p) => <option key={p} value={p}>{p}</option>)}
+                {model.piers.map((p) => <option key={p} value={p}>{pierLabel(p, pierRange(p))}</option>)}
               </select>
             </label>
           </div>
+          {spectra.length > 0 && <ul className="muted etabs-spectra">{spectra.map((t) => <li key={t}>{t}</li>)}</ul>}
+          {!hasLastR && !hasLastFactor && r === "" && factor === "" && (
+            <p className="muted etabs-hint">R y el factor de δu no salen del modelo: escríbelos tú; PlacaIA los recordará para este modelo.</p>
+          )}
           <p className="muted etabs-hint">δu = factor × desplazamiento elástico del tope (el mayor entre los casos sísmicos, a lo largo de la placa).</p>
 
           <fieldset className="etabs-combos">
             <legend>Combinaciones de diseño</legend>
             <div className="etabs-combos-tools">
-              <button type="button" className="link" onClick={() => setCombos([...model.combos])}>Seleccionar todas</button>
-              <button type="button" className="link" onClick={() => setCombos([])}>Ninguna</button>
+              <button type="button" className="link" onClick={() => chooseCombos([...model.combos])}>Seleccionar todas</button>
+              <button type="button" className="link" onClick={() => chooseCombos([])}>Ninguna</button>
               <span className="muted">{combos.length} de {model.combos.length}</span>
             </div>
-            <div className="etabs-combo-list">
-              {model.combos.map((c) => (
-                <label key={c} className="check">
-                  <input type="checkbox" checked={combos.includes(c)} onChange={() => toggle(c)} />{c}
-                </label>
-              ))}
+            {model.combos.length === 0 && (
+              <p className="muted etabs-note">El modelo no tiene combinaciones de carga: créalas en ETABS y vuelve a leer el modelo.</p>
+            )}
+            {suggested && model.combos.length > 0 && suggested.combos.length === 0 && (
+              <p className="muted etabs-note">No se detectó ninguna combinación de diseño: elígelas a mano.</p>
+            )}
+            {suggested && detectedCombos > 0 && (
+              <p className="muted etabs-note">
+                {DETECTED}: {detectedCombos} de {model.combos.length} combinaciones (con sismo o de gravedad mayorada). Las envolventes,
+                de servicio y de viento quedan sin marcar; revisa el motivo de cada una.
+              </p>
+            )}
+            <div className={suggested ? "etabs-combo-list detailed" : "etabs-combo-list"}>
+              {model.combos.map((c, i) => {
+                const note = comboNote(c);
+                return (
+                  <div key={c} className="etabs-combo">
+                    <label className="check">
+                      <input type="checkbox" checked={combos.includes(c)} aria-describedby={note ? `combo-reason-${i}` : undefined} onChange={() => toggle(c)} />{c}
+                    </label>
+                    {note && <span id={`combo-reason-${i}`} className="muted etabs-reason">{note.reason}</span>}
+                  </div>
+                );
+              })}
             </div>
           </fieldset>
 
@@ -299,6 +429,7 @@ export function EtabsStep({ desktop, engine, onOpen }: {
             </label>
             <div className="field">Carpeta de salida
               <button type="button" className="file" onClick={chooseFolder}>{folder ?? "Elegir carpeta…"}</button>
+              {folderDetected && <span className="muted etabs-note">{DETECTED}: carpeta junto al modelo.</span>}
             </div>
           </div>
           <p className="muted etabs-hint">{MUA_NOTE[mua]}</p>
@@ -315,6 +446,9 @@ export function EtabsStep({ desktop, engine, onOpen }: {
             </span>
             <button className="primary" type="submit" disabled={!ready || busy}>{busy ? "Diseñando…" : "Diseñar"}</button>
           </div>
+          {!ready && !busy && missing.length > 0 && model.analysed && (
+            <p className="muted etabs-hint etabs-missing">Para diseñar falta {missing.join("; ")}.</p>
+          )}
         </form>
       )}
 

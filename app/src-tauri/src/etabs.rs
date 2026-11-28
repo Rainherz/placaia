@@ -14,6 +14,7 @@ use serde_json::Value;
 pub const CLI_ENV: &str = "PLACAIA_CLI";
 const SETTINGS_FILE: &str = "settings.json";
 const SETTING_KEY: &str = "placaia_cli";
+const LAST_USED_KEY: &str = "etabs_last_used";
 const DEFAULT_PROGRAM: &str = "placaia";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -67,20 +68,75 @@ fn read_setting(data_dir: &Path) -> Option<String> {
     doc.get(SETTING_KEY)?.as_str().map(str::to_string)
 }
 
-/// Save (or clear, with `None`/blank) the CLI path. Other keys of the settings file are kept.
-pub fn write_setting(data_dir: &Path, program: Option<&str>) -> Result<(), String> {
+/// Read the settings file, change it and write it back; keys the closure does not touch are kept.
+fn update_settings(data_dir: &Path, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
     let path = data_dir.join(SETTINGS_FILE);
     let mut doc: serde_json::Map<String, Value> = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    match program.map(str::trim).filter(|p| !p.is_empty()) {
-        Some(p) => doc.insert(SETTING_KEY.into(), Value::String(p.into())),
-        None => doc.remove(SETTING_KEY),
-    };
+    edit(&mut doc);
     std::fs::create_dir_all(data_dir).map_err(|e| format!("No se pudo guardar la configuración: {e}"))?;
     let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
     std::fs::write(&path, text).map_err(|e| format!("No se pudo guardar la configuración: {e}"))
+}
+
+/// Save (or clear, with `None`/blank) the CLI path. Other keys of the settings file are kept.
+pub fn write_setting(data_dir: &Path, program: Option<&str>) -> Result<(), String> {
+    update_settings(data_dir, |doc| {
+        match program.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p) => doc.insert(SETTING_KEY.into(), Value::String(p.into())),
+            None => doc.remove(SETTING_KEY),
+        };
+    })
+}
+
+// ---- last used values -------------------------------------------------------------------------
+
+/// What the engineer last designed a model with. R and the δu factor cannot be derived from the model,
+/// so the app offers these back, marked "confirmar": they are suggestions, never silent defaults.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastUsed {
+    pub r: Option<f64>,
+    pub drift_factor: Option<f64>,
+}
+
+/// One model file, however Windows spells its path (case, slash direction).
+fn model_key(model: &str) -> String {
+    model.trim().replace('\\', "/").to_lowercase()
+}
+
+pub fn read_last_used(data_dir: &Path, model: &str) -> Option<LastUsed> {
+    if model.trim().is_empty() {
+        return None;
+    }
+    let text = std::fs::read_to_string(data_dir.join(SETTINGS_FILE)).ok()?;
+    let doc: Value = serde_json::from_str(&text).ok()?;
+    let entry = doc.get(LAST_USED_KEY)?.get(model_key(model))?;
+    serde_json::from_value(entry.clone()).ok()
+}
+
+pub fn write_last_used(data_dir: &Path, model: &str, used: &LastUsed) -> Result<(), String> {
+    if model.trim().is_empty() {
+        return Err("El modelo no tiene archivo: no hay dónde recordar los valores.".into());
+    }
+    if used.r.is_none() && used.drift_factor.is_none() {
+        return Err("No hay valores que recordar.".into());
+    }
+    if used.r.is_some_and(|r| !r.is_finite() || r < 1.0) || used.drift_factor.is_some_and(|f| !f.is_finite() || f <= 0.0) {
+        return Err("R debe ser al menos 1 y el factor de δu mayor que 0.".into());
+    }
+    let value = serde_json::to_value(used).map_err(|e| e.to_string())?;
+    update_settings(data_dir, |doc| {
+        let entry = doc.entry(LAST_USED_KEY).or_insert_with(|| Value::Object(Default::default()));
+        if !entry.is_object() {
+            *entry = Value::Object(Default::default());
+        }
+        if let Some(models) = entry.as_object_mut() {
+            models.insert(model_key(model), value);
+        }
+    })
 }
 
 // ---- running the CLI -------------------------------------------------------------------------
@@ -174,6 +230,59 @@ pub struct EtabsStatus {
     /// Top-down, as ETABS lists them.
     pub stories: Vec<String>,
     pub combos: Vec<String>,
+    /// Hints read from the model; absent when the installed `placaia` predates them.
+    pub suggested: Option<Suggested>,
+}
+
+/// Read-only proposals the form is pre-filled with. The engineer confirms or changes every one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Suggested {
+    pub combos: Vec<SuggestedCombo>,
+    pub seismic_cases: Vec<SeismicCase>,
+    pub piers: Vec<SuggestedPier>,
+    /// A folder next to the model file for the results.
+    pub out_dir: Option<String>,
+    /// What could not be read from the model.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SuggestedCombo {
+    pub name: String,
+    pub selected: bool,
+    /// seismic | gravity | service | envelope | other
+    pub kind: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SeismicCase {
+    pub name: String,
+    pub direction: Option<String>,
+    pub spectrum: Option<Spectrum>,
+}
+
+/// The spectrum behind a response-spectrum case. `peak`/`plateau_g` exist only for user-defined functions.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spectrum {
+    pub function: String,
+    pub peak: Option<f64>,
+    pub scale_factor: Option<f64>,
+    /// Plateau Sa in g (peak × scale factor), for the engineer to compare with ZUCS/R.
+    pub plateau_g: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SuggestedPier {
+    pub pier: String,
+    pub from_story: String,
+    pub to_story: String,
+    pub stories: usize,
 }
 
 pub fn status(cli: &str) -> Result<EtabsStatus, String> {
@@ -503,6 +612,64 @@ mod tests {
         assert_eq!(s.stories, ["N3", "N2", "N1"]);
         assert_eq!(s.combos, ["Comb1", "Comb2"]);
         assert!(cli.calls().contains("status --json"), "{}", cli.calls());
+    }
+
+    const SUGGESTED_STATUS: &str = r#"{"model":"C:/obras/edificio.EDB","version":"22.1","analysed":true,
+        "piers":["P1"],"stories":["N2","N1"],"combos":["Comb1","Comb2"],
+        "suggested":{"combos":[{"name":"Comb1","selected":true,"kind":"gravity","reason":"Gravedad mayorada (factor máximo 1.7)."},
+                               {"name":"ENV","selected":false,"kind":"envelope","reason":"Envolvente."}],
+                     "seismic_cases":[{"name":"SX","direction":"X","spectrum":{"function":"ESPEC","peak":0.1125,"scale_factor":1.81,"plateau_g":2.0e-5}},
+                                      {"name":"SY","direction":null,"spectrum":null}],
+                     "piers":[{"pier":"P1","from_story":"N1","to_story":"N2","stories":2}],
+                     "out_dir":"C:/obras/PlacaIA","warnings":["aviso"]}}"#;
+
+    #[test]
+    fn status_carries_the_suggestions_read_from_the_model() {
+        let cli = FakeCli::ok("suggested", &SUGGESTED_STATUS.replace('\n', " "));
+        let sg = status(&cli.program).unwrap().suggested.expect("suggested block");
+        assert_eq!(sg.combos.len(), 2);
+        assert!(sg.combos[0].selected && sg.combos[0].kind == "gravity" && !sg.combos[1].selected);
+        assert_eq!(sg.seismic_cases[0].direction.as_deref(), Some("X"));
+        let sp = sg.seismic_cases[0].spectrum.as_ref().unwrap();
+        assert_eq!((sp.function.as_str(), sp.peak), ("ESPEC", Some(0.1125)));
+        assert!(sg.seismic_cases[1].spectrum.is_none());
+        assert_eq!((sg.piers[0].from_story.as_str(), sg.piers[0].stories), ("N1", 2));
+        assert_eq!(sg.out_dir.as_deref(), Some("C:/obras/PlacaIA"));
+        assert_eq!(sg.warnings, ["aviso"]);
+    }
+
+    #[test]
+    fn a_status_from_an_older_cli_has_no_suggestions() {
+        let cli = FakeCli::ok("old_status", STATUS);
+        assert!(status(&cli.program).unwrap().suggested.is_none());
+    }
+
+    #[test]
+    fn last_used_values_are_kept_per_model_file_next_to_the_cli_setting() {
+        let dir = std::env::temp_dir().join(format!("placaia_etabs_{}_lastused", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(read_last_used(&dir, "C:/obras/a.EDB"), None);
+        write_setting(&dir, Some("C:/herramientas/placaia.exe")).unwrap();
+        write_last_used(&dir, "C:/obras/a.EDB", &LastUsed { r: Some(4.86), drift_factor: Some(4.131) }).unwrap();
+        write_last_used(&dir, "C:/obras/b.EDB", &LastUsed { r: Some(6.0), drift_factor: None }).unwrap();
+        // The same file spelled differently (case, slashes) is the same model.
+        assert_eq!(read_last_used(&dir, r"c:\OBRAS\a.edb"),Some(LastUsed { r: Some(4.86), drift_factor: Some(4.131) }));
+        assert_eq!(read_last_used(&dir, "C:/obras/b.EDB").unwrap().r, Some(6.0));
+        assert_eq!(read_last_used(&dir, "C:/obras/c.EDB"), None);
+        assert_eq!(read_setting(&dir).as_deref(), Some("C:/herramientas/placaia.exe"), "the CLI setting survives");
+        write_setting(&dir, None).unwrap();
+        assert!(read_last_used(&dir, "C:/obras/a.EDB").is_some(), "clearing the CLI keeps the last-used values");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_used_ignores_a_blank_model_and_values_that_cannot_be_a_design() {
+        let dir = std::env::temp_dir().join(format!("placaia_etabs_{}_lastused_bad", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(write_last_used(&dir, "  ", &LastUsed { r: Some(4.0), drift_factor: None }).is_err());
+        assert!(write_last_used(&dir, "a.EDB", &LastUsed { r: Some(0.0), drift_factor: Some(-1.0) }).is_err());
+        assert_eq!(read_last_used(&dir, "a.EDB"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

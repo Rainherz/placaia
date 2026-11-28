@@ -42,6 +42,8 @@ const etabsEngine: EtabsEngine = {
   status: () => api.etabsStatus(),
   displacement: (pier, cases) => api.etabsDisplacement(pier, cases),
   design: (request) => api.etabsDesign(request),
+  lastUsed: (model) => api.etabsLastUsed(model),
+  saveLastUsed: (model, used) => api.etabsSaveLastUsed(model, used),
   pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
 };
 
