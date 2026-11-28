@@ -127,3 +127,33 @@ fn a_core_length_longer_than_half_the_wall_is_ignored() {
     let r = redesign_with(&sec, &mat, &forces, SignConvention::Inverted, &opts);
     assert!(r.steps.iter().all(|s| s.action != placa_core::redesign::Action::Reshape));
 }
+
+const ORDER: [&str; 6] = ["#3", "#4", "#5", "#6", "#8", "#11"];
+fn rank(d: &str) -> usize {
+    let code = match d { "3/8\"" => "#3", "1/2\"" => "#4", "5/8\"" => "#5", "3/4\"" => "#6", "1\"" => "#8", "1 3/8\"" => "#11", c => c };
+    ORDER.iter().position(|c| *c == code).unwrap()
+}
+
+#[test]
+fn a_minimum_core_bar_is_kept_and_reached() {
+    // as exported the low end has 3/4" and the high end 1"; ask 1" at least in both cores
+    use placa_core::redesign::{redesign_with, RedesignOptions};
+    let (sec, mat, forces) = p1a();
+    let r = redesign_with(&sec, &mat, &forces, SignConvention::Inverted,
+        &RedesignOptions { core_min_size: Some("1\"".into()), ..Default::default() });
+    for (b, z) in r.section.bars.iter().zip(&r.zones) {
+        if *z != Zone::Web { assert!(rank(&b.designation) >= rank("1\""), "{} in {:?}", b.designation, z); }
+    }
+    assert!(r.steps.iter().any(|s| s.reason.contains("mínimo")), "the raise is recorded");
+}
+
+#[test]
+fn no_bar_goes_above_the_maximum_asked() {
+    use placa_core::redesign::{redesign_with, RedesignOptions};
+    let (sec, mat, forces) = p1a();
+    let r = redesign_with(&sec, &mat, &forces, SignConvention::AsExported,
+        &RedesignOptions { max_size: Some("3/4\"".into()), ..Default::default() });
+    for s in &r.steps {
+        if s.action == Action::Upsize { for c in &s.changes { assert!(rank(&c.to) <= rank("3/4\""), "{:?}", c); } }
+    }
+}

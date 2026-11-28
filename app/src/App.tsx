@@ -21,7 +21,7 @@ import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
 import { TitleBlock } from "./components/TitleBlock";
-import { dcOf, type Proposal, type Revision, type RedesignOptions, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
+import { dcOf, type Proposal, type Revision, type RedesignOptions, type SizeLimits, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
@@ -93,6 +93,7 @@ export default function App() {
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [locks, setLocks] = useState<Zone[]>([]); // zones the engineer asked the engine to keep
   const [coreLength, setCoreLength] = useState<number | null>(null); // equal core length asked (cm)
+  const [sizes, setSizes] = useState<SizeLimits>({ min: null, max: null }); // bar sizes asked
   const [baseline, setBaseline] = useState<Analysis | null>(null); // analysis of the layout before the proposal
   const [showProposed, setShowProposed] = useState(true); // preview the pending proposal in the main view
   const [redesignBusy, setRedesignBusy] = useState(false);
@@ -259,6 +260,8 @@ export default function App() {
       locked={locks}
       coreLength={coreLength}
       onCoreLength={setCoreLength}
+      sizes={sizes}
+      onSizes={setSizes}
       busy={redesignBusy}
       failing={!!analysis && !analysis.summary.passes}
       onPropose={propose}
@@ -270,7 +273,7 @@ export default function App() {
   );
 
   // Any approval and proposal belong to one sign convention; changing it starts over.
-  useEffect(() => { setApproved(null); setProposal(null); setLocks([]); setCoreLength(null); setBaseline(null); }, [sign]);
+  useEffect(() => { setApproved(null); setProposal(null); setLocks([]); setCoreLength(null); setSizes({ min: null, max: null }); setBaseline(null); }, [sign]);
 
   // Engine layout revisions: propose, apply (the project takes the new bars) or go back.
   const redesignStep = async (work: () => Promise<void>) => {
@@ -288,7 +291,7 @@ export default function App() {
     return p;
   };
   const propose = () => redesignStep(async () => {
-    await requestProposal({ locked: locks, core_length_low: coreLength, core_length_high: coreLength });
+    await requestProposal({ locked: locks, core_length_low: coreLength, core_length_high: coreLength, core_min_size: sizes.min, max_size: sizes.max });
   });
   const toggleLock = (z: Zone) => setLocks((l) => (l.includes(z) ? l.filter((x) => x !== z) : [...l, z]));
   const swapLayout = (apply: boolean) => (id: number) => redesignStep(async () => {

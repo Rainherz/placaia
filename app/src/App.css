@@ -680,3 +680,5 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
 .msg-proposal { padding: 0; border: 0; background: none; }
 .proposal-past { font-size: 12.5px; padding: 6px 10px; border-left: 2px solid var(--rule); margin: 0; }
 .chat-links { display: flex; gap: 12px; }
+.size-limits { display: flex; gap: 12px; flex-wrap: wrap; }
+.core-length select { font: 13px var(--font-mono); padding: 5px 8px; background: var(--paper); color: var(--ink); border: 1px solid var(--rule); }

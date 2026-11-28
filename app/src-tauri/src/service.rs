@@ -247,6 +247,8 @@ pub fn propose_redesign(
                 "locked": opts.locked,
                 "core_length_low": opts.core_length_low,
                 "core_length_high": opts.core_length_high,
+                "core_min_size": opts.core_min_size,
+                "max_size": opts.max_size,
                 "steps": r.steps,
             }),
             section_before: json(&w.section),

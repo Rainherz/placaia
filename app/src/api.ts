@@ -208,6 +208,9 @@ const demoProposal = (d: PerSign, id: number) => Object.values(d.proposals).find
 export async function proposeRedesign(sign: Sign, options: RedesignOptions = { locked: [] }): Promise<Proposal> {
   if (demoMode()) {
     const { locked } = options;
+    if (options.core_min_size || options.max_size) {
+      throw new Error("En la demostración no están calculados los límites de diámetro; en la app de escritorio, sí.");
+    }
     const cores = options.core_length_low ?? options.core_length_high ?? null;
     let key: "none" | Zone | "cores_150";
     if (cores !== null) {

@@ -251,7 +251,10 @@ export interface Revision {
   id: number; created_at: string; engine_version: string; pier: string; sign: Sign; cdb_sha256: string;
   before: LayoutSnapshot; after: LayoutSnapshot & { zones: Zone[] };
   /** Zones the engineer asked to keep, and what the engine did. */
-  steps: { locked: Zone[]; core_length_low?: number | null; core_length_high?: number | null; steps: RedesignStep[] };
+  steps: {
+    locked: Zone[]; core_length_low?: number | null; core_length_high?: number | null;
+    core_min_size?: string | null; max_size?: string | null; steps: RedesignStep[];
+  };
   section_before: Wall["section"]; section_after: Wall["section"];
   applied: boolean;
 }
@@ -260,4 +263,10 @@ export interface Revision {
 export interface Proposal { revision: Revision; analysis_after: Analysis }
 
 /** What the engineer asks of a proposal: zones kept as they are and core lengths (cm). */
-export interface RedesignOptions { locked: Zone[]; core_length_low?: number | null; core_length_high?: number | null }
+export interface RedesignOptions {
+  locked: Zone[]; core_length_low?: number | null; core_length_high?: number | null;
+  /** Smallest bar accepted in the cores and largest anywhere, e.g. '3/4"'. */
+  core_min_size?: string | null; max_size?: string | null;
+}
+/** Bar size limits the engineer asks of a proposal. */
+export interface SizeLimits { min: string | null; max: string | null }

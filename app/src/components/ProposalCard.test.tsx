@@ -4,6 +4,7 @@ import { ProposalCard } from "./ProposalCard";
 import type { Revision, Zone } from "../types";
 
 afterEach(cleanup);
+const NO_SIZES = { min: null, max: null };
 
 const zones: Zone[] = ["low_end", "web", "high_end"];
 const revision = (over: Partial<Revision> = {}): Revision => ({
@@ -17,12 +18,12 @@ const revision = (over: Partial<Revision> = {}): Revision => ({
   section_before: { rects: [], bars: [] }, section_after: { rects: [], bars: [] }, applied: false, ...over,
 });
 
-const handlers = () => ({ onPropose: vi.fn(), onAccept: vi.fn(), onReject: vi.fn(), onRevert: vi.fn(), onToggleLock: vi.fn(), onCoreLength: vi.fn() });
+const handlers = () => ({ onPropose: vi.fn(), onAccept: vi.fn(), onReject: vi.fn(), onRevert: vi.fn(), onToggleLock: vi.fn(), onCoreLength: vi.fn(), onSizes: vi.fn() });
 
 describe("ProposalCard (engine proposal inside the assistant)", () => {
   it("offers a proposal without needing the AI key", () => {
     const h = handlers();
-    render(<ProposalCard proposal={null} locked={[]} coreLength={null} busy={false} failing {...h} />);
+    render(<ProposalCard proposal={null} locked={[]} coreLength={null} sizes={NO_SIZES} busy={false} failing {...h} />);
     expect(screen.getByText(/no cumple/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Proponer armado" }));
     expect(h.onPropose).toHaveBeenCalled();
@@ -30,7 +31,7 @@ describe("ProposalCard (engine proposal inside the assistant)", () => {
 
   it("summarises the proposal and lets the engineer accept or reject it", () => {
     const h = handlers();
-    const { container } = render(<ProposalCard proposal={revision()} locked={[]} coreLength={null} busy={false} failing {...h} />);
+    const { container } = render(<ProposalCard proposal={revision()} locked={[]} coreLength={null} sizes={NO_SIZES} busy={false} failing {...h} />);
     const metrics = container.querySelector(".proposal-metrics")!.textContent!;
     expect(metrics).toMatch(/351\.9 → 302\.1 cm²/);
     expect(metrics).toMatch(/−14\.2 %/);
@@ -45,7 +46,7 @@ describe("ProposalCard (engine proposal inside the assistant)", () => {
 
   it("suggests a change by keeping zones as they are, then asks again", () => {
     const h = handlers();
-    render(<ProposalCard proposal={revision()} locked={["high_end"]} coreLength={null} busy={false} failing {...h} />);
+    render(<ProposalCard proposal={revision()} locked={["high_end"]} coreLength={null} sizes={NO_SIZES} busy={false} failing {...h} />);
     fireEvent.click(screen.getByRole("button", { name: "Sugerir cambio" }));
     const keepRight = screen.getByRole("button", { name: /extremo derecho/ });
     expect(keepRight.getAttribute("aria-pressed")).toBe("true");
@@ -58,7 +59,7 @@ describe("ProposalCard (engine proposal inside the assistant)", () => {
 
   it("once accepted, it says so and offers to undo", () => {
     const h = handlers();
-    render(<ProposalCard proposal={revision({ applied: true })} locked={[]} coreLength={null} busy={false} failing={false} {...h} />);
+    render(<ProposalCard proposal={revision({ applied: true })} locked={[]} coreLength={null} sizes={NO_SIZES} busy={false} failing={false} {...h} />);
     expect(screen.getByText(/Aceptada · rev\. 4/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Deshacer/ }));
     expect(h.onRevert).toHaveBeenCalledWith(4);
@@ -66,7 +67,7 @@ describe("ProposalCard (engine proposal inside the assistant)", () => {
 
   it("cannot accept a proposal that still fails", () => {
     const bad = revision({ after: { steel_area: 400, max_demand_capacity: 1.2, failures: 1, passes: false, zones } });
-    render(<ProposalCard proposal={bad} locked={[]} coreLength={null} busy={false} failing {...handlers()} />);
+    render(<ProposalCard proposal={bad} locked={[]} coreLength={null} sizes={NO_SIZES} busy={false} failing {...handlers()} />);
     expect((screen.getByRole("button", { name: "Aceptar" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -77,7 +78,7 @@ describe("ProposalCard (engine proposal inside the assistant)", () => {
         { action: "reshape", zone: "low_end", changes: [{ from: '1/2"', to: '3/4"', count: 4 }], reason: "longitud del núcleo del extremo izquierdo: 115 → 150 cm", steel_area: 358, max_demand_capacity: 1.5, failures: 2 },
       ] },
     });
-    render(<ProposalCard proposal={reshaped} locked={[]} coreLength={150} busy={false} failing {...h} />);
+    render(<ProposalCard proposal={reshaped} locked={[]} coreLength={150} sizes={NO_SIZES} busy={false} failing {...h} />);
     expect(screen.getByText(/↔ extremo izquierdo/)).toBeTruthy();
     expect(screen.getByText(/Núcleos de 150 cm/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Sugerir cambio" }));
@@ -87,5 +88,17 @@ describe("ProposalCard (engine proposal inside the assistant)", () => {
     expect(h.onCoreLength).toHaveBeenLastCalledWith(120);
     fireEvent.change(input, { target: { value: "" } });
     expect(h.onCoreLength).toHaveBeenLastCalledWith(null);
+  });
+
+  it("asks for a minimum core bar and a maximum bar, and shows them", () => {
+    const h = handlers();
+    const limited = revision({ steps: { locked: [], core_min_size: '3/4"', max_size: '1"', steps: [] } });
+    render(<ProposalCard proposal={limited} locked={[]} coreLength={null} sizes={{ min: '3/4"', max: null }} busy={false} failing {...h} />);
+    expect(screen.getByText(/Núcleos con Ø3\/4" como mínimo · Ø1" como máximo/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sugerir cambio" }));
+    fireEvent.change(screen.getByLabelText(/Diámetro mínimo en núcleos/), { target: { value: '1"' } });
+    expect(h.onSizes).toHaveBeenLastCalledWith({ min: '1"', max: null });
+    fireEvent.change(screen.getByLabelText(/Diámetro máximo/), { target: { value: '3/4"' } });
+    expect(h.onSizes).toHaveBeenLastCalledWith({ min: '3/4"', max: '3/4"' });
   });
 });

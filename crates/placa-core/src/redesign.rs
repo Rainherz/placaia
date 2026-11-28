@@ -149,18 +149,26 @@ fn minimums_ok(sec: &Section, mat: &Material, zones: &[Zone]) -> bool {
     end(&|y| y - lo <= zone) >= rho && end(&|y| lo + lm - y <= zone) >= rho
 }
 
+/// Bar sizes a proposal may use, as indices into `SIZES`: the smallest core bar and the largest bar.
+#[derive(Clone, Copy)]
+struct Limits {
+    end_min: usize,
+    max: usize,
+}
+
 /// Every bar of `zone` one size up (+1) or down (-1). None when some bar has no size that way,
-/// or when an end zone would go below the office's smallest core bar.
-fn resize_zone(sec: &Section, zones: &[Zone], zone: Zone, delta: isize) -> Option<(Section, Vec<BarChange>)> {
+/// when an end zone would go below the smallest core bar, or a bar above the largest allowed.
+fn resize_zone(sec: &Section, zones: &[Zone], zone: Zone, delta: isize, lim: Limits) -> Option<(Section, Vec<BarChange>)> {
     let mut out = sec.clone();
     let mut changes: Vec<BarChange> = Vec::new();
-    let end_min = size_index(END_MIN_SIZE)?;
+    let end_min = lim.end_min;
     for (b, z) in out.bars.iter_mut().zip(zones) {
         if *z != zone {
             continue;
         }
         let (name, area) = resized(&b.designation, delta)?;
-        if zone != Zone::Web && size_index(&name)? < end_min {
+        let i = size_index(&name)?;
+        if (delta < 0 && zone != Zone::Web && i < end_min) || (delta > 0 && i > lim.max) {
             return None;
         }
         match changes.iter_mut().find(|c| c.from == b.designation) {
@@ -245,6 +253,12 @@ pub struct RedesignOptions {
     pub core_length_low: Option<f64>,
     #[serde(default)]
     pub core_length_high: Option<f64>,
+    /// Smallest bar the engineer accepts in the cores (e.g. "3/4\""); cores below it are raised.
+    #[serde(default)]
+    pub core_min_size: Option<String>,
+    /// Largest bar the engineer accepts anywhere (e.g. "1\""); no bar is raised above it.
+    #[serde(default)]
+    pub max_size: Option<String>,
 }
 
 pub fn redesign(sec: &Section, mat: &Material, forces: &[PierForce], sign: SignConvention) -> Redesign {
@@ -289,6 +303,47 @@ pub fn redesign_with(
             zones = next_zones;
         }
     }
+    // Bar sizes asked by the engineer, never below the office's smallest core bar.
+    let office_min = size_index(END_MIN_SIZE).unwrap_or(0);
+    let lim = Limits {
+        end_min: opts.core_min_size.as_deref().and_then(size_index).map_or(office_min, |i| i.max(office_min)),
+        max: opts.max_size.as_deref().and_then(size_index).unwrap_or(SIZES.len() - 1),
+    };
+
+    // 0b. Cores below the minimum asked: raise their bars to it.
+    if opts.core_min_size.is_some() && lim.end_min <= lim.max {
+        let (inch, code) = SIZES[lim.end_min];
+        for end in [Zone::LowEnd, Zone::HighEnd].into_iter().filter(free) {
+            let mut next = current.clone();
+            let mut changes: Vec<BarChange> = Vec::new();
+            for (b, z) in next.bars.iter_mut().zip(&zones) {
+                if *z != end || size_index(&b.designation).is_none_or(|i| i >= lim.end_min) {
+                    continue;
+                }
+                let to = if b.designation.starts_with('#') { code } else { inch }.to_string();
+                match changes.iter_mut().find(|c| c.from == b.designation) {
+                    Some(c) => c.count += 1,
+                    None => changes.push(BarChange { from: b.designation.clone(), to: to.clone(), count: 1 }),
+                }
+                b.area = crate::rebar::area(inch).unwrap_or(b.area);
+                b.designation = to;
+            }
+            if changes.is_empty() {
+                continue;
+            }
+            let v = verify(&next, mat, forces, sign);
+            steps.push(Step {
+                action: Action::Upsize,
+                zone: end,
+                reason: format!("diámetro mínimo en los núcleos pedido por el ingeniero: Ø{} en el {}", inch, zone_name(end)),
+                changes,
+                steel_area: next.props().steel_area,
+                max_demand_capacity: v.max_demand_capacity(),
+                failures: v.failures().count(),
+            });
+            current = next;
+        }
+    }
     let mut state = verify(&current, mat, forces, sign);
 
     // 1. Correct: add steel where it removes the most excess per cm², at the ends first (the
@@ -301,7 +356,7 @@ pub fn redesign_with(
             candidates
                 .iter()
                 .filter_map(|&z| {
-                    let (s, changes) = resize_zone(&current, &zones, z, 1)?;
+                    let (s, changes) = resize_zone(&current, &zones, z, 1, lim)?;
                     let v = verify(&s, mat, forces, sign);
                     let gain = base_excess - excess(&v);
                     let added = s.props().steel_area - base_area;
@@ -337,7 +392,7 @@ pub fn redesign_with(
                 .iter()
                 .filter(|z| free(z))
                 .filter_map(|&z| {
-                    let (s, changes) = resize_zone(&current, &zones, z, -1)?;
+                    let (s, changes) = resize_zone(&current, &zones, z, -1, lim)?;
                     if !minimums_ok(&s, mat, &zones) {
                         return None;
                     }
