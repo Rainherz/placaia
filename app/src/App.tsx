@@ -24,7 +24,7 @@ import { Wall3D } from "./components/Wall3D";
 import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, ToolTabs, type StepId, type ViewId } from "./components/Stepper";
-import { ZapatasStep, type ZapatasEngine } from "./components/ZapatasStep";
+import { ZapatasStep, type ZapatasEngine, type ZapatasPhase } from "./components/ZapatasStep";
 import { TitleBlock } from "./components/TitleBlock";
 import { dcOf, type Proposal, type Revision, type RedesignOptions, type SizeLimits, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
 import "./App.css";
@@ -103,9 +103,11 @@ const homeEngine: HomeEngine = {
   pickFolder: () => api.pickFolder("Carpeta de salida del diseño"),
   autocadDrawDraft: (sections) => api.autocadDrawDraft(sections),
   exportIfc: (dir, out, withContext) => api.model3dExportIfc(dir, out, withContext),
-  pickIfcPath: (name) => api.pickSavePath("Guardar IFC del edificio", name, "IFC", ["ifc"]),
   diagrams: (dir) => api.etabsDiagrams(dir),
-  openPage: (path) => api.openReportPage(path),
+  savedDesign: () => api.savedDesignLoad((() => { const s = lastFolderStore(); return s ? readLastFolder(s) : null; })()),
+  openFile: (dir, path, reveal) => api.openDesignFile(dir, path, reveal),
+  precios: () => api.preciosGet(),
+  savePrecios: (p) => api.preciosSet(p),
   loadWall: async (section, sign) => {
     const project = await api.openProject(section, null);
     return { wall: project.wall, analysis: await api.analyze(sign) };
@@ -137,7 +139,10 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
   const [check, setCheck] = useState<Check>("flexure");
   const [etabsSeen, setEtabsSeen] = useState(false); // the ETABS step keeps its form and results once visited
   const [model3dSeen, setModel3dSeen] = useState(false); // so does the 3D model (camera, selection, cut)
-  const [zapatasSeen, setZapatasSeen] = useState(false); // and the external footing program, so its frame is not reloaded
+  // The external footing program is started in the background and its frame mounted hidden as soon as the app opens (desktop
+  // only), so the tab is instant and keeps its state.
+  const [zapatasSeen, setZapatasSeen] = useState(api.desktop);
+  const [zapatasPhase, setZapatasPhase] = useState<ZapatasPhase>("checking");
   // Output folder of the last design: this session's, else the one remembered, so "Modelo 3D" opens on it without browsing.
   const [designDir, setDesignDir] = useState<string | null>(() => { const s = lastFolderStore(); return s ? readLastFolder(s) : null; });
   const rememberDesignDir = (dir: string) => { setDesignDir(dir); const s = lastFolderStore(); if (s) saveLastFolder(s, dir); };
@@ -210,7 +215,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
     try {
       const p = await api.openProject(section, null);
       setFiles({ cdb: section, etabs: null });
-      const designed = pier.hm_m !== null && pier.delta_u_cm !== null ? { hm: pier.hm_m, delta_u: pier.delta_u_cm, r: request.r } : null;
+      const designed = pier.hm_m !== null && pier.delta_u_cm !== null ? { hm: pier.hm_m, delta_u: pier.delta_u_cm, r: request.r >= 1 ? request.r : null } : null;
       adopt(p, designed);
       setStep("sign");
     } catch (e) {
@@ -425,7 +430,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
           <div className="brand">Placa<span>IA</span></div>
           <button type="button" className="toolbar-home" onClick={() => go("home")} title="Volver al inicio">← Inicio</button>
           <Stepper current={step} reachable={reachable} onGo={go} />
-          <ToolTabs current={step} onGo={go} />
+          <ToolTabs current={step} onGo={go} zapatas={api.desktop ? (zapatasPhase === "up" ? "up" : "wait") : undefined} />
         </header>
       )}
 
@@ -437,6 +442,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
           <HomeStep
             desktop={api.desktop}
             engine={homeEngine}
+            zapatas={zapatasPhase}
             onDesigned={rememberDesignDir}
             onOpen={openFromEtabs}
             onShow3D={(dir) => { rememberDesignDir(dir); go("model3d"); }}
@@ -460,7 +466,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
 
       {zapatasSeen && (
         <div hidden={step !== "zapatas"} className="zapatas-host">
-          <ZapatasStep desktop={api.desktop} engine={zapatasEngine} />
+          <ZapatasStep desktop={api.desktop} engine={zapatasEngine} onPhase={setZapatasPhase} />
         </div>
       )}
 

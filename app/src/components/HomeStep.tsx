@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { budgetOf, DEFAULT_PRECIOS, PRECIO_FUENTES, quantitiesOf, soles } from "../budget";
 import type { IfcExport } from "../model3d/types";
 import type {
   Analysis, AutocadOutcome, Criterio, CriterioAdvertencia, EtabsDesign, EtabsDesignRequest, EtabsGroup, EtabsPier, EtabsStatus,
-  LastUsed, Sign, Wall,
+  LastUsed, Precios, SavedDesign, Sign, Wall,
 } from "../types";
+import { AboutModal } from "./AboutModal";
 import { dcOf } from "../types";
 import { CRITERIO_LABEL } from "./CriterioNote";
 import type { OpenTarget } from "./EtabsStep";
 import { InteractionChart } from "./InteractionChart";
 import { Wall3D } from "./Wall3D";
+import type { ZapatasPhase } from "./ZapatasStep";
 
 /** What the home screen needs from the backend; the app wires it to the Rust commands. */
 export interface HomeEngine {
@@ -20,10 +23,15 @@ export interface HomeEngine {
   /** Unsigned draft of these section files in AutoCAD (DXF when it is closed). */
   autocadDrawDraft: (sections: string[]) => Promise<AutocadOutcome>;
   exportIfc: (dir: string, out: string, withContext?: boolean) => Promise<IfcExport>;
-  pickIfcPath: (defaultName: string) => Promise<string | null>;
   /** Write the interaction diagrams of the design folder; resolves to the index page. */
   diagrams: (dir: string) => Promise<string>;
-  openPage: (path: string) => Promise<void>;
+  /** The last design read back from its folder, without running anything (null: there is none). */
+  savedDesign: () => Promise<SavedDesign | null>;
+  /** Open a file of the design folder with the system's program, or show it in the file manager. */
+  openFile: (dir: string, path: string, reveal?: boolean) => Promise<void>;
+  /** Unit prices of the budget card, remembered between sessions. */
+  precios: () => Promise<Precios>;
+  savePrecios: (precios: Precios) => Promise<void>;
   /** Section and verdict of one group, for the side drawer. */
   loadWall: (section: string, sign: Sign) => Promise<{ wall: Wall; analysis: Analysis }>;
 }
@@ -73,8 +81,9 @@ const TIPO_LABEL: Record<Aviso["tipo"], string> = { pendiente: "Pendiente", e060
 
 // ---- small pieces ----
 
-type Icon = "retry" | "cube" | "cad" | "ifc" | "chart" | "footing" | "close" | "warn" | "advanced";
+type Icon = "retry" | "info" | "cube" | "cad" | "ifc" | "chart" | "footing" | "close" | "warn" | "advanced";
 const PATHS: Record<Icon, ReactNode> = {
+  info: <path d="M12 11v6m0-9.5v.01M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z" />,
   retry: <path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5" />,
   cube: <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Zm0 9 8-4.5M12 12 4 7.5M12 12v9" />,
   cad: <path d="M4 20 20 4M4 20l1-5 4 4-5 1Zm9-12 3 3M15 6l3 3" />,
@@ -193,18 +202,106 @@ function WallDrawer({ pier, request, engine, onOpen, onClose }: {
   );
 }
 
+// ---- budget ----
+
+/** Budget of the design from its quantities and editable unit prices (remembered). Only multiplies what the engine reported. */
+function BudgetCard({ design, engine }: { design: EtabsDesign; engine: HomeEngine }) {
+  const [prices, setPrices] = useState<Precios>(DEFAULT_PRECIOS);
+  const [text, setText] = useState({ acero: String(DEFAULT_PRECIOS.acero), concreto: String(DEFAULT_PRECIOS.concreto), bombeo: String(DEFAULT_PRECIOS.bombeo) });
+
+  useEffect(() => {
+    let live = true;
+    Promise.resolve().then(() => engine.precios()).then(
+      (p) => { if (live) { setPrices(p); setText({ acero: String(p.acero), concreto: String(p.concreto), bombeo: String(p.bombeo) }); } },
+      () => {},
+    );
+    return () => { live = false; };
+  }, [engine]);
+
+  const change = (next: Precios) => {
+    setPrices(next);
+    Promise.resolve().then(() => engine.savePrecios(next)).catch(() => {});
+  };
+  const edit = (key: "acero" | "concreto" | "bombeo", value: string) => {
+    setText((t) => ({ ...t, [key]: value }));
+    const n = toNum(value);
+    if (Number.isFinite(n) && n >= 0) change({ ...prices, [key]: n });
+  };
+
+  const q = useMemo(() => quantitiesOf(design), [design]);
+  const b = budgetOf(q, prices);
+  const price = (key: "acero" | "concreto" | "bombeo", label: string, unit: string, disabled = false) => (
+    <label className="chip budget-price" title={PRECIO_FUENTES[key]}>
+      S/
+      <input type="number" min="0" step="any" inputMode="decimal" aria-label={label} value={text[key]} disabled={disabled} onChange={(e) => edit(key, e.target.value)} />
+      <span className="muted">{unit}</span>
+    </label>
+  );
+  const volume = q.concreteM3 === null ? "-" : `${num(q.concreteM3, 1)} m³`;
+
+  return (
+    <section className="home-budget" aria-label="Presupuesto">
+      <h2>Presupuesto</h2>
+      <div className="budget-lines">
+        <div className="budget-line">
+          <span className="budget-what">Acero</span>
+          <span className="mono budget-qty">{num(q.steelKg, 0)} kg</span>
+          {price("acero", "Precio del acero (S/ por kg)", "/ kg")}
+          <b className="mono budget-sub" aria-label="Subtotal acero">{soles(b.steel)}</b>
+        </div>
+        <div className="budget-line">
+          <span className="budget-what">Concreto f'c 280</span>
+          <span className="mono budget-qty">{volume}</span>
+          {price("concreto", "Precio del concreto (S/ por m³)", "/ m³")}
+          <b className="mono budget-sub" aria-label="Subtotal concreto">{b.concrete === null ? "-" : soles(b.concrete)}</b>
+        </div>
+        <div className="budget-line">
+          <label className="budget-what budget-toggle" title={PRECIO_FUENTES.bombeo}>
+            <input type="checkbox" aria-label="Incluir bombeo" checked={prices.bombeo_on} onChange={(e) => change({ ...prices, bombeo_on: e.target.checked })} /> Bombeo
+          </label>
+          <span className="mono budget-qty">{volume}</span>
+          {price("bombeo", "Precio del bombeo (S/ por m³)", "/ m³", !prices.bombeo_on)}
+          <b className="mono budget-sub" aria-label="Subtotal bombeo">{prices.bombeo_on ? soles(b.pump) : "-"}</b>
+        </div>
+      </div>
+      <div className="budget-total"><span>Total</span><b className="mono" aria-label="Total del presupuesto">{soles(b.total)}</b></div>
+      <p className="budget-note" title={`${PRECIO_FUENTES.acero}\n${PRECIO_FUENTES.concreto}`}>Precios referenciales 2026 (material, con IGV); edítalos</p>
+    </section>
+  );
+}
+
 // ---- the home screen ----
 
+interface Shown {
+  design: EtabsDesign;
+  outDir: string;
+  /** null when read from disk: built from the form when a wall is opened. */
+  request: EtabsDesignRequest | null;
+  secs: number | null;
+  /** Modification time of the file it was read from (null: designed in this session). */
+  savedAt: number | null;
+  /** Files already in the folder; null: not generated for this design yet. */
+  files: { diagrams: string | null; ifc: string | null; dxf: string | null };
+}
+
+const IFC_NAME = "edificio_completo.ifc";
+const joinPath = (dir: string, name: string) => `${dir.replace(/[\\/]+$/, "")}${dir.includes("\\") ? "\\" : "/"}${name}`;
+const timeOf = (ms: number) => new Date(ms).toLocaleString("es-PE", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+const ZAPATAS_TITLE: Record<ZapatasPhase, string> = { up: "Zapatas listo", starting: "Zapatas iniciando…", checking: "Zapatas iniciando…", down: "Zapatas sin iniciar" };
+
 /** Home: ETABS status, the few values that matter, one button to design the building, and its results as cards.
+ * The last design is read from its folder as soon as the app opens; every action reuses the files already there.
  * The numbers come from the engine through the `placaia` command line; this screen only asks and shows. */
-export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapatas, onAdvanced }: {
+export function HomeStep({ desktop, engine, zapatas = "checking", onDesigned, onOpen, onShow3D, onZapatas, onAdvanced }: {
   desktop: boolean;
   engine: HomeEngine;
-  /** Called with the output folder after a design finishes, so the 3D model can read it. */
+  /** State of the footing program, started in the background at app start. */
+  zapatas?: ZapatasPhase;
+  /** Called with the output folder after a design finishes (or is read back), so the 3D model can read it. */
   onDesigned: (outDir: string) => void;
   /** A group opened in the review flow. */
   onOpen: (target: OpenTarget) => void;
-  /** Open the 3D model on the folder just designed. */
+  /** Open the 3D model on the design folder. */
   onShow3D: (outDir: string) => void;
   onZapatas: () => void;
   onAdvanced: () => void;
@@ -220,13 +317,14 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
   const [folder, setFolder] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [elapsed, setElapsed] = useState(0);
-  const [result, setResult] = useState<{ design: EtabsDesign; request: EtabsDesignRequest; secs: number } | null>(null);
+  const [result, setResult] = useState<Shown | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [avisosOpen, setAvisosOpen] = useState(false);
+  const [about, setAbout] = useState(false);
   const [working, setWorking] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-  const loadedModel = useRef<string | null>(null);
+  const [toast, setToast] = useState<{ kind: "ok" | "error"; text: string; action?: { label: string; run: () => void } } | null>(null);
+  const loadedModel = useRef<string | null | undefined>(undefined); // undefined: ETABS not read yet
   const touched = useRef(new Set<string>());
   const touch = (f: string) => touched.current.add(f);
 
@@ -239,9 +337,10 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
       try { last = s.model ? await engine.lastUsed(s.model) : null; } catch { last = null; }
       const fresh = loadedModel.current !== s.model;
       if (fresh) {
+        const another = loadedModel.current !== undefined; // a different model than the one read before: its results no longer apply
         loadedModel.current = s.model;
         touched.current = new Set();
-        setResult(null); setPicked(null); setAvisosOpen(false);
+        if (another) { setResult(null); setPicked(null); setAvisosOpen(false); }
       }
       const sg = s.suggested ?? null;
       const known = new Set(s.combos);
@@ -260,6 +359,24 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
   }, [engine]);
 
   useEffect(() => { void read(); }, [read]); // ETABS is read as soon as the app opens
+
+  // The last design is shown at once, read from its folder: no ETABS and no design run needed.
+  useEffect(() => {
+    if (!desktop) return;
+    let live = true;
+    Promise.resolve().then(() => engine.savedDesign()).then(
+      (s) => {
+        if (!live || !s) return;
+        const outDir = s.design.out_dir;
+        setResult((cur) => cur ?? { design: s.design, outDir, request: null, secs: null, savedAt: s.modified_ms ?? Date.now(), files: { diagrams: s.diagrams, ifc: s.ifc, dxf: s.dxf } });
+        onDesigned(outDir);
+      },
+      () => {}, // nothing saved, or unreadable: the home simply starts empty
+    );
+    return () => { live = false; };
+    // read once, when the app opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [desktop, engine]);
 
   useEffect(() => {
     if (!busy) return;
@@ -296,13 +413,13 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
     };
     setBusy(true);
     setError(null);
-    setResult(null);
     setPicked(null);
     setAvisosOpen(false);
     const t0 = Date.now();
     try {
       const design = await engine.design(request);
-      setResult({ design, request, secs: Math.max(1, Math.round((Date.now() - t0) / 1000)) });
+      // the files left from an earlier design are stale now: they are generated again on demand
+      setResult({ design, outDir: request.out_dir, request, secs: Math.max(1, Math.round((Date.now() - t0) / 1000)), savedAt: null, files: { diagrams: null, ifc: null, dxf: null } });
       if (model.model) engine.saveLastUsed(model.model, { r: request.r, drift_factor: request.drift_factor }).catch(() => {});
       onDesigned(request.out_dir);
     } catch (e) {
@@ -322,23 +439,46 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
   };
 
   // ---- actions on the design ----
-  const say = (kind: "ok" | "error", text: string) => setToast({ kind, text });
+  const say = (kind: "ok" | "error", text: string, action?: { label: string; run: () => void }) => setToast({ kind, text, action });
   const act = async (name: string, work: () => Promise<void>) => {
     setWorking(name);
     try { await work(); } catch (e) { say("error", asText(e)); } finally { setWorking(null); }
   };
-  const outDir = result?.request.out_dir ?? "";
+  const outDir = result?.outDir ?? "";
+  const files = result?.files ?? { diagrams: null, ifc: null, dxf: null };
+  const setFiles = (patch: Partial<Shown["files"]>) => setResult((cur) => (cur ? { ...cur, files: { ...cur.files, ...patch } } : cur));
+
+  const openDxf = async (path: string) => {
+    try {
+      await engine.openFile(outDir, path);
+    } catch (e) {
+      if (files.dxf && files.dxf !== path) await engine.openFile(outDir, files.dxf).catch((e2) => say("error", asText(e2)));
+      else say("error", asText(e));
+    }
+  };
 
   const drawCad = () => act("cad", async () => {
     const sections = sectionsOf(result!.design);
     if (sections.length === 0) throw new Error("No hay grupos con armado para dibujar.");
-    const o = await engine.autocadDrawDraft(sections);
-    say("ok", `${o.message}${o.warning ? ` ${o.warning}` : ""}`);
+    let o: AutocadOutcome;
+    try {
+      o = await engine.autocadDrawDraft(sections);
+    } catch (e) {
+      if (files.dxf) { // AutoCAD is not usable: the DXF already generated is the way out
+        const dxf = files.dxf;
+        say("error", `${asText(e)} Ya existe el DXF: ${baseName(dxf)}`, { label: "Abrir DXF", run: () => void openDxf(dxf) });
+        return;
+      }
+      throw e;
+    }
+    const dxf = o.mode === "dxf" ? (o.dxf ?? files.dxf) : null;
+    if (dxf) setFiles({ dxf });
+    say("ok", `${o.message}${o.warning ? ` ${o.warning}` : ""}`, dxf ? { label: "Abrir DXF", run: () => void openDxf(dxf) } : undefined);
   });
 
-  const exportIfc = () => act("ifc", async () => {
-    const out = await engine.pickIfcPath("edificio.ifc");
-    if (!out) return;
+  /** Writes the building IFC into the design folder (with the ETABS geometry when it is saved there) and shows it. */
+  const exportIfc = async () => {
+    const out = joinPath(outDir, IFC_NAME);
     let withContext = true;
     let r: IfcExport;
     try {
@@ -347,12 +487,27 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
       withContext = false; // no ETABS geometry saved next to the design: only the walls
       r = await engine.exportIfc(outDir, out);
     }
+    const written = r.path || out;
+    setFiles({ ifc: written });
     const extra = withContext && (r.columns || r.beams || r.slabs) ? ` + ${r.columns ?? 0} columnas, ${r.beams ?? 0} vigas, ${r.slabs ?? 0} losas` : "";
-    say("ok", `IFC guardado en ${r.path}: ${r.walls} muros, ${r.bars} barras${extra}.`);
+    say("ok", `IFC guardado en ${written}: ${r.walls} muros, ${r.bars} barras${extra}.`);
+    await engine.openFile(outDir, written, true).catch(() => {});
+  };
+
+  /** The IFC already in the folder is shown as it is; it is only written when there is none. */
+  const showIfc = () => act("ifc", async () => {
+    if (files.ifc) await engine.openFile(outDir, files.ifc, true);
+    else await exportIfc();
   });
+  const regenerateIfc = () => act("ifc", exportIfc);
 
   const showDiagrams = () => act("diagrams", async () => {
-    await engine.openPage(await engine.diagrams(outDir));
+    let page = files.diagrams;
+    if (!page) {
+      page = await engine.diagrams(outDir);
+      setFiles({ diagrams: page });
+    }
+    await engine.openFile(outDir, page);
   });
 
   const piers = result?.design.piers ?? [];
@@ -361,6 +516,10 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
   const pickedPier = piers.find((p) => p.pier === picked) ?? null;
   const designed = result !== null;
   const needsDesign = "Diseña el edificio primero";
+  const requestFor = (res: Shown): EtabsDesignRequest => res.request ?? {
+    pier: null, r: rNum >= 1 ? rNum : 0, drift_factor: factorNum > 0 ? factorNum : 0,
+    combos, seismic, signs: [], mua_at: "base", criterio, redundante: false, out_dir: res.outDir,
+  };
 
   const pill = reading ? { kind: "wait", text: "Leyendo ETABS…" }
     : model ? { kind: model.analysed ? "ok" : "warn", text: `ETABS: ${baseName(model.model)} · ${model.analysed ? "analizado" : "sin analizar"}` }
@@ -374,7 +533,7 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
           <span className="home-pill-dot" />{pill.text}
           <button type="button" className="icon-btn" aria-label="Reintentar" title="Reintentar" disabled={reading} onClick={() => void read()}><Ico name="retry" /></button>
         </span>
-        <button type="button" className="home-advanced" onClick={onAdvanced} title="Flujo paso a paso: archivos, signo, verificación, aprobación"><Ico name="advanced" />Avanzado</button>
+        <button type="button" className="icon-btn home-about" aria-label="Acerca de" title="Acerca de PlacaIA" onClick={() => setAbout(true)}><Ico name="info" /></button>
       </header>
 
       <div className="home-params" aria-label="Valores del diseño">
@@ -404,7 +563,7 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
 
       <div className="home-run">
         <button type="button" className="home-go" disabled={blocker !== null || busy} onClick={() => void run()}>
-          {busy ? `Diseñando… ${elapsed} s` : "Diseñar edificio"}
+          {busy ? `Diseñando… ${elapsed} s` : designed ? "Diseñar de nuevo" : "Diseñar edificio"}
         </button>
         {!busy && blocker && <span className="home-reason">{blocker}</span>}
         {busy && <span className="home-reason" role="status">Puede tardar unos minutos</span>}
@@ -412,33 +571,29 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
       {error && <p className="error" role="alert">{error}</p>}
 
       {result && (
-        <>
-          <div className="home-summary" aria-label="Resumen">
-            <span><b>{num(result.design.steel_total_kg, 0)}</b> kg de acero</span>
-            <span className={okCount === piers.length ? "ok" : "bad"}><b>{okCount}/{piers.length}</b> placas cumplen</span>
-            <span><b>{result.secs}</b> s</span>
-            {avisos.length > 0 && (
-              <button type="button" className="home-avisos-btn" aria-expanded={avisosOpen} onClick={() => setAvisosOpen((o) => !o)}>
-                <Ico name="warn" />{avisos.length} {avisos.length === 1 ? "aviso" : "avisos"}
-              </button>
-            )}
-          </div>
-          {avisosOpen && (
-            <ul className="home-avisos" aria-label="Avisos">
-              {avisos.map((a) => (
-                <li key={a.key}>
-                  <span className="aviso-tipo" data-tipo={a.tipo}>{TIPO_LABEL[a.tipo]}</span>
-                  <b className="mono">{a.titulo}</b>
-                  <span>{a.mensaje}{a.casos && a.casos > 1 ? ` · ${a.casos} casos` : ""}</span>
-                </li>
-              ))}
-            </ul>
+        <div className="home-summary" aria-label="Resumen">
+          <span><b>{num(result.design.steel_total_kg, 0)}</b> kg de acero</span>
+          <span className={okCount === piers.length ? "ok" : "bad"}><b>{okCount}/{piers.length}</b> placas cumplen</span>
+          {result.savedAt !== null
+            ? <span className="muted home-saved" title={result.outDir}>Último diseño · {timeOf(result.savedAt)}</span>
+            : result.secs !== null && <span><b>{result.secs}</b> s</span>}
+          {avisos.length > 0 && (
+            <button type="button" className="home-avisos-btn" aria-expanded={avisosOpen} onClick={() => setAvisosOpen((o) => !o)}>
+              <Ico name="warn" />{avisos.length} {avisos.length === 1 ? "aviso" : "avisos"}
+            </button>
           )}
-
-          <div className="home-grid" aria-label="Placas diseñadas">
-            {piers.map((p) => <WallCard key={p.pier} pier={p} onPick={() => setPicked(p.pier)} />)}
-          </div>
-        </>
+        </div>
+      )}
+      {result && avisosOpen && (
+        <ul className="home-avisos" aria-label="Avisos">
+          {avisos.map((a) => (
+            <li key={a.key}>
+              <span className="aviso-tipo" data-tipo={a.tipo}>{TIPO_LABEL[a.tipo]}</span>
+              <b className="mono">{a.titulo}</b>
+              <span>{a.mensaje}{a.casos && a.casos > 1 ? ` · ${a.casos} casos` : ""}</span>
+            </li>
+          ))}
+        </ul>
       )}
 
       <div className="home-actions" role="group" aria-label="Acciones">
@@ -446,24 +601,46 @@ export function HomeStep({ desktop, engine, onDesigned, onOpen, onShow3D, onZapa
         <button type="button" disabled={!designed || working !== null} title={designed ? "Borrador sin aprobar de todos los grupos" : needsDesign} onClick={() => void drawCad()}>
           <Ico name="cad" />{working === "cad" ? "Dibujando…" : "Dibujar en AutoCAD"}
         </button>
-        <button type="button" disabled={!designed || working !== null} title={designed ? "Edificio completo en IFC4 para Revit" : needsDesign} onClick={() => void exportIfc()}>
-          <Ico name="ifc" />{working === "ifc" ? "Exportando…" : "Exportar Revit (IFC)"}
-        </button>
+        <span className="home-action-split">
+          <button type="button" disabled={!designed || working !== null} title={designed ? (files.ifc ? "Muestra el IFC ya generado" : "Edificio completo en IFC4 para Revit") : needsDesign} onClick={() => void showIfc()}>
+            <Ico name="ifc" />{working === "ifc" ? "Exportando…" : "Exportar Revit (IFC)"}
+          </button>
+          {files.ifc && (
+            <button type="button" className="home-regen" disabled={working !== null} aria-label="Regenerar IFC" title="Volver a generar el IFC con el diseño actual" onClick={() => void regenerateIfc()}>
+              <Ico name="retry" />
+            </button>
+          )}
+        </span>
         <button type="button" disabled={!designed || working !== null} title={designed ? "Diagramas de interacción de cada grupo" : needsDesign} onClick={() => void showDiagrams()}>
           <Ico name="chart" />{working === "diagrams" ? "Generando…" : "Diagramas"}
         </button>
-        <button type="button" onClick={onZapatas} title="Programa de zapatas"><Ico name="footing" />Zapatas</button>
+        <button type="button" onClick={onZapatas} title={ZAPATAS_TITLE[zapatas]}>
+          <Ico name="footing" />Zapatas<span className="state-dot" data-state={zapatas === "up" ? "up" : "wait"} aria-hidden="true" />
+        </button>
       </div>
+
+      {result && <BudgetCard design={result.design} engine={engine} />}
+
+      {result && (
+        <div className="home-grid" aria-label="Placas diseñadas">
+          {piers.map((p) => <WallCard key={p.pier} pier={p} onPick={() => setPicked(p.pier)} />)}
+        </div>
+      )}
 
       {toast && (
         <div className="home-toast" data-kind={toast.kind} role={toast.kind === "error" ? "alert" : "status"}>
           <span>{toast.text}</span>
+          {toast.action && <button type="button" className="link" onClick={toast.action.run}>{toast.action.label}</button>}
           <button type="button" className="icon-btn" aria-label="Cerrar aviso" onClick={() => setToast(null)}><Ico name="close" /></button>
         </div>
       )}
 
+      <button type="button" className="home-corner" onClick={onAdvanced} title="Flujo paso a paso: archivos, signo, verificación, aprobación">Avanzado</button>
+
+      {about && <AboutModal onClose={() => setAbout(false)} />}
+
       {pickedPier && result && (
-        <WallDrawer key={pickedPier.pier} pier={pickedPier} request={result.request} engine={engine} onOpen={onOpen} onClose={() => setPicked(null)} />
+        <WallDrawer key={pickedPier.pier} pier={pickedPier} request={requestFor(result)} engine={engine} onOpen={onOpen} onClose={() => setPicked(null)} />
       )}
     </section>
   );

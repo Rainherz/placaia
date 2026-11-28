@@ -13,14 +13,16 @@ export interface ZapatasEngine {
   pickFolder: () => Promise<string | null>;
 }
 
-type Phase = "checking" | "up" | "down";
+/** `starting`: the program is being started in the background (nothing was clicked). */
+export type ZapatasPhase = "checking" | "starting" | "up" | "down";
+type Phase = ZapatasPhase;
 
 const asText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Shows the footing-design program ("Diseño de zapatas", a separate program by jhosepzaa) inside PlacaIA.
  * It runs on its own as a local web server: this view only embeds it, and offers to start it. Nothing
  * from it is calculated, stored or approved here. */
-export function ZapatasStep({ desktop, engine }: { desktop: boolean; engine: ZapatasEngine }) {
+export function ZapatasStep({ desktop, engine, onPhase }: { desktop: boolean; engine: ZapatasEngine; onPhase?: (phase: ZapatasPhase) => void }) {
   const [phase, setPhase] = useState<Phase>("checking");
   const [url, setUrl] = useState("");
   const [dir, setDir] = useState("");
@@ -28,24 +30,33 @@ export function ZapatasStep({ desktop, engine }: { desktop: boolean; engine: Zap
   const [error, setError] = useState<string | null>(null);
   const [frameKey, setFrameKey] = useState(0); // a new key loads the program again
 
-  const check = useCallback(async (address: string) => {
+  useEffect(() => { onPhase?.(phase); }, [phase, onPhase]);
+
+  /** Looks at the address; when nothing answers and a project folder is saved, starts the program in the background. */
+  const check = useCallback(async (address: string, autostartDir = "") => {
     try {
-      setPhase((await engine.status(address)) ? "up" : "down");
+      if (await engine.status(address)) { setPhase("up"); return; }
+      if (autostartDir.trim() === "") { setPhase("down"); return; }
+      setPhase("starting");
+      await engine.start();
+      setFrameKey((k) => k + 1);
+      setPhase("up");
     } catch (e) {
       setError(asText(e));
       setPhase("down");
     }
   }, [engine]);
 
+  // At startup (this view is mounted with the app, not when its tab is opened): look, and start it if it is not running.
   useEffect(() => {
     if (!desktop) return;
     let alive = true;
-    engine.config().then(
+    Promise.resolve().then(() => engine.config()).then(
       (c) => {
         if (!alive) return;
         setUrl(c.url);
         setDir(c.dir);
-        void check(c.url);
+        void check(c.url, c.dir);
       },
       (e) => { if (alive) { setError(asText(e)); setPhase("down"); } },
     );
@@ -135,6 +146,8 @@ export function ZapatasStep({ desktop, engine }: { desktop: boolean; engine: Zap
       <h1>Zapatas</h1>
       {phase === "checking" ? (
         <p className="muted" role="status">Buscando el programa de zapatas…</p>
+      ) : phase === "starting" ? (
+        <p className="muted" role="status">Iniciando el programa de zapatas…</p>
       ) : (
         <>
           <h2 className="zapatas-title">La app de zapatas no está corriendo</h2>
