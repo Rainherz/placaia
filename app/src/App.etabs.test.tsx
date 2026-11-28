@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Analysis, EtabsDesign, EtabsStatus, Project, Sign } from "./types";
+import type { Analysis, EtabsDesign, EtabsImprovement, EtabsStatus, Project, Sign } from "./types";
 
 const project: Project = {
   name: "P1",
@@ -44,6 +44,25 @@ const design: EtabsDesign = {
   }],
 };
 
+const improvement: EtabsImprovement = {
+  pier: "P1", mua_at: "base", ranking: ["actual"], suggested: null, notes: [], section_change: null, alternatives: [],
+  baseline: {
+    id: "actual", label: "Diseño actual", kind: "baseline", changes: [], requires_engineer_decision: false, decision: null, note: null,
+    mua_at: "base", found: true, complete: true, shear_ok: true, steel_total_kg: 900, max_demand_capacity: 0.6, delta_steel_kg: 0,
+    delta_max_demand_capacity: 0, rank: 1, files: { sections: [], dxf: [], memoria: [] }, run_id: null, design: null, design_file: null,
+  },
+};
+const etabsImprove = vi.fn(async (_request: unknown) => improvement);
+const askMock = vi.fn(async ({ ctx }: { ctx: { etabs?: { current: { improve: (pier: string) => Promise<EtabsImprovement> } | null } } }) => {
+  const r = await ctx.etabs?.current?.improve("P1");
+  return { text: `Mejora de ${r?.pier}`, history: [] };
+});
+vi.mock("./assistant", () => ({
+  ask: (args: never) => askMock(args),
+  createClient: () => ({}),
+  apiMessage: (e: unknown) => String(e),
+}));
+
 const openProject = vi.fn(async (_cdb: string, _etabs: string | null, _pier?: string) => project);
 const etabsDesign = vi.fn(async () => design);
 vi.mock("./api", () => ({
@@ -67,6 +86,7 @@ vi.mock("./api", () => ({
   etabsStatus: vi.fn(async () => status),
   etabsDisplacement: vi.fn(),
   etabsDesign: () => etabsDesign(),
+  etabsImprove: (request: unknown) => etabsImprove(request),
 }));
 
 const { default: App } = await import("./App");
@@ -131,6 +151,24 @@ describe("Desde ETABS in the app", () => {
     // still editable
     fireEvent.change(screen.getByLabelText("δu, desplazamiento en el tope (cm)"), { target: { value: "6" } });
     expect((screen.getByLabelText("δu, desplazamiento en el tope (cm)") as HTMLInputElement).value).toBe("6");
+  });
+
+  it("lets the chat improve a wall from the design on screen, with the same request the button builds", async () => {
+    localStorage.setItem("placaia.anthropic-key", "sk-ant-test");
+    localStorage.setItem("placaia.chat-open", "1");
+    render(<App />);
+    fireEvent.click(await designFromEtabs());
+    await waitFor(() => expect(openProject).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole("radio", { name: /Invertido/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Ver resultados" }));
+    await screen.findByText("CUMPLE");
+    fireEvent.change(screen.getByLabelText("Pregunta"), { target: { value: "mejorá la P1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preguntar" }));
+    await screen.findByText("Mejora de P1");
+    expect(etabsImprove).toHaveBeenCalledWith(expect.objectContaining({
+      pier: "P1", r: 4.86, drift_factor: 4.131, combos: ["Comb1"], seismic: ["SX"], baseline: "C:\\out/P1/resultado_design.json",
+    }));
+    localStorage.clear();
   });
 
   it("reports a section that cannot be opened without leaving the ETABS step", async () => {

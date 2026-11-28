@@ -133,3 +133,11 @@ pub async fn etabs_design(app: tauri::AppHandle, request: etabs::DesignRequest) 
     let cli = etabs::current_cli(&data_dir(&app)?);
     off_ui(move || etabs::design(&cli.program, &request)).await
 }
+
+/// Alternatives to a designed pier, evaluated by the engine. Slow (minutes): off the UI thread. Nothing is
+/// applied to ETABS or approved.
+#[tauri::command]
+pub async fn etabs_improve(app: tauri::AppHandle, request: etabs::ImproveRequest) -> Result<etabs::ImproveOutcome, String> {
+    let cli = etabs::current_cli(&data_dir(&app)?);
+    off_ui(move || etabs::improve(&cli.program, &request)).await
+}

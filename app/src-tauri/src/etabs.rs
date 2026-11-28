@@ -398,6 +398,108 @@ pub fn design(cli: &str, req: &DesignRequest) -> Result<DesignOutcome, String> {
     })
 }
 
+// ---- improve ---------------------------------------------------------------------------------
+
+/// `placaia improve` for one wall: the design parameters the engineer already chose, plus the
+/// `resultado_design.json` of that design when it is known (it saves designing the wall again).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ImproveRequest {
+    #[serde(flatten)]
+    pub design: DesignRequest,
+    pub baseline: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlternativeFiles {
+    pub sections: Vec<String>,
+    pub dxf: Vec<String>,
+    pub memoria: Vec<String>,
+}
+
+/// One way of designing the pier (or the current design), as the engine evaluated it. The ranking,
+/// the deltas and the flags come from the CLI; nothing is computed here.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Alternative {
+    pub id: String,
+    pub label: String,
+    /// `baseline`, `groups`, `grid` or `mua`.
+    pub kind: String,
+    pub changes: Vec<String>,
+    /// Mua criterion and section changes are the engineer's call: shown, never suggested.
+    pub requires_engineer_decision: bool,
+    pub decision: Option<String>,
+    pub note: Option<String>,
+    pub found: bool,
+    pub complete: bool,
+    pub shear_ok: bool,
+    pub steel_total_kg: f64,
+    pub max_demand_capacity: f64,
+    pub delta_steel_kg: f64,
+    pub delta_max_demand_capacity: f64,
+    pub rank: u32,
+    pub files: AlternativeFiles,
+    pub run_id: Option<String>,
+    /// Mua criterion this design used (`base` or `critical_max`).
+    pub mua_at: Option<String>,
+    /// `resultado_design.json` of this design: the baseline of a later improvement.
+    pub design_file: Option<String>,
+    /// The full pier outcome (groups and their files): what replaces the row when it is used.
+    pub design: Option<PierOutcome>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThicknessGroup {
+    pub stories: Vec<String>,
+    pub failing_stories: Vec<String>,
+    pub current_thickness_cm: f64,
+    /// `None` when even the largest step tried does not carry the shear.
+    pub needed_thickness_cm: Option<f64>,
+    pub found: bool,
+}
+
+/// Web thickness the engine's shear design accepts where Vn max is exceeded. A suggestion about the
+/// model: never applied, never written to ETABS.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SectionChange {
+    pub found: bool,
+    pub groups: Vec<ThicknessGroup>,
+    pub step_cm: f64,
+    pub max_extra_cm: f64,
+    pub requires_engineer_decision: bool,
+    pub applied: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImproveOutcome {
+    pub pier: String,
+    pub mua_at: String,
+    pub baseline: Alternative,
+    pub alternatives: Vec<Alternative>,
+    /// Ids, best first (the current design included).
+    pub ranking: Vec<String>,
+    pub suggested: Option<String>,
+    pub notes: Vec<String>,
+    pub section_change: Option<SectionChange>,
+}
+
+/// `placaia improve --pier P …`. Slow (it designs the wall several times): call off the UI thread.
+pub fn improve(cli: &str, req: &ImproveRequest) -> Result<ImproveOutcome, String> {
+    validate(&req.design)?;
+    let pier = pier_of(&req.design).ok_or("Elige la placa que quieres mejorar.")?;
+    let mut args: Vec<String> = vec!["improve".into(), format!("--pier={pier}")];
+    args.extend(design_args(&req.design).into_iter().skip(2)); // keep --out … --json, drop `design --pier=`
+    if let Some(b) = req.baseline.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        args.insert(args.len() - 1, format!("--baseline={b}")); // before --json
+    }
+    parse(run_cli(cli, &args)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -613,6 +715,110 @@ mod tests {
         assert!(bad(|r| r.mua_at = Some("otro".into())).contains("Mua"));
         assert!(bad(|r| r.out_dir = "  ".into()).contains("carpeta"));
         assert_eq!(cli.calls(), "", "the CLI must not run for an invalid request");
+    }
+
+    const ALTERNATIVE_BASE: &str = r#""changes":[],"requires_engineer_decision":false,"decision":null,"note":null,
+        "found":true,"complete":true,"shear_ok":true,"max_demand_capacity":0.8,"delta_max_demand_capacity":0.0,
+        "files":{"sections":["C:/o/a.json"],"dxf":["C:/o/a.dxf"],"memoria":["C:/o/a.xlsx"]},"run_id":"r1",
+        "mua_at":"base","design_file":"C:/o/mejoras_P4/a/resultado_design.json""#;
+
+    fn improvement_doc() -> String {
+        let design = format!(
+            r#"{{"pier":"P4","found":true,"complete":true,"hm_m":24.3,"delta_u_cm":5.1,"steel_total_kg":100.0,"groups":[{GROUP}]}}"#
+        );
+        format!(
+            r#"{{"pier":"P4","mua_at":"base","max_groups":2,
+            "baseline":{{"id":"actual","label":"Diseño actual","kind":"baseline","steel_total_kg":120.0,"delta_steel_kg":0.0,"rank":2,{ALTERNATIVE_BASE},
+                "design":{{"pier":"P4","found":true,"complete":true,"steel_total_kg":120.0,"groups":[]}}}},
+            "alternatives":[
+              {{"id":"groups_3","label":"3 grupos de pisos","kind":"groups","steel_total_kg":100.0,"delta_steel_kg":-20.0,"rank":1,{ALTERNATIVE_BASE},
+                "design":{design}}},
+              {{"id":"mua_critical_max","label":"Mua: máximo en el piso base","kind":"mua","steel_total_kg":125.0,"delta_steel_kg":5.0,"rank":3,
+                "changes":["Criterio de Mua: base a máximo"],"requires_engineer_decision":true,"decision":"mua_criterion",
+                "note":"El criterio de Mua es decisión del ingeniero","found":true,"complete":true,"shear_ok":true,
+                "max_demand_capacity":0.8,"delta_max_demand_capacity":0.0,"files":{{"sections":[],"dxf":[],"memoria":[]}},"run_id":"r2","design":null}}],
+            "ranking":["groups_3","actual","mua_critical_max"],"suggested":"groups_3","notes":["La grilla ya estaba extendida"],
+            "section_change":{{"kind":"section_change","decision":"section_change","found":true,"step_cm":5,"max_extra_cm":50,
+              "groups":[{{"stories":["N1","N2"],"failing_stories":["N1"],"current_thickness_cm":25.0,"needed_thickness_cm":30.0,"found":true}}],
+              "requires_engineer_decision":true,"applied":false,"note":"Cambio estructural"}}}}"#
+        )
+        .replace('\n', " ")
+    }
+
+    fn improve_request(pier: &str) -> ImproveRequest {
+        ImproveRequest { design: request(Some(pier)), baseline: None }
+    }
+
+    #[test]
+    fn improving_a_pier_runs_improve_with_the_engineers_parameters_and_parses_the_comparison() {
+        let cli = FakeCli::ok("improve", &improvement_doc());
+        let mut req = improve_request("P4");
+        req.design.signs = vec!["inverted".into()];
+        req.design.mua_at = Some("critical_max".into());
+        req.baseline = Some("C:/o/resultado_design.json".into());
+        let out = improve(&cli.program, &req).unwrap();
+        let calls = cli.calls();
+        for want in ["improve", "--pier=P4", "--out=salida", "--r=4.86", "--drift=4.131", "--combos=Comb1,Comb2", "--seismic=SX,SY", "--sign=inverted", "--mua=critical_max", "--baseline=C:/o/resultado_design.json", "--json"] {
+            assert!(calls.contains(want), "falta {want} en {calls}");
+        }
+        assert_eq!((out.pier.as_str(), out.suggested.as_deref()), ("P4", Some("groups_3")));
+        assert_eq!(out.ranking, ["groups_3", "actual", "mua_critical_max"]);
+        assert_eq!((out.baseline.id.as_str(), out.baseline.steel_total_kg, out.baseline.rank), ("actual", 120.0, 2));
+        let best = &out.alternatives[0];
+        assert_eq!((best.delta_steel_kg, best.requires_engineer_decision), (-20.0, false));
+        let design = best.design.as_ref().unwrap();
+        assert_eq!(design.groups[0].section.as_deref(), Some("C:/out/P1/P1_N1-N2.json"));
+        assert_eq!(best.files.sections, ["C:/o/a.json"]);
+        assert_eq!((best.mua_at.as_deref(), best.design_file.as_deref()), (Some("base"), Some("C:/o/mejoras_P4/a/resultado_design.json")));
+        let mua = &out.alternatives[1];
+        assert!(mua.requires_engineer_decision && mua.design.is_none());
+        assert_eq!(mua.decision.as_deref(), Some("mua_criterion"));
+        let sc = out.section_change.unwrap();
+        assert!(sc.requires_engineer_decision && !sc.applied);
+        assert_eq!((sc.groups[0].current_thickness_cm, sc.groups[0].needed_thickness_cm), (25.0, Some(30.0)));
+        assert_eq!(out.notes.len(), 1);
+    }
+
+    #[test]
+    fn improving_without_a_baseline_does_not_pass_one_and_accepts_an_incomplete_best_option() {
+        let cli = FakeCli::new("improve1", &improvement_doc(), "", 1); // exit 1: designed but incomplete is still a result
+        let out = improve(&cli.program, &improve_request("P4")).unwrap();
+        let calls = cli.calls();
+        assert!(!calls.contains("--baseline") && !calls.contains("--sign") && !calls.contains("--mua"), "{calls}");
+        assert_eq!(out.alternatives.len(), 2);
+    }
+
+    #[test]
+    fn improving_needs_one_pier_and_a_valid_request_before_launching_anything() {
+        let cli = FakeCli::ok("improve_never", "{}");
+        let mut all = improve_request("P4");
+        all.design.pier = None;
+        assert!(improve(&cli.program, &all).unwrap_err().contains("placa"));
+        assert!(improve(&cli.program, &improve_request("  ")).unwrap_err().contains("placa"));
+        let mut bad = improve_request("P4");
+        bad.design.r = 0.2;
+        assert!(improve(&cli.program, &bad).unwrap_err().contains("R debe"));
+        assert_eq!(cli.calls(), "", "the CLI must not run for an invalid request");
+    }
+
+    #[test]
+    fn improving_reports_etabs_closed_in_spanish() {
+        let closed = FakeCli::new("improve_closed", r#"{"error":"x","kind":"etabs_not_open"}"#, "", 2);
+        assert!(improve(&closed.program, &improve_request("P4")).unwrap_err().contains("ETABS no está abierto"));
+    }
+
+    #[test]
+    fn the_improve_request_from_the_webview_flattens_the_design_fields() {
+        let with: ImproveRequest = serde_json::from_str(
+            r#"{"pier":"P4","r":4.86,"drift_factor":4.131,"combos":["A"],"seismic":["SX"],"mua_at":null,"out_dir":"C:/o","baseline":"C:/o/resultado_design.json"}"#,
+        )
+        .unwrap();
+        assert_eq!((with.design.pier.as_deref(), with.baseline.as_deref()), (Some("P4"), Some("C:/o/resultado_design.json")));
+        let without: ImproveRequest = serde_json::from_str(
+            r#"{"pier":"P4","r":4.86,"drift_factor":4.131,"combos":["A"],"seismic":["SX"],"mua_at":null,"out_dir":"C:/o"}"#,
+        )
+        .unwrap();
+        assert!(without.baseline.is_none());
     }
 
     #[test]

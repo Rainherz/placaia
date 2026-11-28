@@ -152,5 +152,42 @@ export interface EtabsDesign {
   takeoff: string | null; steel_total_kg: number; complete: boolean;
 }
 
+/** Why a way of designing the pier is offered. `requires_engineer_decision`: Mua criterion and section changes are
+ * the engineer's call; PlacaIA lists them and never picks. */
+export interface EtabsAlternative {
+  id: string; label: string; kind: "baseline" | "groups" | "grid" | "mua";
+  changes: string[]; requires_engineer_decision: boolean;
+  decision: "mua_criterion" | "section_change" | null; note: string | null;
+  mua_at: MuaCriterion | null;
+  found: boolean; complete: boolean; shear_ok: boolean;
+  steel_total_kg: number; max_demand_capacity: number; delta_steel_kg: number; delta_max_demand_capacity: number;
+  /** 1 = best of the comparison (the current design takes part in it). */
+  rank: number;
+  files: { sections: string[]; dxf: string[]; memoria: string[] };
+  run_id: string | null;
+  /** Full outcome of the pier with this alternative (groups and files): what replaces the row. */
+  design: EtabsPier | null;
+  /** resultado_design.json of this design: the baseline of a later improvement. */
+  design_file: string | null;
+}
+
+/** Web thickness the engine's shear design accepts where Vn max is exceeded. A suggestion about the model: never applied. */
+export interface EtabsSectionChange {
+  found: boolean; step_cm: number; max_extra_cm: number;
+  groups: { stories: string[]; failing_stories: string[]; current_thickness_cm: number; needed_thickness_cm: number | null; found: boolean }[];
+  requires_engineer_decision: boolean; applied: boolean; note: string;
+}
+
+export interface EtabsImprovement {
+  pier: string; mua_at: MuaCriterion;
+  baseline: EtabsAlternative; alternatives: EtabsAlternative[];
+  /** Ids best first, the current design included. */
+  ranking: string[]; suggested: string | null; notes: string[];
+  section_change: EtabsSectionChange | null;
+}
+
+/** The design the engineer ran, for one pier, plus the earlier result to reuse as the baseline. */
+export interface EtabsImproveRequest extends EtabsDesignRequest { baseline: string | null }
+
 /** Values of the ETABS design that pre-fill the shear and boundary panels (the engineer can edit them). */
 export interface DesignHint { hm: number; delta_u: number; r: number | null }

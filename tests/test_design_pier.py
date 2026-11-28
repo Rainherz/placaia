@@ -1,6 +1,7 @@
 """End-to-end design of a pier with ETABS simulated: forces, story groups, layout, boundary,
 shear, ties, steel take-off, DXF and report, all through the MCP tools and the engine."""
 
+import json
 from pathlib import Path
 
 import openpyxl
@@ -85,6 +86,8 @@ def test_design_building_skips_columns_and_writes_the_takeoff(fake_etabs, monkey
                               seismic_cases=["SDX"], project="Prueba")
     assert set(res["designed"]) == {"PX"} and set(res["skipped"]) == {"C1", "PZ"}
     assert "ortogonal" in res["skipped"]["PZ"]
+    saved = json.loads((fake_etabs / "edificio" / "PX" / "resultado_design.json").read_text(encoding="utf-8"))
+    assert saved["pier"] == "PX" and "levels_m" in saved  # what `placaia improve --baseline` reuses
     book = openpyxl.load_workbook(res["takeoff"])["Metrado"]
     assert "SIN APROBAR" in book["A2"].value
     assert res["steel_total_kg"] == pytest.approx(res["designed"]["PX"]["steel_total_kg"])

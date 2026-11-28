@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import type {
-  CliInfo, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsGroup, EtabsPier, EtabsStatus, MuaCriterion, Sign,
+  CliInfo, EtabsAlternative, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsGroup, EtabsImproveRequest, EtabsImprovement,
+  EtabsPier, EtabsStatus, MuaCriterion, Sign,
 } from "../types";
+import { ImproveCard } from "./ImproveCard";
 
 /** What this step needs from the backend; the app wires it to the Rust commands. */
 export interface EtabsEngine {
@@ -10,7 +12,24 @@ export interface EtabsEngine {
   status: () => Promise<EtabsStatus>;
   displacement: (pier: string, cases: string[]) => Promise<EtabsDisplacement>;
   design: (request: EtabsDesignRequest) => Promise<EtabsDesign>;
+  improve: (request: EtabsImproveRequest) => Promise<EtabsImprovement>;
   pickFolder: () => Promise<string | null>;
+}
+
+/** What the app assistant can do with the design on screen: it asks for the same improvement the "Mejorar" button runs. */
+export interface EtabsBridge {
+  /** Walls of the design in this session (empty before one was run). */
+  piers: () => string[];
+  improve: (pier: string) => Promise<EtabsImprovement>;
+}
+
+/** An alternative the engineer chose for a wall: the next improvement starts from it. */
+interface InUse { label: string; mua_at: MuaCriterion | null; baseline: string | null }
+
+/** `resultado_design.json` the CLI left for a wall: in the output folder for one wall, in the wall's own folder for all. */
+function baselinePath(request: EtabsDesignRequest, pier: string) {
+  const out = request.out_dir.replace(/[\\/]+$/, "");
+  return request.pier ? `${out}/resultado_design.json` : `${out}/${pier}/resultado_design.json`;
 }
 
 /** A group the engineer wants to review in the verification flow, with what produced it. */
@@ -44,7 +63,16 @@ function groupName(g: EtabsGroup) {
   return g.title ?? (g.stories.length > 1 ? `${g.stories[0]}-${g.stories[g.stories.length - 1]}` : (g.stories[0] ?? "-"));
 }
 
-function Results({ design, onOpen }: { design: EtabsDesign; onOpen: (pier: EtabsPier, group: EtabsGroup) => void }) {
+function Results({ design, onOpen, onImprove, improving, improvements, inUse, onUse, onClose }: {
+  design: EtabsDesign;
+  onOpen: (pier: EtabsPier, group: EtabsGroup) => void;
+  onImprove: (pier: string) => void;
+  improving: string | null;
+  improvements: Record<string, EtabsImprovement>;
+  inUse: Record<string, InUse>;
+  onUse: (improvement: EtabsImprovement, alternative: EtabsAlternative) => void;
+  onClose: (pier: string) => void;
+}) {
   return (
     <div className="etabs-results">
       <p className="etabs-summary">
@@ -59,11 +87,13 @@ function Results({ design, onOpen }: { design: EtabsDesign; onOpen: (pier: Etabs
             {p.delta_u_cm !== null && <> · δu <span className="mono">{num(p.delta_u_cm, 2)} cm</span>{p.seismic_case ? ` (${p.seismic_case})` : ""}</>}
             {" · "}<span className={p.complete ? "ok" : "bad"}>{p.complete ? "completo" : "revisar"}</span>
             {p.advice && <span className="muted"> · {p.advice}</span>}
+            {inUse[p.pier] && <span className="etabs-in-use"> · Alternativa en uso en {p.pier}: {inUse[p.pier].label}</span>}
+            {" "}<button type="button" className="link" aria-label={`Mejorar ${p.pier}`} disabled={improving !== null} onClick={() => onImprove(p.pier)}>Mejorar</button>
           </li>
         ))}
       </ul>
       <div className="table-wrap etabs-table">
-        <table>
+        <table aria-label="Resultados del diseño">
           <thead>
             <tr>
               <th>Placa</th><th>Pisos</th><th>Armado</th><th>D/C uniaxial</th><th>D/C biaxial</th>
@@ -105,6 +135,9 @@ function Results({ design, onOpen }: { design: EtabsDesign; onOpen: (pier: Etabs
           </tbody>
         </table>
       </div>
+      {design.piers.filter((p) => improvements[p.pier]).map((p) => (
+        <ImproveCard key={p.pier} improvement={improvements[p.pier]} onUse={(a) => onUse(improvements[p.pier], a)} onClose={() => onClose(p.pier)} />
+      ))}
       {Object.keys(design.skipped).length > 0 && (
         <>
           <h3 className="articles-title">Placas omitidas</h3>
@@ -120,10 +153,11 @@ function Results({ design, onOpen }: { design: EtabsDesign; onOpen: (pier: Etabs
 
 /** Design from the model open in ETABS: read it, set the engineer's parameters, run, and open any group for review.
  * The numbers come from the engine through the `placaia` command line; this step only asks and lists. */
-export function EtabsStep({ desktop, engine, onOpen }: {
+export function EtabsStep({ desktop, engine, onOpen, bridge }: {
   desktop: boolean;
   engine: EtabsEngine;
   onOpen: (target: OpenTarget) => void;
+  bridge?: { current: EtabsBridge | null };
 }) {
   const [model, setModel] = useState<EtabsStatus | null>(null);
   const [reading, setReading] = useState(false);
@@ -139,6 +173,9 @@ export function EtabsStep({ desktop, engine, onOpen }: {
   const [design, setDesign] = useState<{ result: EtabsDesign; request: EtabsDesignRequest } | null>(null);
   const [preview, setPreview] = useState<EtabsDisplacement | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [improving, setImproving] = useState<string | null>(null);
+  const [improvements, setImprovements] = useState<Record<string, EtabsImprovement>>({});
+  const [inUse, setInUse] = useState<Record<string, InUse>>({});
   const [cli, setCli] = useState<CliInfo | null>(null);
   const [cliPath, setCliPath] = useState("");
 
@@ -185,6 +222,8 @@ export function EtabsStep({ desktop, engine, onOpen }: {
     setBusy(true);
     setError(null);
     setDesign(null);
+    setImprovements({});
+    setInUse({});
     try {
       setDesign({ result: await engine.design(req), request: req });
     } catch (e) {
@@ -192,6 +231,50 @@ export function EtabsStep({ desktop, engine, onOpen }: {
     } finally {
       setBusy(false);
     }
+  };
+
+  const improvePier = async (name: string): Promise<EtabsImprovement> => {
+    if (!design) throw new Error("No hay un diseño desde ETABS en esta sesión: primero diseña la placa en «Desde ETABS».");
+    if (!design.result.piers.some((p) => p.pier === name)) {
+      throw new Error(`La placa ${name} no está en el diseño actual (placas: ${design.result.piers.map((p) => p.pier).join(", ") || "ninguna"}).`);
+    }
+    const used = inUse[name];
+    const request: EtabsImproveRequest = {
+      ...design.request, pier: name, mua_at: used ? used.mua_at : design.request.mua_at,
+      baseline: used ? used.baseline : baselinePath(design.request, name),
+    };
+    setImproving(name);
+    setError(null);
+    try {
+      const found = await engine.improve(request);
+      setImprovements((m) => ({ ...m, [name]: found }));
+      return found;
+    } catch (e) {
+      setError(asText(e));
+      throw new Error(asText(e));
+    } finally {
+      setImproving(null);
+    }
+  };
+
+  // The assistant calls the very same function the button does, so both see the same card.
+  useEffect(() => {
+    if (!bridge) return;
+    bridge.current = { piers: () => design?.result.piers.map((p) => p.pier) ?? [], improve: improvePier };
+    return () => { bridge.current = null; };
+  });
+
+  // The alternative replaces the wall's row and files; the totals follow. It stays unapproved: the engineer signs later.
+  const useAlternative = (found: EtabsImprovement, alt: EtabsAlternative) => {
+    if (!alt.design) return;
+    const replaced: EtabsPier = { ...alt.design, pier: found.pier };
+    setDesign((d) => {
+      if (!d) return d;
+      const piers = d.result.piers.map((p) => (p.pier === found.pier ? replaced : p));
+      return { ...d, result: { ...d.result, piers, steel_total_kg: piers.reduce((t, p) => t + p.steel_total_kg, 0), complete: piers.every((p) => p.complete) } };
+    });
+    setInUse((m) => ({ ...m, [found.pier]: { label: alt.label, mua_at: alt.mua_at, baseline: alt.design_file } }));
+    setImprovements(({ [found.pier]: _closed, ...rest }) => rest);
   };
 
   const chooseFolder = async () => {
@@ -324,10 +407,22 @@ export function EtabsStep({ desktop, engine, onOpen }: {
         </p>
       )}
 
+      {improving && (
+        <p className="note" role="status">
+          Buscando mejoras de {improving} con el motor: diseña varias alternativas y puede tardar varios minutos. No cierres ETABS ni esta ventana.
+        </p>
+      )}
+
       {design && (
         <Results
           design={design.result}
           onOpen={(p, g) => g.section && onOpen({ section: g.section, pier: p, group: g, request: design.request })}
+          onImprove={(name) => { improvePier(name).catch(() => undefined); }}
+          improving={improving}
+          improvements={improvements}
+          inUse={inUse}
+          onUse={useAlternative}
+          onClose={(name) => setImprovements(({ [name]: _closed, ...rest }) => rest)}
         />
       )}
 

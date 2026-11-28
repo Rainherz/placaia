@@ -1,7 +1,7 @@
 // Backend access. The desktop app calls the Rust commands. The bundled P1A example (also used in a
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Analysis, ApprovalRecord, ApprovalRequest, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsStatus, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
 
 export const desktop = isTauri();
 
@@ -126,6 +126,12 @@ export async function etabsDisplacement(pier: string, cases: string[]): Promise<
 export async function etabsDesign(request: EtabsDesignRequest): Promise<EtabsDesign> {
   needDesktop();
   return invoke<EtabsDesign>("etabs_design", { request });
+}
+
+/** Alternatives to a designed wall, evaluated by the engine (minutes). Nothing is applied or approved. */
+export async function etabsImprove(request: EtabsImproveRequest): Promise<EtabsImprovement> {
+  needDesktop();
+  return invoke<EtabsImprovement>("etabs_improve", { request });
 }
 
 /** Ask for the output folder. Returns the path, or null if the engineer cancelled. */
