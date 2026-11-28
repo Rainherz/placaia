@@ -442,6 +442,12 @@ LAYOUT_GRID = {
 }
 
 
+EXTENDED_GRID = {
+    "core_bars": ['3/4"', '1"', '1 3/8"'], "core_lengths": [60, 80, 100, 120, 150, 180, 200, 250],
+    "core_spacings": [10, 12.5, 15], "web_bars": ['3/8"', '1/2"', '5/8"', '3/4"'], "web_spacings": [15, 20, 25],
+}
+
+
 def _layouts(grid: dict | None, cover: float) -> list[etabs_section.Layout]:
     g = {**LAYOUT_GRID, **(grid or {})}
     return [etabs_section.Layout(cb, L, sc, wb, sw, cover)
@@ -624,6 +630,10 @@ def design_pier(
               "stories": order, "forces": forces, "groups": []}
 
     grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list)
+    if not grouping["found"] and grid is None:  # one retry with heavier bars and longer cores
+        grid = EXTENDED_GRID
+        grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list)
+        result["extended_grid"] = True
     if not grouping["found"]:
         return {**result, "found": False, "infeasible_stories": grouping.get("infeasible_stories", []),
                 "advice": "ningún armado de la grilla cumple flexocompresión en esos pisos: amplía la grilla "

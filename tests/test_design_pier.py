@@ -87,3 +87,17 @@ def test_design_building_skips_columns_and_writes_the_takeoff(fake_etabs, monkey
     book = openpyxl.load_workbook(res["takeoff"])["Metrado"]
     assert "SIN APROBAR" in book["A2"].value
     assert res["steel_total_kg"] == pytest.approx(res["designed"]["PX"]["steel_total_kg"])
+
+
+def test_impossible_demands_retry_the_extended_grid_and_name_the_stories(fake_etabs, monkeypatch):
+    def huge(out_path, combos, piers=None):
+        rows = ["Story,Pier,Output Case,Location,P,V2,V3,T,M2,M3"]
+        rows += [f"{st},PX,Comb1,Bottom,-100,10,0,0,0,{90000 if st == 'N2' else 10}" for st in STORIES]
+        Path(out_path).write_text("\n".join(rows) + "\n", encoding="utf-8")
+        return {"path": out_path}
+
+    monkeypatch.setattr(srv, "etabs_export_pier_forces", huge)
+    res = srv.design_pier("PX", str(fake_etabs / "imposible"), r=4.86, drift_factor=4.131, combos=["Comb1"],
+                          seismic_cases=["SDX"])
+    assert res["found"] is False and res["extended_grid"] is True
+    assert res["infeasible_stories"] == ["N2"] and "grilla" in res["advice"]
