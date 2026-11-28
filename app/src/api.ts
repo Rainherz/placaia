@@ -277,3 +277,19 @@ export async function pickSavePath(title: string, defaultPath: string, label: st
   const path = await save({ title, defaultPath, filters: [{ name: label, extensions }] });
   return path ?? null;
 }
+
+/** Save a text file the user names (desktop: save dialog; browser: a download). Returns where. */
+export async function saveText(title: string, defaultName: string, label: string, extension: string, contents: string): Promise<string | null> {
+  if (desktop && !demoMode()) {
+    const path = await pickSavePath(title, defaultName, label, [extension]);
+    if (!path) return null;
+    await invoke("save_text", { path, contents });
+    return path;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([contents], { type: "text/markdown;charset=utf-8" }));
+  a.download = defaultName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  return defaultName;
+}

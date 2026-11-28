@@ -4,6 +4,7 @@ import type { ModelData, ToolEvent, Turn } from "./assistant";
 import { ApprovalStep } from "./components/ApprovalStep";
 import { AssistantDrawer } from "./components/AssistantDrawer";
 import { AssistantPanel } from "./components/AssistantPanel";
+import { buildReport } from "./report";
 import { BiaxialPanel } from "./components/BiaxialPanel";
 import { BoundaryPanel } from "./components/BoundaryPanel";
 import { CombosTable } from "./components/CombosTable";
@@ -229,6 +230,24 @@ export default function App() {
   const runShear = (p: ShearParams) => { setModelData((d) => ({ ...d, hm: p.hm })); return api.shear(sign!, p); };
   const runBoundary = (p: BoundaryParams) => { setModelData((d) => ({ ...d, hm: p.hm, delta_u: p.delta_u })); return api.boundary(sign!, p); };
 
+  // Calculation report from the engine's results; boundary elements when hm and δu are known.
+  const writeReport = async (notes: string | null) => {
+    if (!project || !sign || !analysis) throw new Error("Primero abre la placa y elige el signo.");
+    const critical = [...analysis.checks].sort((x, y) => Math.max(y.dc_strong, y.dc_weak) - Math.max(x.dc_strong, x.dc_weak))[0];
+    const boundary = modelData.hm && modelData.delta_u && critical
+      ? await api.boundary(sign, { story: critical.story, location: critical.location, hm: modelData.hm, delta_u: modelData.delta_u }).catch(() => null)
+      : null;
+    const markdown = buildReport({
+      project, sign, analysis, boundary, notes,
+      date: new Date().toISOString().slice(0, 10),
+      revisions: proposal?.revision.applied ? [proposal.revision] : [],
+      approval: approved,
+    });
+    const name = `Memoria ${project.pier ?? project.name}.md`;
+    const saved = await api.saveText("Guardar memoria de cálculo", name, "Markdown", "md", markdown);
+    return { saved, markdown };
+  };
+
   const askAssistant = async (question: string, onTool: (e: ToolEvent) => void) => {
     if (!project || !sign) throw new Error("Primero carga los archivos y elige el signo.");
     const { ask, createClient, apiMessage } = await import("./assistant"); // loads the SDK only when used
@@ -237,7 +256,7 @@ export default function App() {
         client: createClient(apiKey),
         history: chat,
         question,
-        ctx: { project, sign, modelData, onTool, etabs: etabsBridge, proposeLayout: requestProposal, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary, biaxial: api.checkBiaxial } },
+        ctx: { project, sign, modelData, onTool, etabs: etabsBridge, proposeLayout: requestProposal, writeReport, engine: { analyze: api.analyze, alternative: api.alternative, shear: api.shear, boundary: api.boundary, biaxial: api.checkBiaxial } },
       });
       setChat(r.history);
       return r.text;
@@ -443,6 +462,7 @@ export default function App() {
                   ) : (
                     <span className="muted" title="Disponible en la app de escritorio con tus archivos">Exportar DXF (escritorio)</span>
                   )}
+                  <button className="link" onClick={() => writeReport(null).catch(fail)}>Memoria de cálculo</button>
                 </span>
               </div>
               <div className="section-row">

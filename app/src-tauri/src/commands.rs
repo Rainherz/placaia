@@ -57,6 +57,12 @@ pub fn check_biaxial(state: State<'_, AppState>, sign: SignRequest) -> Result<Bi
     with_project(&state, |p| Ok(service::biaxial(p, sign)))
 }
 
+/// Write a text file the user chose in the save dialog (the calculation report).
+#[tauri::command]
+pub fn save_text(path: String, contents: String) -> Result<(), String> {
+    std::fs::write(&path, contents).map_err(|e| format!("No se pudo guardar {path}: {e}"))
+}
+
 #[tauri::command]
 pub fn export_dxf(state: State<'_, AppState>, path: String) -> Result<(), String> {
     with_project(&state, |p| service::export_dxf(p, &path))

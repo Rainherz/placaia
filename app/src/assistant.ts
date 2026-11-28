@@ -34,6 +34,8 @@ export interface AssistantContext {
   /** Ask the engine for a layout proposal keeping `locked` zones; it shows up for the engineer to
    * accept or reject (the assistant never applies it). */
   proposeLayout?: (options: RedesignOptions) => Promise<Proposal>;
+  /** Builds the calculation report from the engine's results and saves it; returns where and its text. */
+  writeReport?: (notes: string | null) => Promise<{ saved: string | null; markdown: string }>;
 }
 
 export type Turn = { role: "user" | "assistant"; content: string };
@@ -145,6 +147,27 @@ export function buildTools(ctx: AssistantContext) {
         return { data: f, summary: verdict(f.passes, f.max_demand_capacity) };
       }),
     }),
+    ...(ctx.writeReport ? [betaTool({
+      name: "write_report",
+      description: "Genera la memoria de cálculo de la placa (datos, flexocompresión, elementos de borde y corte si el ingeniero ya los verificó, cambios de armado y aprobación) con las cifras del motor, y la guarda. Úsala cuando el ingeniero pida la memoria o el informe.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          observations: {
+            type: "string",
+            description: "Observaciones breves para la sección 'Observaciones del asistente' (qué gobierna el diseño, qué falta verificar). Sin cifras nuevas: solo las que ya devolvió el motor.",
+          },
+        },
+        additionalProperties: false,
+      },
+      run: (input) => guarded(ctx, "write_report", input, async () => {
+        const r = await ctx.writeReport!(((input as { observations?: string }).observations ?? null));
+        return {
+          data: { saved: r.saved, report: r.markdown.slice(0, 6000) },
+          summary: r.saved ? `memoria guardada: ${r.saved}` : "memoria generada (no se guardó)",
+        };
+      }),
+    })] : []),
     ...(ctx.proposeLayout ? [betaTool({
       name: "propose_layout",
       description: "Pide al motor una propuesta de armado: sube diámetros solo donde las cargas salen del diagrama y los baja donde sobra, sin tocar las zonas indicadas en keep_zones. La propuesta aparece en el panel para que el ingeniero la acepte o rechace; tú no la aplicas.",
@@ -315,6 +338,7 @@ export function systemPrompt(project: Project, sign: Sign, data: ModelData) {
     "- El panel es angosto: responde breve, en markdown simple (negritas, listas cortas). Usa una tabla solo si compara pocas columnas.",
     "- La convención de signo de M, hm y δu los define el ingeniero desde su modelo. No los supongas; si faltan, pídelos.",
     "- Cuando propongas un armado alternativo, verifícalo antes con check_alternative y di si cumple y cuánto acero ahorra o agrega.",
+    "- Si el ingeniero pide la memoria de cálculo, usa write_report; luego dile dónde quedó y resume en pocas líneas qué contiene y qué falta verificar.",
     "- Si el ingeniero pide una propuesta de armado o un cambio a la propuesta (no tocar una zona, uniformizar o fijar la longitud de los núcleos, un diámetro mínimo en núcleos o un máximo), usa propose_layout: la propuesta aparece en el panel y en la vista principal para que él la acepte o rechace.",
     "- La verificación biaxial está disponible con check_biaxial (sign: as_exported, inverted o both); úsala siempre que el ingeniero pida biaxial.",
     "- Mientras el ingeniero no haya confirmado la convención de signo, puedes evaluar ambos signos con sign=both y reportarlos lado a lado; nunca elijas uno por tu cuenta.",
