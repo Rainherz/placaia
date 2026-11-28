@@ -21,7 +21,8 @@ import { StoryElevation } from "./components/StoryElevation";
 import { Wall3D } from "./components/Wall3D";
 import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
-import { Stepper, type StepId } from "./components/Stepper";
+import { Stepper, ToolTabs, type StepId, type ViewId } from "./components/Stepper";
+import { ZapatasStep, type ZapatasEngine } from "./components/ZapatasStep";
 import { TitleBlock } from "./components/TitleBlock";
 import { dcOf, type Proposal, type Revision, type RedesignOptions, type SizeLimits, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
 import "./App.css";
@@ -81,10 +82,19 @@ const model3dEngine: Model3DEngine = {
   pickIfcPath: (name) => api.pickSavePath("Guardar IFC del edificio", name, "IFC", ["ifc"]),
 };
 
+const zapatasEngine: ZapatasEngine = {
+  config: () => api.zapatasConfig(),
+  saveConfig: (url, dir) => api.zapatasSaveConfig(url, dir),
+  status: (url) => api.zapatasStatus(url),
+  start: () => api.zapatasStart(),
+  openBrowser: (url) => api.zapatasOpenBrowser(url),
+  pickFolder: () => api.pickFolder("Carpeta del proyecto de zapatas"),
+};
+
 const HINT_NOTE = "Valores del diseño desde ETABS: hm del modelo y δu = factor × desplazamiento elástico. Puedes editarlos.";
 
 export default function App() {
-  const [step, setStep] = useState<StepId>("files");
+  const [step, setStep] = useState<ViewId>("files");
   const [files, setFiles] = useState<Files>({ cdb: null, etabs: null });
   const [project, setProject] = useState<Project | null>(null);
   const [choice, setChoice] = useState<Sign | null>(null); // selected in step 2
@@ -104,6 +114,7 @@ export default function App() {
   const [check, setCheck] = useState<Check>("flexure");
   const [etabsSeen, setEtabsSeen] = useState(false); // the ETABS step keeps its form and results once visited
   const [model3dSeen, setModel3dSeen] = useState(false); // so does the 3D model (camera, selection, cut)
+  const [zapatasSeen, setZapatasSeen] = useState(false); // and the external footing program, so its frame is not reloaded
   const [designDir, setDesignDir] = useState<string | null>(null); // output folder of the last design in this session
   const [hint, setHint] = useState<DesignHint | null>(null);
   const [example, setExample] = useState<{ shear: ShearParams; boundary: BoundaryParams } | null>(null);
@@ -161,9 +172,10 @@ export default function App() {
     }
   };
 
-  const go = (s: StepId) => {
+  const go = (s: ViewId) => {
     if (s === "etabs") setEtabsSeen(true);
     if (s === "model3d") setModel3dSeen(true);
+    if (s === "zapatas") setZapatasSeen(true);
     setStep(s);
   };
 
@@ -385,6 +397,7 @@ export default function App() {
       <header className="toolbar">
         <div className="brand">Placa<span>IA</span></div>
         <Stepper current={step} reachable={reachable} onGo={go} />
+        <ToolTabs current={step} onGo={go} />
       </header>
 
       {error && <p className="error" role="alert">{error}</p>}
@@ -399,6 +412,12 @@ export default function App() {
       {model3dSeen && (
         <div hidden={step !== "model3d"}>
           <Model3DStep desktop={api.desktop} engine={model3dEngine} folder={designDir} onOpen={openFromModel} />
+        </div>
+      )}
+
+      {zapatasSeen && (
+        <div hidden={step !== "zapatas"} className="zapatas-host">
+          <ZapatasStep desktop={api.desktop} engine={zapatasEngine} />
         </div>
       )}
 

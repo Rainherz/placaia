@@ -144,3 +144,20 @@ describe("guided flow", () => {
     expect((screen.getByRole("radio", { name: /Invertido/ }) as HTMLInputElement).checked).toBe(true);
   });
 });
+
+describe("Zapatas tab", () => {
+  it("is a separate program outside the numbered steps, reachable from the start, and leaves the flow untouched", async () => {
+    render(<App />);
+    const steps = screen.getByRole("navigation", { name: "Pasos" });
+    expect(steps.textContent).not.toContain("Zapatas");
+    expect(screen.getByRole("navigation", { name: "Programas externos" }).textContent).toContain("Zapatas");
+
+    fireEvent.click(screen.getByRole("button", { name: /Zapatas/ }));
+    expect(await screen.findByText(/Disponible en la app de escritorio/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Zapatas/ }).getAttribute("aria-current")).toBe("step");
+    expect(steps.querySelector("[aria-current]")).toBeNull(); // no numbered step is current meanwhile
+
+    fireEvent.click(step(/Archivos/));
+    expect(screen.getByRole("button", { name: /Usar archivos de ejemplo/ })).toBeTruthy();
+  });
+});

@@ -63,13 +63,18 @@ pub fn current_cli(data_dir: &Path) -> CliInfo {
 }
 
 fn read_setting(data_dir: &Path) -> Option<String> {
+    read_string_setting(data_dir, SETTING_KEY)
+}
+
+/// One text value of the settings file (shared with the settings of the other external programs).
+pub(crate) fn read_string_setting(data_dir: &Path, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(data_dir.join(SETTINGS_FILE)).ok()?;
     let doc: Value = serde_json::from_str(&text).ok()?;
-    doc.get(SETTING_KEY)?.as_str().map(str::to_string)
+    doc.get(key)?.as_str().map(str::to_string)
 }
 
 /// Read the settings file, change it and write it back; keys the closure does not touch are kept.
-fn update_settings(data_dir: &Path, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
+pub(crate) fn update_settings(data_dir: &Path, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Result<(), String> {
     let path = data_dir.join(SETTINGS_FILE);
     let mut doc: serde_json::Map<String, Value> = std::fs::read_to_string(&path)
         .ok()

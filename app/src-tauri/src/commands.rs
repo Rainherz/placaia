@@ -9,6 +9,7 @@ use crate::audit::ApprovalRecord;
 use crate::autocad;
 use crate::etabs;
 use crate::live;
+use crate::zapatas;
 use crate::service::{self, Analysis, ApprovalRequest, BiaxialReport, BoundaryParams, Project, SignRequest, WallShear, WallShearParams};
 use placa_core::boundary::EndCheck;
 
@@ -307,4 +308,45 @@ pub async fn model3d_export_ifc(app: tauri::AppHandle, dir: String, out: String)
 pub async fn etabs_improve(app: tauri::AppHandle, request: etabs::ImproveRequest) -> Result<etabs::ImproveOutcome, String> {
     let cli = etabs::current_cli(&data_dir(&app)?);
     off_ui(move || etabs::improve(&cli.program, &request)).await
+}
+
+// ---- "Zapatas": a separate program shown in an iframe; PlacaIA only checks, starts and stops it ----
+
+#[tauri::command]
+pub fn zapatas_config_get(app: tauri::AppHandle) -> Result<zapatas::ZapatasSettings, String> {
+    Ok(zapatas::read_settings(&data_dir(&app)?))
+}
+
+/// Save the address and the folder of the footing program (blank clears either).
+#[tauri::command]
+pub fn zapatas_config_set(app: tauri::AppHandle, url: String, dir: String) -> Result<zapatas::ZapatasSettings, String> {
+    zapatas::write_settings(&data_dir(&app)?, &url, &dir)
+}
+
+/// Whether something answers HTTP at `url`.
+#[tauri::command]
+pub async fn zapatas_status(url: String) -> Result<bool, String> {
+    off_ui(move || zapatas::is_reachable(&url)).await
+}
+
+/// Start the program from the saved folder and wait (up to 30 s) until it answers.
+#[tauri::command]
+pub async fn zapatas_start(app: tauri::AppHandle) -> Result<(), String> {
+    let settings = zapatas::read_settings(&data_dir(&app)?);
+    off_ui(move || {
+        use tauri::Manager;
+        app.state::<zapatas::Runner>().start(&settings.url, &settings.dir, zapatas::START_TIMEOUT)
+    })
+    .await
+}
+
+/// Stop the program if PlacaIA started it; one started by someone else is left alone.
+#[tauri::command]
+pub fn zapatas_stop(runner: State<'_, zapatas::Runner>) {
+    runner.stop();
+}
+
+#[tauri::command]
+pub fn zapatas_open_browser(url: String) -> Result<(), String> {
+    zapatas::open_in_browser(&url)
 }

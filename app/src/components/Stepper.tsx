@@ -1,5 +1,8 @@
 export type StepId = "etabs" | "files" | "sign" | "results" | "approval" | "model3d";
 
+/** Views of the app: the design flow plus the independent external tools. */
+export type ViewId = StepId | "zapatas";
+
 export const STEPS: { id: StepId; label: string; hint: string }[] = [
   { id: "etabs", label: "Desde ETABS", hint: "Diseño del modelo abierto" },
   { id: "files", label: "Archivos", hint: "Sección y fuerzas" },
@@ -11,7 +14,7 @@ export const STEPS: { id: StepId; label: string; hint: string }[] = [
 
 /** The design flow is a real sequence, so steps are numbered; later steps unlock as data is ready. */
 export function Stepper({ current, reachable, onGo }: {
-  current: StepId;
+  current: ViewId;
   reachable: Set<StepId>;
   onGo: (s: StepId) => void;
 }) {
@@ -32,6 +35,21 @@ export function Stepper({ current, reachable, onGo }: {
           </span>
         </button>
       ))}
+    </nav>
+  );
+}
+
+/** Programs that run on their own and are only shown inside PlacaIA. They are not part of the numbered flow
+ * and never touch it: they stay reachable at any time. */
+export function ToolTabs({ current, onGo }: { current: ViewId; onGo: (v: ViewId) => void }) {
+  return (
+    <nav className="stepper stepper-tools" aria-label="Programas externos">
+      <button className="step" aria-current={current === "zapatas" ? "step" : undefined} onClick={() => onGo("zapatas")}>
+        <span className="step-text">
+          <span className="step-label">Zapatas</span>
+          <span className="step-hint">Programa externo</span>
+        </span>
+      </button>
     </nav>
   );
 }

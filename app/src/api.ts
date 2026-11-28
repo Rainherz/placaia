@@ -200,6 +200,46 @@ export async function etabsImprove(request: EtabsImproveRequest): Promise<EtabsI
   return invoke<EtabsImprovement>("etabs_improve", { request });
 }
 
+// ---- "Zapatas": a separate footing program, shown in an iframe; the backend only checks, starts and stops it ----
+
+const ZAPATAS_DESKTOP = "El programa de zapatas se maneja desde la app de escritorio.";
+export interface ZapatasConfig { url: string; dir: string }
+
+/** Saved address and project folder of the footing program (the defaults when nothing was saved). */
+export async function zapatasConfig(): Promise<ZapatasConfig> {
+  needDesktop(ZAPATAS_DESKTOP);
+  return invoke<ZapatasConfig>("zapatas_config_get");
+}
+
+/** Save the address and the folder (blank clears either); the backend refuses non-local addresses. */
+export async function zapatasSaveConfig(url: string, dir: string): Promise<ZapatasConfig> {
+  needDesktop(ZAPATAS_DESKTOP);
+  return invoke<ZapatasConfig>("zapatas_config_set", { url, dir });
+}
+
+/** True when something answers HTTP at the address. */
+export async function zapatasStatus(url: string): Promise<boolean> {
+  needDesktop(ZAPATAS_DESKTOP);
+  return invoke<boolean>("zapatas_status", { url });
+}
+
+/** Start the program from the saved folder and wait (up to 30 s) until it answers. */
+export async function zapatasStart(): Promise<void> {
+  needDesktop(ZAPATAS_DESKTOP);
+  return invoke<void>("zapatas_start");
+}
+
+/** Stop the program if PlacaIA started it. */
+export async function zapatasStop(): Promise<void> {
+  needDesktop(ZAPATAS_DESKTOP);
+  return invoke<void>("zapatas_stop");
+}
+
+export async function zapatasOpenBrowser(url: string): Promise<void> {
+  needDesktop(ZAPATAS_DESKTOP);
+  return invoke<void>("zapatas_open_browser", { url });
+}
+
 /** Ask for the output folder. Returns the path, or null if the engineer cancelled. */
 export async function pickFolder(title: string): Promise<string | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");
