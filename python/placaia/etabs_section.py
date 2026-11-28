@@ -59,8 +59,17 @@ def to_local(segments: list[Segment], axis_angle_deg: float) -> list[Segment]:
     a = math.radians(axis_angle_deg)
     e2 = (math.cos(a), math.sin(a))
     e3 = (-math.sin(a), math.cos(a))  # local 3 = local 1 (up) x local 2
-    f = lambda p: (_r(p[0] * e3[0] + p[1] * e3[1]), _r(p[0] * e2[0] + p[1] * e2[1]))  # noqa: E731
+    f = lambda p: (_snap(p[0] * e3[0] + p[1] * e3[1]), _snap(p[0] * e2[0] + p[1] * e2[1]))  # noqa: E731
     return [Segment(f(s.a), f(s.b), s.t) for s in segments]
+
+
+SNAP_CM = 0.1  # rotated coordinates are snapped to 1 mm, the precision of the model itself
+
+
+def _snap(v: float) -> float:
+    """Snap a rotated coordinate to the 1 mm grid, so a wall inclined in plan but aligned with
+    its pier axis becomes exactly orthogonal in local axes (trigonometric noise removed)."""
+    return _r(round(v / SNAP_CM) * SNAP_CM)
 
 
 def merge(segments: list[Segment]) -> list[Segment]:

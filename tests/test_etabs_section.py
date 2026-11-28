@@ -288,3 +288,14 @@ def test_area_index_is_read_once_and_properties_stay_live():
     m.prop = "PL40"
     assert es.read_segments(m, "PX", "N1")[0][0].t == 40.0  # thickness read live
     es.clear_cache()
+
+
+def test_wall_inclined_in_plan_is_orthogonal_in_its_pier_axes():
+    import math
+
+    a = math.radians(33.7)
+    end = (450 * math.cos(a), 450 * math.sin(a))  # 4.5 m wall at 33.7° in plan
+    wall = es.build_wall([Segment((0, 0), end, 30)], axis_angle=33.7, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
+    assert wall.rects == [{"x": 0.0, "y": 0.0, "w": 30.0, "h": 450.0}]
+    with pytest.raises(ValueError, match="ortogonal"):  # axis not along the wall: still refused
+        es.build_wall([Segment((0, 0), end, 30)], axis_angle=0.0, fc_mpa=21, fy_kg_cm2=4200, layout=LAYOUT)
