@@ -66,7 +66,22 @@ export interface Analysis {
   sign: Sign; summary: Summary; strong: Diagram; weak: Diagram; checks: CheckRow[];
   /** Zone of each bar (cores and web) as the engine reads the layout. */
   zones?: Zone[];
+  /** Confinement ties of each end core, designed as a special boundary element. */
+  ties?: CoreTies[];
 }
+
+/** One rectangular stretch of a core, in section coordinates (cm), and the legs it needs. */
+export interface TiePiece {
+  x: number; y: number; w: number; h: number;
+  b: number; l: number; hx: number; hx_ok: boolean; s: number;
+  legs_b: number; legs_l: number; rows_b: number; rows_l: number;
+}
+export interface CoreTies {
+  zone: Zone; pieces: TiePiece[]; smallest_bar: string; tie: string;
+  s: number; hx_ok: boolean; legs_fit: boolean;
+}
+/** Transverse reinforcement an end gets (E.060 21.9.7.6). */
+export type EndDetail = "special" | "ordinary" | "none";
 
 export const dcOf = (c: CheckRow) => Math.max(c.dc_strong, c.dc_weak);
 
@@ -82,6 +97,8 @@ export interface EndCheck {
   end: "low" | "high"; c_max: number; governing: string | null; c_limit: number;
   needs_by_displacement: boolean; stress_max: number; needs_by_stress: boolean;
   length: number; rho_end: number; rho_ok: boolean;
+  /** Transverse reinforcement this end gets. */
+  detail?: EndDetail;
 }
 
 /** One biaxial combination. `demand_capacity` is null when Pu is outside the design range (no capacity). */

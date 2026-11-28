@@ -562,7 +562,7 @@ export function HomeStep({ desktop, engine, zapatas = "checking", onDesigned, on
   return (
     <section className="home" aria-label="Inicio">
       <header className="home-bar">
-        <div className="brand">Placa<span>IA</span></div>
+        <div className="brand">PIRQA</div>
         <span className="home-pill" data-kind={pill.kind} role="status" title={readError ?? undefined}>
           <span className="home-pill-dot" />{pill.text}
           <button type="button" className="icon-btn" aria-label="Reintentar" title="Reintentar" disabled={reading} onClick={() => void read()}><Ico name="retry" /></button>

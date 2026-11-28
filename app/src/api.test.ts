@@ -106,3 +106,41 @@ describe("backend access", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 });
+
+describe("demo remembers the accepted layout", () => {
+  afterEach(() => localStorage.clear());
+  const demo = () => ({
+    project: { name: "P1A", wall: { section: { rects: [], bars: ["original"] } } },
+    signs: {
+      as_exported: {
+        analysis: { summary: { passes: false } },
+        proposals: { none: { revision: { id: 5, applied: false, section_after: { rects: [], bars: ["propuesto"] } }, analysis_after: { summary: { passes: true } } } },
+      },
+      inverted: { analysis: { summary: { passes: true } }, proposals: {} },
+    },
+  });
+
+  it("brings back an accepted proposal after the app is closed and opened again", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => demo() })));
+    let api = await import("./api");
+    await api.openDemo();
+    await api.applyRevision(5, "as_exported");
+
+    vi.resetModules(); // a new session
+    api = await import("./api");
+    await api.openDemo();
+    expect(await api.restoreRevision("inverted")).toBeNull();
+    const back = await api.restoreRevision("as_exported");
+    expect(back?.revision.id).toBe(5);
+    expect(back?.revision.applied).toBe(true);
+    expect(back?.project.revision).toBe(5);
+    expect((back?.project.wall.section.bars as unknown[])[0]).toBe("propuesto");
+    expect((await api.analyze("as_exported")).summary.passes).toBe(true);
+
+    await api.revertRevision(5);
+    vi.resetModules();
+    api = await import("./api");
+    await api.openDemo();
+    expect(await api.restoreRevision("as_exported")).toBeNull();
+  });
+});

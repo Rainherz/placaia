@@ -17,7 +17,17 @@ type Demo = { project: Project; example: { shear: ShearParams; boundary: Boundar
 
 let demo: Promise<Demo> | null = null;
 let usingDemo = false;
-let demoApplied: { sign: Sign; id: number } | null = null; // demo: engine revision applied
+// demo: engine revision applied, kept on this computer so it survives closing the app
+const DEMO_APPLIED = "placaia.demo-applied";
+let demoApplied: { sign: Sign; id: number } | null = null;
+let demoRestored = false; // the kept revision is handed back once per session
+const keepDemoApplied = (v: typeof demoApplied) => {
+  demoApplied = v;
+  try { if (v) localStorage.setItem(DEMO_APPLIED, JSON.stringify(v)); else localStorage.removeItem(DEMO_APPLIED); } catch { /* private mode */ }
+};
+const readDemoApplied = (): typeof demoApplied => {
+  try { return JSON.parse(localStorage.getItem(DEMO_APPLIED) ?? "null"); } catch { return null; }
+};
 const loadDemo = () =>
   (demo ??= fetch(`${import.meta.env.BASE_URL}demo/p1a.json`).then((r) => {
     if (!r.ok) throw new Error("No se encontraron los archivos de ejemplo.");
@@ -43,7 +53,8 @@ export async function openProject(cdbPath: string, etabsPath: string | null, pie
 export async function openDemo(): Promise<Project> {
   const project = (await loadDemo()).project;
   usingDemo = true;
-  demoApplied = null;
+  demoApplied = readDemoApplied();
+  demoRestored = false;
   return project;
 }
 
@@ -282,7 +293,8 @@ export async function applyRevision(id: number, sign: Sign): Promise<Project> {
     const d = await loadDemo();
     const p = demoProposal(d.signs[sign], id);
     if (!p) throw new Error(`No existe la revisión ${id}.`);
-    demoApplied = { sign, id };
+    keepDemoApplied({ sign, id });
+    demoRestored = true; // already on screen in this session
     return { ...d.project, wall: { ...d.project.wall, section: p.revision.section_after }, revision: id };
   }
   return invoke<Project>("apply_revision", { id });
@@ -290,7 +302,17 @@ export async function applyRevision(id: number, sign: Sign): Promise<Project> {
 
 /** Layout accepted earlier for this wall and sign, re-applied when the wall is opened again. */
 export async function restoreRevision(sign: Sign): Promise<{ project: Project; revision: Revision } | null> {
-  if (demoMode()) return null; // the demo keeps nothing between sessions
+  if (demoMode()) {
+    if (demoRestored || demoApplied?.sign !== sign) return null;
+    const d = await loadDemo();
+    const p = demoProposal(d.signs[sign], demoApplied.id);
+    if (!p) return null;
+    demoRestored = true;
+    return {
+      project: { ...d.project, wall: { ...d.project.wall, section: p.revision.section_after }, revision: p.revision.id },
+      revision: { ...p.revision, applied: true },
+    };
+  }
   const r = await invoke<[Project, Revision] | null>("restore_revision", { sign });
   return r && { project: r[0], revision: r[1] };
 }
@@ -298,7 +320,7 @@ export async function restoreRevision(sign: Sign): Promise<{ project: Project; r
 /** Go back to the layout the revision started from. */
 export async function revertRevision(id: number): Promise<Project> {
   if (demoMode()) {
-    demoApplied = null;
+    keepDemoApplied(null);
     return (await loadDemo()).project;
   }
   return invoke<Project>("revert_revision", { id });

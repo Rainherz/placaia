@@ -73,6 +73,8 @@ pub struct Analysis {
     pub checks: Vec<CheckRow>,
     /// Zone of each bar (end cores and web), as the engine reads the layout: for the detail drawing.
     pub zones: Vec<placa_core::redesign::Zone>,
+    /// Confinement ties of each end core, designed as a special boundary element.
+    pub ties: Vec<placa_core::ties::CoreTies>,
 }
 
 /// What a section file gives the app: the wall, where it was built (PlacaIA sections only) and the
@@ -187,6 +189,7 @@ pub fn analyze(project: &Project, sign: SignConvention) -> Analysis {
         weak: r.weak,
         checks,
         zones: placa_core::redesign::zones(&w.section),
+        ties: placa_core::ties::core_ties(&w.section, &w.material, &placa_core::redesign::zones(&w.section)),
     }
 }
 
@@ -685,6 +688,8 @@ mod tests {
             let a = analyze(&p, sign);
             assert_eq!(a.zones.len(), p.wall.section.bars.len());
             assert!(a.zones.contains(&Zone::LowEnd) && a.zones.contains(&Zone::HighEnd) && a.zones.contains(&Zone::Web));
+            assert_eq!(a.ties.iter().map(|t| t.zone).collect::<Vec<_>>(), vec![Zone::LowEnd, Zone::HighEnd]);
+            assert!(a.ties.iter().all(|t| t.legs_fit && t.s > 0.0));
         }
     }
 
