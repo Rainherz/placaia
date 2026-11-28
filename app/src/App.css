@@ -675,3 +675,8 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
 /* original layout's design curve behind a proposal */
 .curve-compare { fill: color-mix(in srgb, #f5c542 7%, transparent); stroke: #c99a1a; stroke-width: 1.6; stroke-dasharray: 7 4; }
 .k-compare { border-top: 2px dashed #c99a1a; }
+
+/* proposals inside the conversation */
+.msg-proposal { padding: 0; border: 0; background: none; }
+.proposal-past { font-size: 12.5px; padding: 6px 10px; border-left: 2px solid var(--rule); margin: 0; }
+.chat-links { display: flex; gap: 12px; }

@@ -21,7 +21,7 @@ import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
 import { TitleBlock } from "./components/TitleBlock";
-import { dcOf, type Proposal, type RedesignOptions, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
+import { dcOf, type Proposal, type Revision, type RedesignOptions, type Zone, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
@@ -35,6 +35,16 @@ const CHECKS: { id: Check; label: string }[] = [
 
 const KEY_STORE = "placaia.anthropic-key";
 const CHAT_STORE = "placaia.chat-open";
+const TURNS_STORE = "placaia.turns.";
+/** Claude's side of a wall's conversation, kept with what the panel shows. */
+const readTurns = (k: string | null): Turn[] => {
+  if (!k) return [];
+  try { return JSON.parse(localStorage.getItem(TURNS_STORE + k) ?? "[]") as Turn[]; } catch { return []; }
+};
+const writeTurns = (k: string | null, t: Turn[]) => {
+  if (!k) return;
+  try { if (t.length) localStorage.setItem(TURNS_STORE + k, JSON.stringify(t)); else localStorage.removeItem(TURNS_STORE + k); } catch { /* private mode */ }
+};
 const readChatOpen = () => { try { return localStorage.getItem(CHAT_STORE) === "1"; } catch { return false; } };
 const readKey = () => { try { return localStorage.getItem(KEY_STORE) ?? ""; } catch { return ""; } };
 const writeKey = (k: string) => { try { if (k) localStorage.setItem(KEY_STORE, k); else localStorage.removeItem(KEY_STORE); } catch { /* private mode */ } };
@@ -125,7 +135,6 @@ export default function App() {
     setError(null);
     setCheck("flexure");
     setModelData({});
-    setChat([]);
     setProposal(null);
     setApproved(null);
     api.exampleInputs().then((ex) => {
@@ -236,8 +245,32 @@ export default function App() {
     }
   };
 
-  // The conversation and any approval belong to one sign convention; changing it starts over.
-  useEffect(() => { setChat([]); setApproved(null); setProposal(null); setLocks([]); setCoreLength(null); setBaseline(null); }, [sign]);
+  // One conversation per wall (same files and pier) and sign convention, kept on this computer.
+  const convKey = project && sign
+    ? `${project.sources.cdb.sha256.slice(0, 16)}.${project.sources.etabs.sha256.slice(0, 16)}.${project.pier ?? project.name}.${sign}`
+    : null;
+  const [turnsKey, setTurnsKey] = useState(convKey);
+  if (turnsKey !== convKey) { setTurnsKey(convKey); setChat(readTurns(convKey)); } // before saving under the new key
+  useEffect(() => { writeTurns(convKey, chat); }, [convKey, chat]);
+
+  const proposalCard = (revision: Revision | null) => (
+    <ProposalCard
+      proposal={revision}
+      locked={locks}
+      coreLength={coreLength}
+      onCoreLength={setCoreLength}
+      busy={redesignBusy}
+      failing={!!analysis && !analysis.summary.passes}
+      onPropose={propose}
+      onAccept={swapLayout(true)}
+      onReject={rejectProposal}
+      onRevert={swapLayout(false)}
+      onToggleLock={toggleLock}
+    />
+  );
+
+  // Any approval and proposal belong to one sign convention; changing it starts over.
+  useEffect(() => { setApproved(null); setProposal(null); setLocks([]); setCoreLength(null); setBaseline(null); }, [sign]);
 
   // Engine layout revisions: propose, apply (the project takes the new bars) or go back.
   const redesignStep = async (work: () => Promise<void>) => {
@@ -473,24 +506,18 @@ export default function App() {
           </main>
 
           <AssistantDrawer open={chatOpen} onToggle={toggleChat}>
-            <ProposalCard
-              proposal={proposal?.revision ?? null}
-              locked={locks}
-              coreLength={coreLength}
-              onCoreLength={setCoreLength}
-              busy={redesignBusy}
-              failing={!!analysis && !analysis.summary.passes}
-              onPropose={propose}
-              onAccept={swapLayout(true)}
-              onReject={rejectProposal}
-              onRevert={swapLayout(false)}
-              onToggleLock={toggleLock}
-            />
             <AssistantPanel
               hasKey={apiKey !== ""}
               onSaveKey={(k) => { writeKey(k); setApiKey(k); }}
               onForgetKey={() => { writeKey(""); setApiKey(""); }}
               onAsk={askAssistant}
+              storageKey={convKey ?? undefined}
+              onReset={() => setChat([])}
+              proposalId={proposal?.revision.id ?? null}
+              renderProposal={(id, live) => live && proposal ? proposalCard(proposal.revision) : (
+                <p className="proposal-past">Propuesta del motor · rev. {id} <span className="muted">· ya no vigente</span></p>
+              )}
+              header={proposal ? null : proposalCard(null)}
             />
           </AssistantDrawer>
         </div>
