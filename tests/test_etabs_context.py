@@ -19,7 +19,7 @@ class _Frames:
         p1, p2, _ = self.m.frames[name]
         return [p1, p2, 0]
 
-    def GetProperty(self, name):
+    def GetSection(self, name):
         return [self.m.frames[name][2], "", 0]
 
     def GetLocalAxes(self, name):

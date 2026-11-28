@@ -140,7 +140,7 @@ class _Reader:
         for name in tuple(frame.GetNameList()[1] or ()):
             p1, p2 = frame.GetPoints(name)[:2]
             a, b = self.point(p1), self.point(p2)
-            prop = frame.GetProperty(name)[0]
+            prop = frame.GetSection(name)[0]  # ETABS names it GetSection for frames (GetProperty for areas)
             size = self.rectangle(prop)
             hlen = math.hypot(b[0] - a[0], b[1] - a[1])
             if hlen < VERTICAL_TOL_M and abs(b[2] - a[2]) > VERTICAL_TOL_M:
