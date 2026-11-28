@@ -498,3 +498,22 @@ tr[aria-selected="true"] td:first-child { box-shadow: inset 3px 0 0 var(--capaci
 .cap-ray { stroke: var(--capacity); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .cap-pt { fill: var(--capacity); }
 .sel-label { font: 600 12px var(--font-mono); fill: var(--capacity); paint-order: stroke; stroke: var(--sheet); stroke-width: 4px; }
+
+/* ================= elevation by story ================= */
+.section-row { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px; align-items: start; }
+.elev { display: flex; flex-direction: column; gap: 3px; padding: 2px 0 0; }
+.elev button {
+  display: grid; grid-template-columns: 34px 1fr 36px; align-items: center; gap: 6px;
+  border: 1px solid var(--rule); background: transparent; padding: 3px 6px; cursor: pointer; color: var(--ink);
+  font: 11.5px var(--font-mono); text-align: left;
+}
+.elev button[aria-pressed="true"] { border-color: var(--capacity); box-shadow: inset 3px 0 0 var(--capacity); }
+.elev-bar { height: 8px; background: var(--rule); position: relative; overflow: hidden; }
+.elev-bar span { position: absolute; inset: 0 auto 0 0; transition: width 0.4s ease; }
+.elev button[data-level="ok"] .elev-bar span { background: var(--pass); }
+.elev button[data-level="warn"] .elev-bar span { background: #d9a23a; }
+.elev button[data-level="fail"] .elev-bar span { background: var(--steel); }
+.elev button[data-level="fail"] .elev-dc { color: var(--steel); font-weight: 600; }
+.elev-dc { text-align: right; }
+.elev-base { height: 6px; margin-top: 2px; background: repeating-linear-gradient(45deg, var(--ink-2) 0 2px, transparent 2px 6px); }
+@media (max-width: 900px) { .section-row { grid-template-columns: 1fr; } }

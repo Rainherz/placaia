@@ -12,6 +12,7 @@ import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
 import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
 import { SectionView } from "./components/SectionView";
+import { StoryElevation } from "./components/StoryElevation";
 import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
@@ -287,11 +288,14 @@ export default function App() {
                   )}
                 </span>
               </div>
+              <div className="section-row">
+              {analysis && <StoryElevation rows={analysis.checks} selected={shownIndex} onSelect={setPicked} />}
               <SectionView
                 wall={project.wall}
                 state={current?.state ?? null}
                 label={current ? `${current.story} · ${current.combo} · ${current.location === "Bottom" ? "base" : "tope"} · Pu ${Math.round(current.pu)} t` : undefined}
               />
+              </div>
             </section>
 
             <section className="panel panel-chart">

@@ -52,7 +52,13 @@ export function SectionView({ wall, state = null, label }: { wall: Wall; state?:
         {state && (
           <g className="na">
             <line data-neutral-axis x1={along(state.neutral_axis)} x2={along(state.neutral_axis)} y1={PAD - 14} y2={width + PAD + 6} />
-            <text x={along(state.neutral_axis)} y={PAD - 18} textAnchor="middle">eje neutro · c = {f0(state.c)} cm</text>
+            <text
+              x={along(state.neutral_axis)}
+              y={PAD - 18}
+              textAnchor={along(state.neutral_axis) > vbW * 0.75 ? "end" : along(state.neutral_axis) < vbW * 0.25 ? "start" : "middle"}
+            >
+              eje neutro · c = {f0(state.c)} cm
+            </text>
           </g>
         )}
         {wall.section.bars.map((b, i) => {
