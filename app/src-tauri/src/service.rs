@@ -29,6 +29,8 @@ pub struct Project {
     pub forces: Vec<PierForce>,
     /// The forces came from the section file itself (no separate ETABS table was given).
     pub forces_in_section: bool,
+    /// Engine revision of the layout currently applied (None: the layout as read from the file).
+    pub revision: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -140,7 +142,7 @@ pub fn load_project(section: &str, etabs: Option<&str>, pier: Option<&str>) -> R
         Some(path) => source(path)?,
         None => cdb.clone(),
     };
-    Ok(Project { name, sources: Sources { cdb, etabs }, wall, section_source, piers, pier, forces, forces_in_section })
+    Ok(Project { name, sources: Sources { cdb, etabs }, wall, section_source, piers, pier, forces, forces_in_section, revision: None })
 }
 
 pub fn analyze(project: &Project, sign: SignConvention) -> Analysis {
@@ -201,6 +203,56 @@ pub fn analyze_alternative(
         }
     }
     Ok(analyze(&alt, sign))
+}
+
+/// Ask the engine to correct (where loads stick out) and lighten (where there is margin) the
+/// current layout. The proposal is stored as a revision; nothing changes until it is applied.
+pub fn propose_redesign(conn: &rusqlite::Connection, project: &Project, sign: SignConvention) -> Result<audit::Revision, String> {
+    let w = &project.wall;
+    let r = placa_core::redesign::redesign(&w.section, &w.material, &project.forces, sign);
+    fn json<T: Serialize>(v: &T) -> serde_json::Value {
+        serde_json::to_value(v).unwrap_or_default()
+    }
+    audit::insert_revision(
+        conn,
+        &audit::NewRevision {
+            pier: &project.name,
+            sign: match sign { SignConvention::AsExported => "as_exported", SignConvention::Inverted => "inverted" },
+            cdb_sha256: &project.sources.cdb.sha256,
+            before: json(&r.before),
+            after: {
+                let mut a = json(&r.after);
+                a["zones"] = json(&r.zones); // which zone each bar belongs to, for the labelled drawing
+                a
+            },
+            steps: json(&r.steps),
+            section_before: json(&w.section),
+            section_after: json(&r.section),
+        },
+    )
+    .map_err(|e| format!("No se pudo registrar la revisión: {e}"))
+}
+
+fn swap_layout(conn: &rusqlite::Connection, project: &mut Project, id: i64, apply: bool) -> Result<(), String> {
+    let rev = audit::get_revision(conn, id).map_err(|_| format!("No existe la revisión {id}."))?;
+    let (expected, target) = if apply { (&rev.section_before, &rev.section_after) } else { (&rev.section_after, &rev.section_before) };
+    let current = serde_json::to_value(&project.wall.section).map_err(|e| e.to_string())?;
+    if rev.pier != project.name || &current != expected {
+        return Err(format!("El armado actual cambió desde la revisión {id}: vuelve a proponer la optimización."));
+    }
+    project.wall.section = serde_json::from_value(target.clone()).map_err(|e| e.to_string())?;
+    project.revision = apply.then_some(id);
+    audit::set_applied(conn, id, apply).map_err(|e| e.to_string())
+}
+
+/// Use the engine's layout of revision `id`.
+pub fn apply_revision(conn: &rusqlite::Connection, project: &mut Project, id: i64) -> Result<(), String> {
+    swap_layout(conn, project, id, true)
+}
+
+/// Go back to the layout the revision started from.
+pub fn revert_revision(conn: &rusqlite::Connection, project: &mut Project, id: i64) -> Result<(), String> {
+    swap_layout(conn, project, id, false)
 }
 
 /// In-plane shear design for one story. hm and R must come from the engineer's model.
@@ -408,6 +460,7 @@ pub fn approve(
             etabs: project.sources.etabs.clone(),
             hm: req.hm,
             delta_u: req.delta_u,
+            revision_id: project.revision,
         },
     )
     .map_err(|e| format!("No se pudo registrar la aprobación: {e}"))
@@ -540,6 +593,38 @@ mod tests {
         let worst = a.checks.iter().find(|c| !c.passes).unwrap();
         let st = worst.state.as_ref().unwrap();
         assert!(st.bars.iter().filter(|b| b.strain < 0.0).count() > bars / 2);
+    }
+
+    #[test]
+    fn redesign_is_proposed_applied_approved_and_reverted_with_its_trace() {
+        let conn = crate::audit::open_in_memory().unwrap();
+        let mut p = p1a();
+        let original = p.wall.section.clone();
+        let rev = propose_redesign(&conn, &p, SignConvention::AsExported).unwrap();
+        assert_eq!((rev.before["failures"].as_u64(), rev.after["failures"].as_u64()), (Some(2), Some(0)));
+        assert!(!rev.applied && rev.steps.as_array().is_some_and(|s| !s.is_empty()));
+        assert_eq!(p.wall.section, original, "proposing changes nothing");
+
+        apply_revision(&conn, &mut p, rev.id).unwrap();
+        assert_eq!(p.revision, Some(rev.id));
+        assert!(analyze(&p, SignConvention::AsExported).summary.passes);
+        assert!(crate::audit::get_revision(&conn, rev.id).unwrap().applied);
+
+        let a = approve(&conn, &p, SignConvention::AsExported, &request("Ing. Ana Quispe", true)).unwrap();
+        assert_eq!(a.revision_id, Some(rev.id), "the approval names the layout version it approved");
+
+        revert_revision(&conn, &mut p, rev.id).unwrap();
+        assert_eq!((p.wall.section.clone(), p.revision), (original, None));
+        assert_eq!(crate::audit::list_revisions(&conn, &p.name, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_revision_only_applies_to_the_layout_it_was_made_for() {
+        let conn = crate::audit::open_in_memory().unwrap();
+        let mut p = p1a();
+        let rev = propose_redesign(&conn, &p, SignConvention::AsExported).unwrap();
+        p.wall.section.bars[0].area += 1.0; // the layout changed meanwhile
+        assert!(apply_revision(&conn, &mut p, rev.id).unwrap_err().contains("cambió"));
     }
 
     #[test]

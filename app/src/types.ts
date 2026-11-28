@@ -28,6 +28,8 @@ export interface SectionSource {
 
 export interface Project {
   name: string;
+  /** Engine layout revision currently applied (null: as read from the file). */
+  revision?: number | null;
   /** `cdb` holds the section file, either a CSiCOL .CDB or a PlacaIA .json. */
   sources: { cdb: { name: string; sha256: string }; etabs: { name: string; sha256: string } };
   wall: Wall;
@@ -163,3 +165,19 @@ export interface EtabsDesign {
 
 /** Values of the ETABS design that pre-fill the shear and boundary panels (the engineer can edit them). */
 export interface DesignHint { hm: number; delta_u: number; r: number | null }
+
+export type Zone = "low_end" | "web" | "high_end";
+export interface RedesignStep {
+  action: "upsize" | "downsize"; zone: Zone;
+  changes: { from: string; to: string; count: number }[];
+  reason: string; steel_area: number; max_demand_capacity: number; failures: number;
+}
+export interface LayoutSnapshot { steel_area: number; max_demand_capacity: number; failures: number; passes: boolean }
+/** Layout revision proposed by the engine (stored in SQLite with both versions). */
+export interface Revision {
+  id: number; created_at: string; engine_version: string; pier: string; sign: Sign; cdb_sha256: string;
+  before: LayoutSnapshot; after: LayoutSnapshot & { zones: Zone[] };
+  steps: RedesignStep[];
+  section_before: Wall["section"]; section_after: Wall["section"];
+  applied: boolean;
+}

@@ -523,3 +523,29 @@ tr[aria-selected="true"] td:first-child { box-shadow: inset 3px 0 0 var(--capaci
 .wall3d canvas { width: 100% !important; height: 100% !important; display: block; cursor: grab; }
 .wall3d canvas:active { cursor: grabbing; }
 .wall3d-hint { position: absolute; left: 8px; bottom: 6px; font: 11px var(--font-mono); color: var(--ink-2); pointer-events: none; }
+
+/* ================= redesign (before / after) ================= */
+.redesign { display: flex; flex-direction: column; gap: 14px; }
+.compare { width: auto; min-width: 420px; }
+.compare th, .compare td { padding: 5px 14px; text-align: left; font-size: 13px; position: static; }
+.compare td { font-family: var(--font-mono); }
+.steps-log { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.steps-log li[data-action="upsize"] b { color: var(--steel); }
+.steps-log li[data-action="downsize"] b { color: var(--pass); }
+.versions { display: grid; grid-template-columns: 1fr; gap: 12px; }
+.versions figure { margin: 0; border: 1px solid var(--rule); background: #0d1117; padding: 6px; }
+.versions figcaption { font: 600 12px var(--font-mono); color: #c9d0cc; margin-bottom: 4px; }
+/* CAD look, as the office drawings: dark sheet, red concrete, blue cores, green dimensions */
+.armado { width: 100%; height: auto; display: block; }
+.ar-concrete { fill: none; stroke: #e5484d; stroke-width: 2.4; }
+.ar-core { fill: none; stroke: #4c8dff; stroke-width: 1.6; }
+.ar-bar { fill: #e9edf2; }
+.ar-changed { stroke: #f5c542; stroke-width: 2.2; }
+circle.ar-changed { fill: #f5c542; stroke: none; }
+.ar-dim line { stroke: #4ade80; stroke-width: 1.4; }
+.ar-dim text { font: 18px var(--font-mono); fill: #4ade80; }
+.ar-label line { stroke: #e9edf2; stroke-width: 1.2; }
+.ar-label text { font: 21px var(--font-body); fill: #e9edf2; }
+.ar-title { font: 600 32px var(--font-body); fill: #86efac; text-decoration: underline; }
+.ar-sub { font: 26px var(--font-body); fill: #86efac; text-decoration: underline; }
+@media (max-width: 1100px) { .versions { grid-template-columns: 1fr; } }

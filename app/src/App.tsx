@@ -11,6 +11,7 @@ import { EtabsStep, type EtabsEngine, type OpenTarget } from "./components/Etabs
 import { FilesStep, type Files } from "./components/FilesStep";
 import { InteractionChart } from "./components/InteractionChart";
 import { FORCES_EXTENSIONS, FORCES_LABEL, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
+import { RedesignPanel } from "./components/RedesignPanel";
 import { SectionView } from "./components/SectionView";
 import { StoryElevation } from "./components/StoryElevation";
 import { Wall3D } from "./components/Wall3D";
@@ -18,16 +19,17 @@ import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
 import { Stepper, type StepId } from "./components/Stepper";
 import { TitleBlock } from "./components/TitleBlock";
-import { dcOf, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
+import { dcOf, type Revision, type Analysis, type ApprovalRecord, type ApprovalRequest, type Axis, type BoundaryParams, type DesignHint, type Project, type ShearParams, type Sign } from "./types";
 import "./App.css";
 
 const SIGN_LABEL: Record<Sign, string> = { as_exported: "Como ETABS", inverted: "Invertido" };
-type Check = "flexure" | "biaxial" | "shear" | "boundary";
+type Check = "flexure" | "biaxial" | "shear" | "boundary" | "redesign";
 const CHECKS: { id: Check; label: string }[] = [
   { id: "flexure", label: "Flexocompresión" },
   { id: "biaxial", label: "Biaxial" },
   { id: "shear", label: "Corte" },
   { id: "boundary", label: "Elementos de borde" },
+  { id: "redesign", label: "Optimizar armado" },
 ];
 
 const KEY_STORE = "placaia.anthropic-key";
@@ -59,6 +61,8 @@ export default function App() {
   const [axis, setAxis] = useState<Axis>("strong");
   const [picked, setPicked] = useState<number | null>(null); // combination shown in section and chart
   const [view3d, setView3d] = useState(false);
+  const [proposal, setProposal] = useState<Revision | null>(null);
+  const [redesignBusy, setRedesignBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<Check>("flexure");
   const [etabsSeen, setEtabsSeen] = useState(false); // the ETABS step keeps its form and results once visited
@@ -96,6 +100,7 @@ export default function App() {
     setCheck("flexure");
     setModelData({});
     setChat([]);
+    setProposal(null);
     setApproved(null);
     api.exampleInputs().then((ex) => {
       setExample(ex);
@@ -192,7 +197,21 @@ export default function App() {
   };
 
   // The conversation and any approval belong to one sign convention; changing it starts over.
-  useEffect(() => { setChat([]); setApproved(null); }, [sign]);
+  useEffect(() => { setChat([]); setApproved(null); setProposal(null); }, [sign]);
+
+  // Engine layout revisions: propose, apply (the project takes the new bars) or go back.
+  const redesignStep = async (work: () => Promise<void>) => {
+    setRedesignBusy(true);
+    try { await work(); } catch (e) { fail(e); } finally { setRedesignBusy(false); }
+  };
+  const propose = () => redesignStep(async () => setProposal(await api.proposeRedesign(sign!)));
+  const swapLayout = (apply: boolean) => (id: number) => redesignStep(async () => {
+    const p = apply ? await api.applyRevision(id, sign!) : await api.revertRevision(id);
+    setProject(p);
+    setPicked(null);
+    setAnalysis(await api.analyze(sign!));
+    setProposal((r) => (r ? { ...r, applied: apply } : r));
+  });
 
   useEffect(() => {
     if (step === "approval") api.listApprovals().then(setHistory, fail);
@@ -343,6 +362,21 @@ export default function App() {
                 <>
                   <h2>Corte en el plano <small>E.060 · φ 0.85</small></h2>
                   <ShearPanel key={`${sign}-${demo}`} stories={stories} initial={example?.shear ?? hintShear} locked={demo} note={example ? undefined : hint ? HINT_NOTE : undefined} onRun={runShear} />
+                </>
+              )}
+              {check === "redesign" && (
+                <>
+                  <h2>Optimizar armado <small>versión antes y después</small></h2>
+                  <RedesignPanel
+                    wall={project.wall}
+                    title={`Placa ${project.name}`}
+                    subtitle={`(${stories[0] ?? ""} @ ${stories[stories.length - 1] ?? ""} Nivel)`}
+                    proposal={proposal}
+                    busy={redesignBusy}
+                    onPropose={propose}
+                    onApply={swapLayout(true)}
+                    onRevert={swapLayout(false)}
+                  />
                 </>
               )}
               {check === "boundary" && (

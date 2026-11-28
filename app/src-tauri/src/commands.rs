@@ -133,3 +133,32 @@ pub async fn etabs_design(app: tauri::AppHandle, request: etabs::DesignRequest) 
     let cli = etabs::current_cli(&data_dir(&app)?);
     off_ui(move || etabs::design(&cli.program, &request)).await
 }
+
+fn with_project_mut<T>(state: &State<'_, AppState>, f: impl FnOnce(&mut Project) -> Result<T, String>) -> Result<T, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    f(guard.as_mut().ok_or("Primero abre la sección y la tabla de ETABS.")?)
+}
+
+#[tauri::command]
+pub fn propose_redesign(state: State<'_, AppState>, db: State<'_, Db>, sign: SignConvention) -> Result<crate::audit::Revision, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    with_project(&state, |p| service::propose_redesign(&conn, p, sign))
+}
+
+#[tauri::command]
+pub fn apply_revision(state: State<'_, AppState>, db: State<'_, Db>, id: i64) -> Result<Project, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    with_project_mut(&state, |p| service::apply_revision(&conn, p, id).map(|_| p.clone()))
+}
+
+#[tauri::command]
+pub fn revert_revision(state: State<'_, AppState>, db: State<'_, Db>, id: i64) -> Result<Project, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    with_project_mut(&state, |p| service::revert_revision(&conn, p, id).map(|_| p.clone()))
+}
+
+#[tauri::command]
+pub fn list_revisions(state: State<'_, AppState>, db: State<'_, Db>) -> Result<Vec<crate::audit::Revision>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    with_project(&state, |p| crate::audit::list_revisions(&conn, &p.name, 30).map_err(|e| e.to_string()))
+}

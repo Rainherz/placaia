@@ -11,6 +11,7 @@ pub mod confinement;
 pub mod interaction;
 pub mod predim;
 pub mod rebar;
+pub mod redesign;
 pub mod section;
 pub mod shear;
 pub mod spectrum;

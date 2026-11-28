@@ -1,15 +1,19 @@
 // Backend access. The desktop app calls the Rust commands. The bundled P1A example (also used in a
 // plain browser) was produced by the same engine; see src-tauri/examples/demo_data.rs.
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Analysis, ApprovalRecord, ApprovalRequest, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsStatus, Project, ShearParams, Sign, SignRequest, WallShear } from "./types";
+import type { Analysis, ApprovalRecord, ApprovalRequest, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsStatus, Project, ShearParams, Sign, SignRequest, WallShear, Revision } from "./types";
 
 export const desktop = isTauri();
 
-type PerSign = { analysis: Analysis; shear: WallShear; boundary: EndCheck[] };
+type PerSign = {
+  analysis: Analysis; shear: WallShear; boundary: EndCheck[];
+  redesign: { revision: Revision; analysis_after: Analysis };
+};
 type Demo = { project: Project; example: { shear: ShearParams; boundary: BoundaryParams }; biaxial: BiaxialReport; signs: Record<Sign, PerSign> };
 
 let demo: Promise<Demo> | null = null;
 let usingDemo = false;
+let demoApplied: Sign | null = null; // demo: sign whose engine revision is applied
 const loadDemo = () =>
   (demo ??= fetch(`${import.meta.env.BASE_URL}demo/p1a.json`).then((r) => {
     if (!r.ok) throw new Error("No se encontraron los archivos de ejemplo.");
@@ -35,6 +39,7 @@ export async function openProject(cdbPath: string, etabsPath: string | null, pie
 export async function openDemo(): Promise<Project> {
   const project = (await loadDemo()).project;
   usingDemo = true;
+  demoApplied = null;
   return project;
 }
 
@@ -44,7 +49,10 @@ export async function exampleInputs(): Promise<Demo["example"] | null> {
 }
 
 export async function analyze(sign: Sign): Promise<Analysis> {
-  if (demoMode()) return (await loadDemo()).signs[sign].analysis;
+  if (demoMode()) {
+    const d = (await loadDemo()).signs[sign];
+    return demoApplied === sign ? d.redesign.analysis_after : d.analysis;
+  }
   return invoke<Analysis>("analyze", { sign });
 }
 
@@ -133,4 +141,30 @@ export async function pickFolder(title: string): Promise<string | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");
   const path = await open({ title, directory: true, multiple: false });
   return typeof path === "string" ? path : null;
+}
+
+/** Engine proposal: correct where loads stick out, lighten where there is margin (stored as a revision). */
+export async function proposeRedesign(sign: Sign): Promise<Revision> {
+  if (demoMode()) return { ...(await loadDemo()).signs[sign].redesign.revision, applied: demoApplied === sign };
+  return invoke<Revision>("propose_redesign", { sign });
+}
+
+/** Use the revision's layout; returns the project with it. */
+export async function applyRevision(id: number, sign: Sign): Promise<Project> {
+  if (demoMode()) {
+    const d = await loadDemo();
+    demoApplied = sign;
+    const rev = d.signs[sign].redesign.revision;
+    return { ...d.project, wall: { ...d.project.wall, section: rev.section_after }, revision: id };
+  }
+  return invoke<Project>("apply_revision", { id });
+}
+
+/** Go back to the layout the revision started from. */
+export async function revertRevision(id: number): Promise<Project> {
+  if (demoMode()) {
+    demoApplied = null;
+    return (await loadDemo()).project;
+  }
+  return invoke<Project>("revert_revision", { id });
 }
