@@ -85,3 +85,26 @@ def test_create_model_tool_requires_the_engineer_and_uses_the_engine_spectrum(tm
     assert all(not a["verified"] for a in res["articles"])
     rs = [a for c, a in log if c == "LoadCases.ResponseSpectrum.SetLoads"]
     assert {a[2][0] for a in rs} == {"U1", "U2"} and all(a[3] == ["E030"] for a in rs)
+
+
+def test_loading_a_spectrum_keeps_the_other_user_functions():
+    fields = ("Name", "Period", "Value", "DampRatio", "GUID")
+    existing = ("UnifRS", "0", "1", "0,05", "g1", None, "1", "1", None, None,
+                "ESPXX", "0", "2", "0,05", "g2", None, "1", "2", None, None)
+    sent = {}
+
+    class Tables:
+        def GetTableForEditingArray(self, key, group):
+            return [1, fields, 4, existing, 0]
+
+        def SetTableForEditingArray(self, key, version, flds, n, data):
+            sent["n"], sent["data"] = n, list(data)
+            return [0]
+
+        def ApplyEditedTables(self, log):
+            return [0, 0, 0, 0, "", 0]
+
+    model = type("M", (), {"DatabaseTables": Tables()})()
+    etabs_model._set_user_function(model, "ESPYY", [0.0, 1.0], [3.0, 3.0])
+    names = [sent["data"][i * 5] for i in range(sent["n"])]
+    assert sent["n"] == 6 and names.count("UnifRS") == 1 and names.count("ESPXX") == 1 and names.count("ESPYY") == 2

@@ -143,17 +143,26 @@ def add_seismic(model, spectrum: list[tuple[float, float]], case_x: str = "SDX",
 
 
 def _set_user_function(model, name: str, t: list[float], sa: list[float]) -> None:
-    """User-defined spectrum through the editable tables, numbers in the Windows locale."""
+    """User-defined spectrum through the editable tables, numbers in the Windows locale. The table
+    holds every user-defined function: the other functions' rows are kept as they are (applying
+    the table replaces all of them), only `name` is replaced."""
     dt = model.DatabaseTables
     key = "Functions - Response Spectrum - User Defined"
     g = dt.GetTableForEditingArray(key, "All")
     fields = list(g[1])
+    w = len(fields)
+    rows, current = [], None
+    existing = list(g[3] or ())
+    for i in range(g[2] or 0):  # keep the other functions (rows of one function: name on the first only)
+        row = existing[i * w:(i + 1) * w]
+        current = row[fields.index("Name")] or current
+        if current != name:
+            rows += row
     loc = lambda v: f"{v:.10f}".replace(".", ",")  # noqa: E731
-    rows = []
     for i, (ti, si) in enumerate(zip(t, sa)):
         row = {"Name": name, "Period": loc(ti), "Value": loc(si), "DampRatio": loc(0.05) if i == 0 else "", "GUID": ""}
         rows += [row.get(f, "") for f in fields]
-    _ok(dt.SetTableForEditingArray(key, g[0], fields, len(rows) // len(fields), rows), "cargar el espectro")
+    _ok(dt.SetTableForEditingArray(key, g[0], fields, len(rows) // w, rows), "cargar el espectro")
     a = dt.ApplyEditedTables(True)
     if a[0] or a[1]:
         raise RuntimeError(f"ETABS rechazó el espectro: {a[4]}")
