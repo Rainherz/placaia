@@ -218,6 +218,8 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
   // Seismic response of the ETABS model: the selected case moves every element with its story.
   const sismo = model?.context?.sismo ?? null;
   const options = useMemo(() => caseOptions(sismo), [sismo]);
+  // The first earthquake case comes selected, so the building moves with a single "Reproducir".
+  useEffect(() => { if (caseId === NONE && options.length > 0) setCaseId(options[0].id); }, [options]); // eslint-disable-line react-hooks/exhaustive-deps
   const activeCase = options.find((o) => o.id === caseId) ?? null;
   const levels = useMemo(() => (model?.context && activeCase ? levelsFor(sismo, model.context.stories, activeCase.id) : []), [model, sismo, activeCase]);
   const height = bounds ? bounds.max[2] - bounds.min[2] : 0;
@@ -288,21 +290,9 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
             <label className="m3d-toggle" title={mode === "completo" ? undefined : "Las losas solo se ven en «Edificio completo»"}>
               <input type="checkbox" checked={showSlabs} disabled={mode !== "completo"} onChange={(e) => setShowSlabs(e.target.checked)} /> Mostrar losas
             </label>
-            <button type="button" disabled={!hasMassing(model)} title={hasMassing(model) ? undefined : "Carga la geometría de ETABS para ver esta vista"} onClick={() => setPresenting(true)}>Vista Presentación</button>
-          </div>
-          {presenting && <PresentationView model={model} onClose={() => setPresenting(false)} />}
-
-          <div className="m3d-layout">
-            <div className="m3d-stage">
-              {scene && bounds && (
-                <Model3DView key={`${loads}-${mode}`} scene={scene} bounds={bounds} selected={selected} onSelect={setSelected}
-                  sismo={levels.length > 0 ? { levels, scale, playing, period } : null} />
-              )}
-              {shownLabel && <p className="muted m3d-shown" aria-label="Elementos de ETABS">De ETABS, en gris: {shownLabel}</p>}
-              <div className="m3d-controls">
                 {options.length > 0 && (
                   <>
-                    <label className="field">Sismo
+                    <label className="field m3d-sismo">Sismo
                       <select value={caseId} onChange={(e) => pickCase(e.target.value)}>
                         <option value={NONE}>Ninguno</option>
                         {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
@@ -319,6 +309,18 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
                     )}
                   </>
                 )}
+            <button type="button" disabled={!hasMassing(model)} title={hasMassing(model) ? undefined : "Carga la geometría de ETABS para ver esta vista"} onClick={() => setPresenting(true)}>Vista Presentación</button>
+          </div>
+          {presenting && <PresentationView model={model} onClose={() => setPresenting(false)} />}
+
+          <div className="m3d-layout">
+            <div className="m3d-stage">
+              {scene && bounds && (
+                <Model3DView key={`${loads}-${mode}`} scene={scene} bounds={bounds} selected={selected} onSelect={setSelected}
+                  sismo={levels.length > 0 ? { levels, scale, playing, period } : null} />
+              )}
+              {shownLabel && <p className="muted m3d-shown" aria-label="Elementos de ETABS">De ETABS, en gris: {shownLabel}</p>}
+              <div className="m3d-controls">
                 <label className="field">Corte por piso
                   <input type="range" min={0} max={last} step={1} value={position} disabled={stories.length < 2}
                     aria-valuetext={cutLabel(stories, position)} onChange={(e) => setCut(Number(e.target.value))} />
