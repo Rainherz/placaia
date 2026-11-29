@@ -3,3 +3,4 @@ fixtures/** -text
 *.rs text eol=lf
 *.ts text eol=lf
 *.tsx text eol=lf
+app/src/model3d/__fixtures__/*.ifc text eol=lf

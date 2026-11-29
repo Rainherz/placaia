@@ -3,7 +3,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { stampEvent, type LaunchInfo, type LiveEvent, type LiveRequest } from "./live";
 import { DEFAULT_PRECIOS } from "./budget";
-import type { BuildingModel, ContextInfo, IfcExport } from "./model3d/types";
+import type { BuildingModel, ContextInfo, IfcExport, IfcFile } from "./model3d/types";
 import type { Analysis, ApprovalRecord, ApprovalRequest, AutocadItem, AutocadOutcome, BiaxialReport, BoundaryParams, CliInfo, EndCheck, EtabsDesign, EtabsDesignRequest, EtabsDisplacement, EtabsImproveRequest, EtabsImprovement, EtabsStatus, LastUsed, Project, ShearParams, Sign, SignRequest, WallShear, Proposal, RedesignOptions, Revision, Zone, SavedDesign, Precios } from "./types";
 
 export const desktop = isTauri();
@@ -338,6 +338,18 @@ export async function model3dLoad(dir: string): Promise<BuildingModel> {
 export async function model3dExportIfc(dir: string, out: string, withContext = false): Promise<IfcExport> {
   needDesktop();
   return invoke<IfcExport>("model3d_export_ifc", { dir, out, withContext });
+}
+
+/** Text of an IFC for the viewer: `path` (default `<dir>/edificio_completo.ifc`) must be an .ifc of the design folder or one chosen with `model3dPickIfc`. */
+export async function model3dReadIfc(dir: string, path?: string | null): Promise<IfcFile> {
+  needDesktop();
+  return invoke<IfcFile>("model3d_read_ifc", { dir, path: path ?? null });
+}
+
+/** Ask for an .ifc file (the backend opens the dialog, so it knows the choice). Null when cancelled. */
+export async function model3dPickIfc(dir?: string | null): Promise<string | null> {
+  needDesktop();
+  return invoke<string | null>("model3d_pick_ifc", { dir: dir ?? null });
 }
 
 /** Write the interaction diagrams of a design folder; resolves to the path of the index page (`diagramas_interaccion.html`). */

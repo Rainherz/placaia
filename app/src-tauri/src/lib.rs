@@ -46,6 +46,8 @@ pub fn run() {
             commands::live_running,
             commands::model3d_load,
             commands::model3d_export_ifc,
+            commands::model3d_pick_ifc,
+            commands::model3d_read_ifc,
             commands::etabs_diagrams,
             commands::open_report_page,
             commands::saved_design_load,

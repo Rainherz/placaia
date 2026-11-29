@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { readIfc, type IfcModel } from "../model3d/ifcRead";
 import { cutAt, cutLabel } from "../model3d/levels";
 import { buildScene, contextCounts, statusColor, type ContextKind } from "../model3d/scene";
 import { animationPeriod, autoScale, caseOptions, formatScale, legendRows, levelsFor, NONE, scaleRange } from "../model3d/sismo";
-import type { BuildingModel, ContextInfo, GroupStatus, IfcExport, ModelGroup, ModelPier } from "../model3d/types";
+import type { BuildingModel, ContextInfo, GroupStatus, IfcExport, IfcFile, ModelGroup, ModelPier } from "../model3d/types";
 import { hasContext, layersFor, VIEW_LABEL, VIEW_ORDER, viewBounds, viewsAvailable, viewStories, type ViewMode } from "../model3d/views";
+import { IfcPanel } from "./IfcPanel";
 import { Model3DView } from "./Model3DView";
 import { PresentationView } from "./PresentationView";
 import { hasMassing } from "../model3d/presentation";
@@ -20,6 +22,10 @@ export interface Model3DEngine {
   loadContext: (dir: string, driftFactor?: number) => Promise<ContextInfo>;
   /** Ask where to save the IFC; null if the engineer cancelled. */
   pickIfcPath: (defaultName: string) => Promise<string | null>;
+  /** Text of an IFC to show: without `path`, `<design folder>/edificio_completo.ifc`. */
+  readIfc: (dir: string, path?: string | null) => Promise<IfcFile>;
+  /** Ask for an .ifc file to show (the backend only reads the design folder or a file chosen this way); null if cancelled. */
+  pickIfc: (dir?: string | null) => Promise<string | null>;
 }
 
 export interface OpenGroup { section: string; pier: ModelPier; group: ModelGroup }
@@ -94,6 +100,8 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
   const [playing, setPlaying] = useState(false);
   const [factorText, setFactorText] = useState("");
   const [presenting, setPresenting] = useState(false); // Vista Presentación open
+  const [ifc, setIfc] = useState<{ file: string; model: IfcModel } | null>(null); // the IFC being shown instead of the model
+  const [readingIfc, setReadingIfc] = useState(false);
 
   const load = useCallback(async (dir: string) => {
     setLoading(true);
@@ -150,6 +158,26 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
       setError(asText(e));
     } finally {
       setExporting(false);
+    }
+  };
+
+  // "Ver IFC": read the file the app exported (or one the engineer picks) and draw it in the same view.
+  const viewIfc = async (choose: boolean) => {
+    if (!folder) return;
+    setError(null);
+    setNotice(null);
+    setReadingIfc(true);
+    try {
+      const picked = choose ? await engine.pickIfc(folder) : null;
+      if (choose && !picked) return;
+      const file = picked ? await engine.readIfc(folder, picked) : await engine.readIfc(folder);
+      setIfc({ file: file.path, model: readIfc(file.text) });
+      setSelected(null);
+      setPlaying(false);
+    } catch (e) {
+      setError(asText(e));
+    } finally {
+      setReadingIfc(false);
     }
   };
 
@@ -216,6 +244,12 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
         <button className="primary" type="button" disabled={!desktop || loading} onClick={choose}>{loading ? "Leyendo…" : "Elegir carpeta de diseño…"}</button>
         {folder && <span className="mono m3d-folder">{folder}</span>}
         {folder && <button type="button" className="link" disabled={loading} onClick={() => load(folder)}>Volver a leer</button>}
+        {desktop && folder && (
+          <>
+            <button type="button" disabled={loading || readingIfc} title="Muestra edificio_completo.ifc de la carpeta: lo que recibe Revit" onClick={() => viewIfc(false)}>{readingIfc ? "Leyendo IFC…" : "Ver IFC"}</button>
+            <button type="button" className="link" disabled={loading || readingIfc} onClick={() => viewIfc(true)}>Elegir IFC…</button>
+          </>
+        )}
         {desktop && folder && model && !hasContext(model) && (
           <button type="button" disabled={loading || loadingContext} onClick={() => loadGeometry()}>
             {loadingContext ? "Leyendo ETABS…" : "Cargar geometría de ETABS"}
@@ -229,9 +263,14 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="notice" role="status">{notice}</p>}
-      {!model && !loading && !error && desktop && <p className="muted">Elige la carpeta de salida de un diseño (la que contiene resultado_*.json).</p>}
+      {!model && !ifc && !loading && !error && desktop && <p className="muted">Elige la carpeta de salida de un diseño (la que contiene resultado_*.json).</p>}
 
-      {model && (
+      {ifc && (
+        <IfcPanel key={ifc.file} file={ifc.file} model={ifc.model} showRebar={showRebar} showSlabs={showSlabs}
+          onRebar={setShowRebar} onSlabs={setShowSlabs} onBack={() => setIfc(null)} />
+      )}
+
+      {model && !ifc && (
         <>
           <p className="m3d-legend" aria-label="Estados">
             {ORDER.map((s) => (

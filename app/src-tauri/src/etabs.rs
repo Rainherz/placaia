@@ -858,6 +858,53 @@ pub fn model3d_ifc(cli: &str, dir: &str, out: &str, with_context: bool) -> Resul
     parse(ifc)
 }
 
+/// Name of the IFC the app writes for the whole building inside the design folder.
+pub const IFC_DEFAULT_NAME: &str = "edificio_completo.ifc";
+/// An IFC bigger than this is refused (the 3D view reads it whole into memory).
+pub const IFC_MAX_BYTES: u64 = 50 * 1024 * 1024;
+
+/// The text of an IFC file the 3D view shows, with the path it was read from.
+#[derive(Debug, Clone, Serialize)]
+pub struct IfcText {
+    pub path: String,
+    pub text: String,
+}
+
+/// Read an IFC for the 3D view. Allowlist: the file ends in `.ifc` and is either inside the design folder `dir`
+/// (no `path`: `dir/edificio_completo.ifc`) or one of `picked`, the files the engineer chose in the file dialog.
+/// Regular file only, at most [`IFC_MAX_BYTES`]. Nothing else on disk is readable through this.
+pub fn read_ifc(dir: &str, path: Option<&str>, picked: &[std::path::PathBuf]) -> Result<IfcText, String> {
+    let dir = dir.trim();
+    let target = match path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(p) => p.to_string(),
+        None if dir.is_empty() => return Err("Elige la carpeta de salida del diseño.".into()),
+        None => Path::new(dir).join(IFC_DEFAULT_NAME).display().to_string(),
+    };
+    if !Path::new(&target).extension().is_some_and(|e| e.eq_ignore_ascii_case("ifc")) {
+        return Err("Solo se pueden leer archivos .ifc.".into());
+    }
+    let real = match checked_design_file(dir, &target) {
+        Ok(file) => file,
+        Err(inside_error) => {
+            let file = std::fs::canonicalize(&target).map_err(|_| format!("No existe el archivo {target}."))?;
+            if !picked.iter().any(|p| std::fs::canonicalize(p).is_ok_and(|c| c == file)) {
+                return Err(inside_error);
+            }
+            file
+        }
+    };
+    let meta = std::fs::metadata(&real).map_err(|e| format!("No se pudo leer {}: {e}", real.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} no es un archivo.", real.display()));
+    }
+    if meta.len() > IFC_MAX_BYTES {
+        return Err(format!("El IFC pesa {} MB: el visor lee hasta {} MB.", meta.len() / (1024 * 1024), IFC_MAX_BYTES / (1024 * 1024)));
+    }
+    let bytes = std::fs::read(&real).map_err(|e| format!("No se pudo leer {}: {e}", real.display()))?;
+    let shown = real.display().to_string();
+    Ok(IfcText { path: shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_string(), text: String::from_utf8_lossy(&bytes).into_owned() })
+}
+
 /// `format` of the document `placaia context --json` prints.
 pub const CONTEXT_FORMAT: &str = "placaia-context/1";
 
@@ -1716,5 +1763,75 @@ mod saved_design_tests {
         assert!(checked_design_file(d, sneaky.to_str().unwrap()).unwrap_err().contains("no está en la carpeta"));
         assert!(checked_design_file(d, dir.join("falta.html").to_str().unwrap()).unwrap_err().contains("No existe"));
         assert!(checked_design_file("", dir.join("a.html").to_str().unwrap()).is_err());
+    }
+
+    fn ifc_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("placaia_ifc_{}_{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn read_ifc_reads_the_default_file_of_the_design_folder() {
+        let dir = ifc_dir("default");
+        let d = dir.to_str().unwrap();
+        std::fs::write(dir.join(IFC_DEFAULT_NAME), "ISO-10303-21;\nDATA;\nENDSEC;").unwrap();
+        let r = read_ifc(d, None, &[]).unwrap();
+        assert!(r.text.starts_with("ISO-10303-21;"));
+        assert!(r.path.ends_with(IFC_DEFAULT_NAME) && !r.path.starts_with(r"\\?\"), "{}", r.path);
+        // another .ifc of the folder is fine too, and a blank path means the default
+        std::fs::write(dir.join("otro.IFC"), "x").unwrap();
+        assert_eq!(read_ifc(d, Some(dir.join("otro.IFC").to_str().unwrap()), &[]).unwrap().text, "x");
+        assert!(read_ifc(d, Some("  "), &[]).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_ifc_refuses_other_extensions_and_files_outside_the_folder_unless_picked() {
+        let dir = ifc_dir("allow");
+        let outside = ifc_dir("allow_outside");
+        std::fs::write(dir.join("secreto.txt"), "no").unwrap();
+        std::fs::write(outside.join("fuera.ifc"), "afuera").unwrap();
+        let d = dir.to_str().unwrap();
+        let fuera = outside.join("fuera.ifc");
+        assert!(read_ifc(d, Some(dir.join("secreto.txt").to_str().unwrap()), &[]).unwrap_err().contains(".ifc"));
+        assert!(read_ifc(d, Some(fuera.to_str().unwrap()), &[]).unwrap_err().contains("no está en la carpeta"));
+        // the file the engineer picked in the dialog is allowed, and only that one
+        let picked = vec![fuera.clone()];
+        assert_eq!(read_ifc(d, Some(fuera.to_str().unwrap()), &picked).unwrap().text, "afuera");
+        std::fs::write(outside.join("otro.ifc"), "z").unwrap();
+        assert!(read_ifc(d, Some(outside.join("otro.ifc").to_str().unwrap()), &picked).is_err());
+        // being picked does not switch the extension rule off
+        std::fs::write(outside.join("nota.txt"), "z").unwrap();
+        let nota = outside.join("nota.txt");
+        assert!(read_ifc(d, Some(nota.to_str().unwrap()), std::slice::from_ref(&nota)).unwrap_err().contains(".ifc"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn read_ifc_does_not_follow_dot_dot_out_of_the_folder() {
+        let base = ifc_dir("dotdot");
+        let dir = base.join("diseno");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(base.join("fuera.ifc"), "afuera").unwrap();
+        let sneaky = dir.join("..").join("fuera.ifc");
+        assert!(read_ifc(dir.to_str().unwrap(), Some(sneaky.to_str().unwrap()), &[]).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_ifc_reports_a_missing_file_a_blank_folder_a_directory_and_a_huge_file() {
+        let dir = ifc_dir("errors");
+        let d = dir.to_str().unwrap();
+        assert!(read_ifc(d, None, &[]).unwrap_err().contains("No existe"));
+        assert!(read_ifc("  ", None, &[]).unwrap_err().contains("carpeta"));
+        std::fs::create_dir_all(dir.join("carpeta.ifc")).unwrap();
+        assert!(read_ifc(d, Some(dir.join("carpeta.ifc").to_str().unwrap()), &[]).is_err());
+        let big = std::fs::File::create(dir.join("grande.ifc")).unwrap();
+        big.set_len(IFC_MAX_BYTES + 1).unwrap();
+        assert!(read_ifc(d, Some(dir.join("grande.ifc").to_str().unwrap()), &[]).unwrap_err().contains("MB"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -353,6 +353,42 @@ pub async fn model3d_export_ifc(
     off_ui(move || etabs::model3d_ifc(&cli.program, &dir, &out, with_context.unwrap_or(false))).await
 }
 
+/// `.ifc` files the engineer chose in the file dialog of this session: the only ones outside the design folder
+/// that `model3d_read_ifc` reads.
+static PICKED_IFC: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Ask for an `.ifc` file (dialog opened here, so the choice is known to the backend). `None` when cancelled.
+#[tauri::command]
+pub async fn model3d_pick_ifc(app: tauri::AppHandle, dir: Option<String>) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    off_ui(move || {
+        let mut dialog = app.dialog().file().set_title("Elegir IFC").add_filter("IFC", &["ifc"]);
+        if let Some(d) = dir.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            dialog = dialog.set_directory(d);
+        }
+        let Some(file) = dialog.blocking_pick_file() else { return Ok(None) };
+        let path = file.into_path().map_err(|e| e.to_string())?;
+        let shown = path.display().to_string();
+        let mut picked = PICKED_IFC.lock().map_err(|e| e.to_string())?;
+        if !picked.contains(&path) {
+            picked.push(path);
+        }
+        Ok(Some(shown))
+    })
+    .await
+}
+
+/// The text of an IFC for the 3D view: `path` (default `<dir>/edificio_completo.ifc`) must be an `.ifc` of the design
+/// folder or one picked with `model3d_pick_ifc`; at most 50 MB.
+#[tauri::command]
+pub async fn model3d_read_ifc(dir: String, path: Option<String>) -> Result<etabs::IfcText, String> {
+    off_ui(move || {
+        let picked = PICKED_IFC.lock().map_err(|e| e.to_string())?.clone();
+        etabs::read_ifc(&dir, path.as_deref(), &picked)
+    })
+    .await
+}
+
 /// Read the geometry of the whole open ETABS model into the design folder (`modelo_etabs.json`). Read-only on the
 /// model; the 3D view uses it as context. Off the UI thread: it talks to ETABS.
 #[tauri::command]
