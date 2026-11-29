@@ -5,6 +5,8 @@ import { animationPeriod, autoScale, caseOptions, formatScale, legendRows, level
 import type { BuildingModel, ContextInfo, GroupStatus, IfcExport, ModelGroup, ModelPier } from "../model3d/types";
 import { hasContext, layersFor, VIEW_LABEL, VIEW_ORDER, viewBounds, viewsAvailable, viewStories, type ViewMode } from "../model3d/views";
 import { Model3DView } from "./Model3DView";
+import { PresentationView } from "./PresentationView";
+import { hasMassing } from "../model3d/presentation";
 
 /** What this step needs from the backend; the app wires it to the Rust commands. */
 export interface Model3DEngine {
@@ -91,6 +93,7 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
   const [scalePick, setScalePick] = useState<number | null>(null); // null: the automatic scale
   const [playing, setPlaying] = useState(false);
   const [factorText, setFactorText] = useState("");
+  const [presenting, setPresenting] = useState(false); // Vista Presentación open
 
   const load = useCallback(async (dir: string) => {
     setLoading(true);
@@ -246,7 +249,9 @@ export function Model3DStep({ desktop, engine, folder: suggested, onOpen }: {
             <label className="m3d-toggle" title={mode === "completo" ? undefined : "Las losas solo se ven en «Edificio completo»"}>
               <input type="checkbox" checked={showSlabs} disabled={mode !== "completo"} onChange={(e) => setShowSlabs(e.target.checked)} /> Mostrar losas
             </label>
+            <button type="button" disabled={!hasMassing(model)} title={hasMassing(model) ? undefined : "Carga la geometría de ETABS para ver esta vista"} onClick={() => setPresenting(true)}>Vista Presentación</button>
           </div>
+          {presenting && <PresentationView model={model} onClose={() => setPresenting(false)} />}
 
           <div className="m3d-layout">
             <div className="m3d-stage">

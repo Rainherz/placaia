@@ -931,3 +931,16 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
 .m3d-drift p { margin: 6px 0 0; font-size: 12px; }
 .m3d-factor { display: flex; align-items: flex-end; gap: 8px; margin-top: 8px; }
 .m3d-factor input { width: 80px; display: block; margin-top: 4px; }
+
+/* Vista Presentación: opens full width above the 3D layout, which hides while it is open */
+.pv { margin: 0 0 14px; }
+.pv ~ .m3d-layout { display: none; }
+.pv-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 8px; }
+.pv-bar > button { border: 1.5px solid var(--rule-strong); background: var(--sheet); padding: 5px 12px; font-size: 13px; cursor: pointer; }
+.pv-bar > button[aria-pressed="true"] { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
+.pv-bar > button:disabled { opacity: 0.5; cursor: not-allowed; }
+.pv-stage { position: relative; border: 1.5px solid var(--rule-strong); background: #cfdde8; }
+.pv-host { height: min(74vh, 780px); min-height: 360px; position: relative; }
+.pv-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+.pv-label { position: absolute; left: 10px; bottom: 8px; margin: 0; padding: 3px 8px; font-size: 12.5px; background: rgba(255, 255, 255, 0.82); color: #1b2430; pointer-events: none; }
+.pv-empty { position: absolute; top: 12px; left: 12px; right: 12px; margin: 0; }
