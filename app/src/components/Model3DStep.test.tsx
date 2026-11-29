@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BuildingModel, ContextModel, ModelGroup, SismoModel } from "../model3d/types";
+import SAMPLE from "../model3d/__fixtures__/edificio_muestra.ifc?raw";
 import { Model3DStep, type Model3DEngine } from "./Model3DStep";
 
 beforeEach(() => {
@@ -50,6 +51,8 @@ const engine = (over: Partial<Model3DEngine> = {}): Model3DEngine => ({
   pickFolder: vi.fn(async () => "C:\\otra"),
   pickIfcPath: vi.fn(async () => "C:\\out\\edificio.ifc"),
   loadContext: vi.fn(async () => ({ path: "C:\\out\\modelo_etabs.json", counts: { columns: 1 }, warnings: [] })),
+  readIfc: vi.fn(async () => ({ path: "C:\\out\\edificio_completo.ifc", text: SAMPLE })),
+  pickIfc: vi.fn(async () => "C:\\otro\\mio.ifc"),
   ...over,
 });
 
@@ -352,6 +355,62 @@ describe("Model3DStep", () => {
       await open(e);
       fireEvent.click(screen.getByRole("button", { name: /Elegir carpeta/ }));
       await waitFor(() => expect(e.pickFolder).toHaveBeenCalledWith("C:\\out"));
+    });
+  });
+  describe("Ver IFC", () => {
+    const open = async (e: Model3DEngine) => { mount(e); await screen.findByRole("list", { name: "Placas" }); };
+
+    it("reads the exported IFC of the design folder, shows it with a badge and goes back to the model", async () => {
+      const e = engine();
+      await open(e);
+      fireEvent.click(screen.getByRole("button", { name: "Ver IFC" }));
+      await screen.findByText(/IFC: 5 elementos · edificio_completo\.ifc/);
+      expect(e.readIfc).toHaveBeenCalledWith("C:\\out");
+      expect(screen.queryByRole("list", { name: "Placas" })).toBeNull(); // the model view is replaced
+      expect(screen.getByLabelText("Contenido del IFC").textContent).toMatch(/2 muros · 1 columna · 1 viga · 1 losa · 6 barras · 2 pisos/);
+      fireEvent.change(screen.getByLabelText("Corte por piso"), { target: { value: "0" } }); // the storey slider still works
+      expect(screen.getByText(/Hasta Piso 1/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Volver al modelo" }));
+      expect(screen.getByRole("list", { name: "Placas" })).toBeTruthy();
+      expect(screen.queryByText(/IFC: 5 elementos/)).toBeNull();
+    });
+
+    it("lets the engineer pick another file and reads exactly that one", async () => {
+      const e = engine();
+      await open(e);
+      fireEvent.click(screen.getByRole("button", { name: "Elegir IFC…" }));
+      await screen.findByText(/IFC: 5 elementos/);
+      expect(e.pickIfc).toHaveBeenCalledWith("C:\\out");
+      expect(e.readIfc).toHaveBeenCalledWith("C:\\out", "C:\\otro\\mio.ifc");
+    });
+
+    it("does nothing when the file dialog is cancelled", async () => {
+      const e = engine({ pickIfc: vi.fn(async () => null) });
+      await open(e);
+      fireEvent.click(screen.getByRole("button", { name: "Elegir IFC…" }));
+      await waitFor(() => expect(e.pickIfc).toHaveBeenCalled());
+      expect(e.readIfc).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("says why when the file cannot be read and keeps the model", async () => {
+      await open(engine({ readIfc: vi.fn(async () => { throw new Error("No existe el archivo C:\\out\\edificio_completo.ifc."); }) }));
+      fireEvent.click(screen.getByRole("button", { name: "Ver IFC" }));
+      expect((await screen.findByRole("alert")).textContent).toMatch(/No existe el archivo/);
+      expect(screen.getByRole("list", { name: "Placas" })).toBeTruthy();
+    });
+
+    it("warns, without failing, about the entities it does not draw", async () => {
+      const text = SAMPLE.replace(/ENDSEC;\s*END-ISO/, "#900=IFCDOOR('g',$,'D1',$,$,#261,$,$,$,$,$);\nENDSEC;\nEND-ISO");
+      await open(engine({ readIfc: vi.fn(async () => ({ path: "C:\\out\\x.ifc", text })) }));
+      fireEvent.click(screen.getByRole("button", { name: "Ver IFC" }));
+      const badge = await screen.findByText(/IFC: 5 elementos · x\.ifc/);
+      expect(badge.getAttribute("title")).toMatch(/1 elemento no soportado: IFCDOOR ×1/);
+    });
+
+    it("is not offered without a design folder", () => {
+      mount(engine(), { folder: null });
+      expect(screen.queryByRole("button", { name: "Ver IFC" })).toBeNull();
     });
   });
 });

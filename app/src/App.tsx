@@ -86,6 +86,8 @@ const model3dEngine: Model3DEngine = {
   loadContext: (dir, driftFactor) => api.model3dLoadContext(dir, driftFactor),
   pickFolder: (defaultPath) => api.pickFolder("Carpeta de salida del diseño", defaultPath),
   pickIfcPath: (name) => api.pickSavePath("Guardar IFC del edificio", name, "IFC", ["ifc"]),
+  readIfc: (dir, path) => api.model3dReadIfc(dir, path),
+  pickIfc: (dir) => api.model3dPickIfc(dir),
 };
 
 const zapatasEngine: ZapatasEngine = {

@@ -99,5 +99,8 @@ export interface BuildingModel {
 
 export interface IfcExport { path: string; storeys: number; walls: number; bars: number; columns?: number; beams?: number; slabs?: number }
 
+/** An IFC file read for the viewer: where it came from and its text. */
+export interface IfcFile { path: string; text: string }
+
 /** What loading the geometry from ETABS saved. */
 export interface ContextInfo { path: string; counts: Record<string, number>; warnings: string[] }
