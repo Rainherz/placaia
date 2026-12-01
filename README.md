@@ -4,6 +4,10 @@ PlacaIA **verifica placas de concreto armado según la E.060** a partir de los a
 
 > Versión de prueba (Hackathon BIM + IA UNSA 2026, Reto 2). No usar todavía para firmar diseños reales.
 
+## Instalación
+
+Para instalar PlacaIA en Windows (requisitos, motor en Rust, paquete Python, app de escritorio, servidor MCP y solución de problemas), sigue el **[manual de instalación](INSTALACION.md)**. Si solo vas a usar la app, basta el instalador descrito abajo.
+
 ## Para ingenieros: probarla en Windows
 
 1. Descarga el instalador `PlacaIA_…_x64-setup.exe` desde **Actions → último run "windows" → Artifacts → PlacaIA-windows-installer**.
