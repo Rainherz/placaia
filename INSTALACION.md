@@ -153,6 +153,40 @@ El instalador queda en `target\release\bundle\nsis\*.exe`. Es la misma orden que
 
 La app guarda sus datos (`placaia.sqlite`, `placaia-runs.sqlite` y `settings.json`) en `%APPDATA%\pe.placaia.app`.
 
+### 4.5 Instalación conjunta con el programa de zapatas
+
+La pestaña **Zapatas** de la app muestra el programa de diseño de cimentaciones, que es un
+proyecto aparte. PlacaIA lo inicia con `py -3 -m uvicorn api.server:app --port 8000` (o
+`python -m ...` si no existe `py`) dentro de su carpeta y lo muestra en `http://localhost:8000`.
+
+1. Clona los dos repositorios uno al lado del otro:
+
+   ```powershell
+   cd D:\proyectos
+   git clone https://github.com/Rainherz/placaia.git
+   git clone https://github.com/yughiyami/diseno-de-zapatas-version-2.git
+   ```
+
+2. Instala las dependencias del programa de zapatas con el mismo Python que responde a `py -3`
+   (PlacaIA lo usa para arrancarlo). El detalle está en su `INSTALACION.md`; en resumen:
+
+   ```powershell
+   cd D:\proyectos\diseno-de-zapatas-version-2
+   py -3 -m pip install -r requirements.txt
+   cd ui; npm ci; npm run build; cd ..
+   ```
+
+3. Abre PlacaIA, entra en la pestaña **Zapatas** y completa:
+   - **Carpeta del proyecto de zapatas**: `D:\proyectos\diseno-de-zapatas-version-2` (debe
+     contener `api\server.py`).
+   - **Dirección**: `http://localhost:8000`.
+
+4. Pulsa **Iniciar zapatas**. El indicador de la pestaña cambia cuando el programa responde
+   (espera hasta 30 s). Los dos valores quedan guardados en `settings.json`.
+
+Si el puerto 8000 está ocupado, cierra el otro proceso o arranca zapatas a mano en otro puerto
+(`py -3 -m uvicorn api.server:app --port 8010`) y escribe esa dirección en la pestaña.
+
 ## 5. Registrar el servidor MCP (Claude Code y Claude Desktop)
 
 El servidor MCP es el comando `placaia-mcp` (transporte stdio) que instala el paquete Python. Expone las herramientas del motor y de ETABS/AutoCAD. A propósito **no tiene herramienta de aprobación**: solo el ingeniero aprueba, en la app.
