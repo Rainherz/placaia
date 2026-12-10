@@ -141,9 +141,7 @@ describe("drawing the approved design in AutoCAD", () => {
     pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1.json`);
     render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Continuar" }));
-    fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Ver resultados" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continuar" })); // a section from ETABS: the sign is automatic
     await screen.findByText("CUMPLE");
     fireEvent.click(screen.getByRole("button", { name: /Aprobación/ }));
     fireEvent.change(await screen.findByLabelText(/Ingeniero responsable/), { target: { value: "Ing. Ana Quispe" } });
@@ -161,9 +159,7 @@ describe("drawing the approved design in AutoCAD", () => {
     pickFile.mockResolvedValueOnce(String.raw`C:\obra\P1.json`);
     render(<App initialView="files" />);
     fireEvent.click(screen.getByRole("button", { name: "Elegir archivo .CDB o .json" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Continuar" }));
-    fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Ver resultados" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Continuar" })); // a section from ETABS: the sign is automatic
     await screen.findByText("CUMPLE");
     fireEvent.click(screen.getByRole("button", { name: /Aprobación/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Dibujar como borrador (sin aprobar)" }));

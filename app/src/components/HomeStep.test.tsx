@@ -35,7 +35,7 @@ const outcome: AutocadOutcome = { mode: "autocad", drawn: 6, autocad_open: true,
 function engineWith(over: Partial<HomeEngine> = {}): HomeEngine {
   return {
     status: vi.fn(async () => status),
-    lastUsed: vi.fn(async () => ({ r: 8, drift_factor: 6.8 })),
+    lastUsed: vi.fn(async () => ({ r: 8, drift_factor: 6.8, regularity: "irregular" as const, basements: 0 })),
     saveLastUsed: vi.fn(async () => {}),
     design: vi.fn(async () => buildingFixture),
     pickFolder: vi.fn(async () => "C:\\otra"),
@@ -105,31 +105,65 @@ describe("design button", () => {
     expect(designButton().hasAttribute("disabled")).toBe(true);
   });
 
-  it("asks for R and δu when nothing was remembered, and turns on once they are typed", async () => {
+  it("asks for R, the regularity and the basements when nothing was remembered, and turns on once they are chosen", async () => {
     mount(engineWith({ lastUsed: vi.fn(async () => null) }));
     expect(await screen.findByText("Falta R")).toBeTruthy();
     expect(designButton().hasAttribute("disabled")).toBe(true);
     fireEvent.change(screen.getByLabelText("R"), { target: { value: "6" } });
-    expect(screen.getByText("Falta el factor de δu")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Factor de δu"), { target: { value: "5.5" } });
+    expect(screen.getByText("Indique si el edificio es regular")).toBeTruthy();
+    expect((screen.getByLabelText("Regularidad del edificio") as HTMLSelectElement).value).toBe("");
+    fireEvent.change(screen.getByLabelText("Regularidad del edificio"), { target: { value: "regular" } });
+    expect(screen.getByText("δu = 4.50 × Δe")).toBeTruthy(); // 0.75 R
+    expect(screen.getByText("Indique el número de sótanos")).toBeTruthy();
+    expect((screen.getByLabelText("Sótanos") as HTMLSelectElement).value).toBe("");
+    expect(designButton().hasAttribute("disabled")).toBe(true);
+    fireEvent.change(screen.getByLabelText("Sótanos"), { target: { value: "0" } });
     expect(designButton().hasAttribute("disabled")).toBe(false);
-    expect(screen.queryByText(/Falta/)).toBeNull();
+    expect(screen.queryByText(/Falta|Indique/)).toBeNull();
+  });
+
+  it("computes δu from the regularity: 0.75 R when regular, 0.85 R when irregular, following R", async () => {
+    const engine = engineWith({ lastUsed: vi.fn(async () => ({ r: 6, drift_factor: null, basements: 1 })) });
+    mount(engine);
+    await waitFor(() => expect((screen.getByLabelText("R") as HTMLInputElement).value).toBe("6"));
+    fireEvent.change(screen.getByLabelText("Regularidad del edificio"), { target: { value: "irregular" } });
+    expect(screen.getByText("δu = 5.10 × Δe")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("R"), { target: { value: "4" } });
+    expect(screen.getByText("δu = 3.40 × Δe")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Regularidad del edificio"), { target: { value: "regular" } });
+    fireEvent.click(designButton());
+    await screen.findByLabelText("Placas diseñadas");
+    expect(engine.design).toHaveBeenCalledWith(expect.objectContaining({ r: 4, drift_factor: 3, basements: 1 }));
+    expect(engine.saveLastUsed).toHaveBeenCalledWith(status.model, { r: 4, drift_factor: 3, regularity: "regular", basements: 1 });
+  });
+
+  it("offers 0 up to one less than the stories of the model as the number of basements", async () => {
+    mount(engineWith({ lastUsed: vi.fn(async () => null) }));
+    const select = (await screen.findByLabelText("Sótanos")) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(["", "0", "1"]); // the model has 2 stories
+  });
+
+  it("recovers the regularity from the factor of a design saved before the selector existed", async () => {
+    mount(engineWith({ lastUsed: vi.fn(async () => ({ r: 8, drift_factor: 6 })) })); // 0.75 x 8
+    await waitFor(() => expect((screen.getByLabelText("Regularidad del edificio") as HTMLSelectElement).value).toBe("regular"));
   });
 
   it("starts filled from the model: remembered R and δu as chips, suggested combos, cases and folder", async () => {
     const engine = engineWith();
     const props = mount(engine);
     await waitFor(() => expect((screen.getByLabelText("R") as HTMLInputElement).value).toBe("8"));
-    expect((screen.getByLabelText("Factor de δu") as HTMLInputElement).value).toBe("6.8");
+    expect((screen.getByLabelText("Regularidad del edificio") as HTMLSelectElement).value).toBe("irregular");
+    expect(screen.getByText("δu = 6.80 × Δe")).toBeTruthy();
+    expect((screen.getByLabelText("Sótanos") as HTMLSelectElement).value).toBe("0");
     expect((screen.getByLabelText("Criterio de diseño") as HTMLSelectElement).value).toBe("ingeniero");
     await waitFor(() => expect(designButton().hasAttribute("disabled")).toBe(false));
     fireEvent.click(designButton());
     await screen.findByLabelText("Placas diseñadas");
     expect(engine.design).toHaveBeenCalledWith({
       pier: null, r: 8, drift_factor: 6.8, combos: ["C1", "C2"], seismic: ["SDX", "SDY"], signs: [], mua_at: "base",
-      criterio: "ingeniero", redundante: false, out_dir: "C:\\obra\\diseno",
+      criterio: "ingeniero", redundante: false, basements: 0, out_dir: "C:\\obra\\diseno",
     });
-    expect(engine.saveLastUsed).toHaveBeenCalledWith(status.model, { r: 8, drift_factor: 6.8 });
+    expect(engine.saveLastUsed).toHaveBeenCalledWith(status.model, { r: 8, drift_factor: 6.8, regularity: "irregular", basements: 0 });
     expect(props.onDesigned).toHaveBeenCalledWith("C:\\obra\\diseno");
   });
 
@@ -142,7 +176,7 @@ describe("design button", () => {
     fireEvent.change(screen.getByLabelText("Criterio de diseño"), { target: { value: "e060" } });
     fireEvent.click(designButton());
     await screen.findByLabelText("Placas diseñadas");
-    expect(engine.design).toHaveBeenCalledWith(expect.objectContaining({ r: 6, drift_factor: 6.8, criterio: "e060" }));
+    expect(engine.design).toHaveBeenCalledWith(expect.objectContaining({ r: 6, drift_factor: expect.closeTo(5.1, 9), criterio: "e060" }));
   });
 
   it("shows the seconds that pass while it designs, then the engine's error as one line", async () => {
@@ -233,6 +267,16 @@ describe("results", () => {
 });
 
 describe("side drawer", () => {
+  it("shows the wall's height and design displacement δu in the drawer and on its card", async () => {
+    await designed();
+    const card = screen.getByRole("button", { name: /Placa PX-A/ });
+    expect(card.textContent).toMatch(/δu 13[.,]76 cm/);
+    fireEvent.click(card);
+    const drawer = await screen.findByRole("dialog", { name: "Placa PX-A" });
+    expect(drawer.textContent).toMatch(/hm 19[.,]05 m/);
+    expect(drawer.textContent).toMatch(/δu 13[.,]76 cm/);
+  });
+
   it("opens a wall's groups with its section and diagram and leads to the review flow", async () => {
     const engine = engineWith();
     const props = await designed(engine);

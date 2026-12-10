@@ -20,7 +20,7 @@ export interface ModelGroup {
   layout: { core_bar: string; core_spacing: number; core_length: number; web_bar: string; web_spacing: number } | null;
   layout_label: string | null;
   ties: { bar: string | null; core_spacings_cm: number[]; min_spacing_cm: number | null } | null;
-  shear: { story: string; bar: string; spacing: number; ok: boolean }[];
+  shear: { story: string; bar: string; spacing: number; ok: boolean; basement?: boolean }[];
   max_dc: number | null; steel_kg: number | null; boundary_needed_cm: number | null;
   hm_m: number | null; delta_u_cm: number | null;
   /** PlacaIA section file of the group: what "Abrir" loads. */

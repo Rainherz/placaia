@@ -1,5 +1,6 @@
 import { useId } from "react";
-import type { SectionState, Wall } from "../types";
+import { barLegend, colorOfBar, coreExtents } from "../barStyle";
+import type { CoreTies, SectionState, Wall, Zone } from "../types";
 
 const PAD = 34;
 const f0 = (v: number) => Math.round(v).toLocaleString("es-PE");
@@ -7,7 +8,13 @@ const f0 = (v: number) => Math.round(v).toLocaleString("es-PE");
 /** Wall in plan, as on the drawings: length along X, concrete hatched, bars in the ACERO red.
  * With a `state` (a selected combination) it shows the neutral axis, the compression block and
  * each bar in compression or tension, as the engine computed them. */
-export function SectionView({ wall, state = null, label }: { wall: Wall; state?: SectionState | null; label?: string }) {
+export function SectionView({ wall, state = null, label, zones, ties, required = {} }: {
+  wall: Wall; state?: SectionState | null; label?: string;
+  /** Zone of each bar and the confinement stretches of the engine: with them each core gets its length in cm. */
+  zones?: Zone[]; ties?: CoreTies[];
+  /** Length (cm) the boundary-element check requires at each end (Lb). */
+  required?: { low?: number; high?: number };
+}) {
   const hatch = useId();
   const clip = useId();
   const xs = wall.polygon.map(([x]) => x);
@@ -20,12 +27,12 @@ export function SectionView({ wall, state = null, label }: { wall: Wall; state?:
   const plan = (x: number, y: number): [number, number] => [y - y0 + PAD, x - x0 + PAD];
   const along = (y: number) => y - y0 + PAD; // plan X of a coordinate along the wall
 
-  const counts = new Map<string, number>();
-  for (const b of wall.section.bars) counts.set(b.designation, (counts.get(b.designation) ?? 0) + 1);
-  const legend = [...counts.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  const legend = barLegend(wall.section.bars);
+  const cores = zones ? coreExtents(ties, zones, wall.section.bars) : [];
+  const coreY = width + PAD + 38; // second dimension row, under the overall length
 
   const vbW = length + 2 * PAD;
-  const vbH = width + 2 * PAD + 18;
+  const vbH = width + 2 * PAD + 18 + (cores.length ? 30 : 0);
   const outline = wall.polygon.map(([x, y]) => plan(x, y).join(",")).join(" ");
 
   // block from the compressed edge, depth a, toward the neutral axis
@@ -75,6 +82,7 @@ export function SectionView({ wall, state = null, label }: { wall: Wall; state?:
               cx={cx}
               cy={cy}
               r={s?.yielded ? r * 1.35 : r}
+              style={{ fill: colorOfBar(b.designation) }}
               className={kind ? `bar bar-${kind}${s!.yielded ? " bar-yield" : ""}` : "bar"}
             >
               {s && <title>{`ε = ${(s.strain * 1000).toFixed(2)} ‰ · fs = ${f0(s.stress)} kg/cm²${s.yielded ? " · fluye" : ""}`}</title>}
@@ -87,8 +95,29 @@ export function SectionView({ wall, state = null, label }: { wall: Wall; state?:
           <line x1={PAD + length} x2={PAD + length} y1={width + PAD + 8} y2={width + PAD + 20} />
           <text x={PAD + length / 2} y={width + PAD + 10} textAnchor="middle">{length.toFixed(0)}</text>
         </g>
+        {cores.length > 0 && (
+          <g className="dim core-dims">
+            {cores.map((c) => {
+              const [a, b] = [along(c.from), along(c.to)];
+              const req = required[c.zone === "low_end" ? "low" : "high"];
+              return (
+                <g key={c.zone}>
+                  <line x1={a} x2={b} y1={coreY} y2={coreY} />
+                  <line x1={a} x2={a} y1={coreY - 4} y2={coreY + 4} />
+                  <line x1={b} x2={b} y1={coreY - 4} y2={coreY + 4} />
+                  <text className="core-dim" x={(a + b) / 2} y={coreY + 14} textAnchor="middle">
+                    {`${Math.round(c.length)} cm${req !== undefined ? ` · Lb req = ${Math.round(req)} cm` : ""}`}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+        )}
       </svg>
       <figcaption>
+        {legend.map((l) => (
+          <span key={l.designation} className="legend-item"><i aria-hidden className="dot" style={{ background: l.color }} />{l.count} Ø{l.designation}</span>
+        ))}
         {state ? (
           <>
             {label && <span className="state-label">{label}</span>}
@@ -99,9 +128,6 @@ export function SectionView({ wall, state = null, label }: { wall: Wall; state?:
           </>
         ) : (
           <>
-            {legend.map(([d, n]) => (
-              <span key={d} className="legend-item"><i aria-hidden className="dot" />{n} Ø{d}</span>
-            ))}
             <span className="muted">f'c {wall.material.fc} · fy {wall.material.fy} kg/cm²</span>
           </>
         )}

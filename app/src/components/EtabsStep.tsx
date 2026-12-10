@@ -1,4 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from "react";
+import { basementOptions, driftFactorOf, factorLabel, isRegularity, REGULARITY_LABEL, regularityOfFactor, type Regularity } from "../designInputs";
 import { initialLive, reduceLive } from "../live";
 import type { LaunchInfo, LiveEvent, LivePier, LivePierGroup, LiveRequest } from "../live";
 import { LivePanel } from "./LivePanel";
@@ -103,12 +104,14 @@ function spectrumNote(c: SeismicCase): string | null {
 
 /** What still stops the engineer from designing, in the order of the form. */
 function missingParts(f: {
-  r: number; factor: number; rConfirmed: boolean; factorConfirmed: boolean; combos: number; cases: number; folder: boolean;
+  r: number; factor: number; rConfirmed: boolean; factorConfirmed: boolean; basements: boolean; combos: number; cases: number; folder: boolean;
 }): string[] {
-  const write = [f.r >= 1 ? null : "R", f.factor > 0 ? null : "el factor de δu"].filter(Boolean);
-  const confirm = [f.r >= 1 && !f.rConfirmed ? "R" : null, f.factor > 0 && !f.factorConfirmed ? "el factor de δu" : null].filter(Boolean);
+  const write = [f.r >= 1 ? null : "R"].filter(Boolean);
+  const confirm = [f.r >= 1 && !f.rConfirmed ? "R" : null, f.factor > 0 && !f.factorConfirmed ? "la regularidad" : null].filter(Boolean);
   return [
     write.length ? `escribir ${write.join(" y ")}` : null,
+    f.factor > 0 ? null : "indicar si el edificio es regular",
+    f.basements ? null : "indicar el número de sótanos",
     confirm.length ? `confirmar ${confirm.join(" y ")}` : null,
     f.combos === 0 ? "elegir al menos una combinación" : null,
     f.cases === 0 ? "indicar los casos sísmicos" : null,
@@ -166,7 +169,7 @@ function Results({ design, signs, engine, onOpen, onImprove, improving, improvem
           <thead>
             <tr>
               <th>Placa</th><th>Pisos</th><th>Armado</th><th>D/C uniaxial</th><th>D/C biaxial</th>
-              <th>Corte</th><th className="num">Borde req.</th><th>Núcleos hx</th><th className="num">Acero (kg)</th><th />
+              <th>Corte</th><th className="num">Borde req.</th><th className="num">δu</th><th>Núcleos hx</th><th className="num">Acero (kg)</th><th />
             </tr>
           </thead>
           <tbody>
@@ -177,13 +180,13 @@ function Results({ design, signs, engine, onOpen, onImprove, improving, improvem
                   <tr key={key} data-state="fail">
                     <td>{p.pier}</td>
                     <td>{groupName(g)}</td>
-                    <td colSpan={7}>Sin armado: {g.reason ?? "ningún armado de la grilla cumple"}{g.boundary_needed_cm > 0 ? ` (borde requerido ${num(g.boundary_needed_cm, 0)} cm)` : ""}</td>
+                    <td colSpan={8}>Sin armado: {g.reason ?? "ningún armado de la grilla cumple"}{g.boundary_needed_cm > 0 ? ` (borde requerido ${num(g.boundary_needed_cm, 0)} cm)` : ""}</td>
                     <td />
                   </tr>
                 );
               }
               const l = g.layout;
-              const detail = g.shear.map((s) => `${s.story}: ${s.bar} @ ${s.spacing} cm${s.ok ? "" : " (no cumple)"}`).join("\n");
+              const detail = g.shear.map((s) => (s.basement ? `${s.story}: ${s.status ?? "no se revisa corte: sótano"}` : `${s.story}: ${s.bar} @ ${s.spacing} cm${s.ok ? "" : " (no cumple)"}`)).join("\n");
               return (
                 <tr key={key} data-state={g.flexure_ok && g.biaxial_ok && g.shear_ok && g.cores_failing_hx.length === 0 ? "pass" : "fail"}>
                   <td>{p.pier}</td>
@@ -193,6 +196,7 @@ function Results({ design, signs, engine, onOpen, onImprove, improving, improvem
                   <td><Ratios values={g.biaxial_demand_capacity} /></td>
                   <td title={detail}><span className={g.shear_ok ? "ok" : "bad"}>{g.shear_ok ? "OK" : "NO"}</span></td>
                   <td className="num">{num(g.boundary_needed_cm, 0)} cm</td>
+                  <td className="num">{p.delta_u_cm !== null ? `${num(p.delta_u_cm, 2)} cm` : "-"}</td>
                   <td>{g.cores_failing_hx.length === 0 ? "cumplen" : <span className="bad">no cumplen ({g.cores_failing_hx.length})</span>}</td>
                   <td className="num">{num(g.steel?.total_kg ?? 0, 1)}</td>
                   <td>
@@ -235,8 +239,9 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
   const [model, setModel] = useState<EtabsStatus | null>(null);
   const [reading, setReading] = useState(false);
   const [r, setR] = useState("");
-  const [factor, setFactor] = useState("");
-  // R and the δu factor come back from the last design as suggestions: the engineer confirms them (or types their own).
+  const [regularity, setRegularity] = useState<Regularity | "">("");
+  const [basements, setBasements] = useState(""); // "": not chosen yet
+  // R and the regularity (which gives the δu factor) come back from the last design as suggestions: the engineer confirms them (or chooses their own).
   const [rConfirmed, setRConfirmed] = useState(false);
   const [factorConfirmed, setFactorConfirmed] = useState(false);
   const [combos, setCombos] = useState<string[]>([]);
@@ -288,7 +293,7 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
       if (loadedModel.current !== s.model) { // another model: start from a clean form
         loadedModel.current = s.model;
         touched.current = new Set();
-        setR(""); setFactor(""); setRConfirmed(false); setFactorConfirmed(false);
+        setR(""); setRegularity(""); setBasements(""); setRConfirmed(false); setFactorConfirmed(false);
         setCombos([]); setSeismic(""); setFolder(null); setFolderDetected(false);
         setPier(ALL); setPreview(null); setDesign(null);
       }
@@ -310,7 +315,15 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
     if (!touched.current.has("seismic") && sg && sg.seismic_cases.length > 0) setSeismic(sg.seismic_cases.map((c) => c.name).join(", "));
     if (!touched.current.has("folder") && sg?.out_dir) { setFolder(sg.out_dir); setFolderDetected(true); }
     if (!touched.current.has("r") && last?.r) { setR(String(last.r)); setRConfirmed(false); }
-    if (!touched.current.has("factor") && last?.drift_factor) { setFactor(String(last.drift_factor)); setFactorConfirmed(false); }
+    if (!touched.current.has("factor")) {
+      // files saved before the selector only have the factor: it says which regularity it was
+      const g = isRegularity(last?.regularity) ? last.regularity : last?.r && last.drift_factor ? regularityOfFactor(last.r, last.drift_factor) : null;
+      if (g) { setRegularity(g); setFactorConfirmed(false); }
+    }
+    if (!touched.current.has("basements")) {
+      const n = last?.basements;
+      if (typeof n === "number" && Number.isInteger(n) && n >= 0 && n < Math.max(1, s.stories.length)) setBasements(String(n));
+    }
     setPier((p) => (p === ALL || s.piers.includes(p) ? p : ALL));
   };
 
@@ -318,17 +331,18 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
   const toggle = (c: string) => chooseCombos((cs) => (cs.includes(c) ? cs.filter((x) => x !== c) : [...cs, c]));
   const cases = names(seismic);
   const rNum = Number(r);
-  const factorNum = Number(factor);
-  const paramsReady = model !== null && rNum >= 1 && factorNum > 0 && rConfirmed && factorConfirmed
+  const factorNum = driftFactorOf(rNum, regularity) ?? 0; // 0.75 R (regular) or 0.85 R (irregular)
+  const basementsNum = basements === "" ? null : Number(basements);
+  const paramsReady = model !== null && rNum >= 1 && factorNum > 0 && rConfirmed && factorConfirmed && basementsNum !== null
     && combos.length > 0 && cases.length > 0 && folder !== null;
   const ready = paramsReady && model.analysed;
   const suggested: Suggested | null = model?.suggested ?? null;
-  const missing = missingParts({ r: rNum, factor: factorNum, rConfirmed, factorConfirmed, combos: combos.length, cases: cases.length, folder: folder !== null });
+  const missing = missingParts({ r: rNum, factor: factorNum, rConfirmed, factorConfirmed, basements: basementsNum !== null, combos: combos.length, cases: cases.length, folder: folder !== null });
   const comboNote = (name: string) => suggested?.combos.find((c) => c.name === name);
   const detectedCombos = model && suggested ? suggested.combos.filter((c) => c.selected && model.combos.includes(c.name)).length : 0;
   const pierRange = (name: string) => suggested?.piers.find((p) => p.pier === name);
   const hasLastR = !rConfirmed && r !== "";
-  const hasLastFactor = !factorConfirmed && factor !== "";
+  const hasLastFactor = !factorConfirmed && regularity !== "";
   const spectra = suggested?.seismic_cases.map(spectrumNote).filter((x): x is string => x !== null) ?? [];
 
   const request = (): EtabsDesignRequest => ({
@@ -341,6 +355,7 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
     mua_at: mua,
     criterio,
     redundante,
+    basements: basementsNum ?? 0,
     out_dir: folder ?? "",
   });
 
@@ -406,7 +421,7 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
     setInUse({});
     try {
       setDesign({ result: await engine.design(req), request: req });
-      if (model?.model) engine.saveLastUsed(model.model, { r: req.r, drift_factor: req.drift_factor }).catch(() => {});
+      if (model?.model) engine.saveLastUsed(model.model, { r: req.r, drift_factor: req.drift_factor, regularity: regularity || null, basements: req.basements ?? 0 }).catch(() => {});
       onDesigned?.(req.out_dir);
     } catch (e) {
       setError(asText(e));
@@ -527,15 +542,28 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
               )}
             </div>
             <div className="etabs-cell">
-              <label className="field">Factor de δu
-                <input type="number" min="0" step="any" value={factor} onChange={(e) => { touch("factor"); setFactorConfirmed(true); setFactor(e.target.value); }} />
+              <label className="field">Regularidad del edificio
+                <select value={regularity} onChange={(e) => { touch("factor"); setFactorConfirmed(true); setRegularity(isRegularity(e.target.value) ? e.target.value : ""); }}>
+                  <option value="" disabled>Elegir…</option>
+                  {(Object.keys(REGULARITY_LABEL) as Regularity[]).map((g) => <option key={g} value={g}>{REGULARITY_LABEL[g]}</option>)}
+                </select>
               </label>
+              {factorNum > 0 && <span className="muted etabs-note mono">{factorLabel(factorNum)}</span>}
               {hasLastFactor && (
                 <span className="etabs-confirm">
-                  <button type="button" className="confirm-badge" aria-label="Confirmar el factor de δu" onClick={() => { touch("factor"); setFactorConfirmed(true); }}>confirmar</button>
+                  <button type="button" className="confirm-badge" aria-label="Confirmar la regularidad" onClick={() => { touch("factor"); setFactorConfirmed(true); }}>confirmar</button>
                   <span className="muted">{LAST_USED_NOTE}</span>
                 </span>
               )}
+            </div>
+            <div className="etabs-cell">
+              <label className="field">Sótanos
+                <select value={basements} onChange={(e) => { touch("basements"); setBasements(e.target.value); }}>
+                  <option value="" disabled>Elegir…</option>
+                  {basementOptions(model.stories.length).map((n) => <option key={n} value={String(n)}>{n}</option>)}
+                </select>
+              </label>
+              <span className="muted etabs-note">Pisos más bajos que son sótanos: la base del muro es el primer piso sobre ellos y ahí no se revisa corte.</span>
             </div>
             <div className="etabs-cell">
               <label className="field">Casos sísmicos
@@ -556,10 +584,10 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
             </label>
           </div>
           {spectra.length > 0 && <ul className="muted etabs-spectra">{spectra.map((t) => <li key={t}>{t}</li>)}</ul>}
-          {!hasLastR && !hasLastFactor && r === "" && factor === "" && (
-            <p className="muted etabs-hint">R y el factor de δu no salen del modelo: escríbelos tú; PlacaIA los recordará para este modelo.</p>
+          {!hasLastR && !hasLastFactor && r === "" && regularity === "" && (
+            <p className="muted etabs-hint">R, la regularidad y los sótanos no salen del modelo: indícalos tú; PlacaIA los recordará para este modelo.</p>
           )}
-          <p className="muted etabs-hint">δu = factor × desplazamiento elástico del tope (el mayor entre los casos sísmicos, a lo largo de la placa).</p>
+          <p className="muted etabs-hint">δu = factor × desplazamiento elástico del tope (el mayor entre los casos sísmicos, a lo largo de la placa); el factor es 0.75 R en edificios regulares y 0.85 R en irregulares (E.030 Art. 31).</p>
 
           <fieldset className="etabs-combos">
             <legend>Combinaciones de diseño</legend>
@@ -654,7 +682,7 @@ export function EtabsStep({ desktop, engine, onOpen, live, onDesigned, bridge }:
           </label>
           <span className="muted">
             Vigila el modelo abierto y rediseña solo las placas cuyo análisis cambió. Nunca escribe en ETABS ni aprueba: los diseños quedan SIN APROBAR.
-            {!liveOn && !paramsReady ? " Completa R, factor de δu, combinaciones, casos sísmicos y carpeta de salida." : ""}
+            {!liveOn && !paramsReady ? " Completa R, regularidad, sótanos, combinaciones, casos sísmicos y carpeta de salida." : ""}
           </span>
           {liveStale && <button type="button" className="link" disabled={liveBusy} onClick={startLive}>Aplicar los valores actuales</button>}
         </div>

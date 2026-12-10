@@ -96,9 +96,10 @@ const readModel = async () => {
   await screen.findByText(/edificio\.EDB/);
 };
 
-const fill = async ({ r = "4.86", factor = "4.131", combos = ["Comb1", "Comb2"], seismic = "SX, SY", folder = true } = {}) => {
+const fill = async ({ r = "4.86", regularity = "irregular", combos = ["Comb1", "Comb2"], seismic = "SX, SY", folder = true } = {}) => {
   fireEvent.change(screen.getByLabelText("R"), { target: { value: r } });
-  fireEvent.change(screen.getByLabelText("Factor de δu"), { target: { value: factor } });
+  fireEvent.change(screen.getByLabelText("Regularidad del edificio"), { target: { value: regularity } });
+  fireEvent.change(screen.getByLabelText("Sótanos"), { target: { value: "0" } });
   for (const c of combos) fireEvent.click(screen.getByRole("checkbox", { name: c }));
   fireEvent.change(screen.getByLabelText("Casos sísmicos"), { target: { value: seismic } });
   if (folder) {
@@ -144,11 +145,12 @@ describe("EtabsStep", () => {
     expect(designButton().disabled).toBe(true);
   });
 
-  it("needs R, the δu factor, combinations, seismic cases and an output folder, with no defaults", async () => {
+  it("needs R, the regularity, the basements, combinations, seismic cases and an output folder, with no defaults", async () => {
     render(<EtabsStep desktop engine={engine()} onOpen={vi.fn()} />);
     await readModel();
     expect((screen.getByLabelText("R") as HTMLInputElement).value).toBe("");
-    expect((screen.getByLabelText("Factor de δu") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Regularidad del edificio") as HTMLSelectElement).value).toBe("");
+    expect((screen.getByLabelText("Sótanos") as HTMLSelectElement).value).toBe("");
     expect(screen.getAllByRole("checkbox").every((c) => !(c as HTMLInputElement).checked)).toBe(true);
     expect(designButton().disabled).toBe(true);
     await fill({ combos: [], folder: false });
@@ -169,7 +171,7 @@ describe("EtabsStep", () => {
     fireEvent.click(designButton());
     expect(eng.design).toHaveBeenCalledWith({
       pier: null, r: 4.86, drift_factor: 4.131, combos: ["Comb1", "Comb2"], seismic: ["SX", "SY"],
-      signs: [], mua_at: "base", criterio: "ingeniero", redundante: false, out_dir: "C:\\out",
+      signs: [], mua_at: "base", criterio: "ingeniero", redundante: false, basements: 0, out_dir: "C:\\out",
     });
     expect((await screen.findByRole("status")).textContent).toMatch(/Diseñando/);
     expect(designButton().disabled).toBe(true);
@@ -285,6 +287,7 @@ describe("EtabsStep", () => {
     expect(first).toMatch(/Invertido 1[.,]05/);
     expect(first).toContain("OK");
     expect(first).toContain("45 cm");
+    expect(first).toMatch(/5[.,]10 cm/); // δu of the wall (delta_u_cm of the engine)
     expect(first).toMatch(/1[.,]?234[.,]5/);
     const second = rows[2].textContent ?? "";
     expect(second).toContain("NO");
@@ -294,6 +297,35 @@ describe("EtabsStep", () => {
     expect(screen.getByText(/no tiene muros/)).toBeTruthy();
     expect(screen.getByText(/SIN APROBAR/)).toBeTruthy();
     expect((within(rows[3]).queryByRole("button", { name: /Abrir/ }))).toBeNull(); // nothing to open
+  });
+
+  it("has a δu column and says which stories are basements where shear is not checked", async () => {
+    const basement = { story: "N1", bar: "", spacing: 0, ok: true, basement: true, status: "no se revisa corte: sótano" };
+    const eng = engine({
+      design: vi.fn(async () => outcome({ piers: [pier({ groups: [group({ shear: [basement, { story: "N2", bar: '3/8"', spacing: 20, ok: true }] })] })] })),
+    });
+    render(<EtabsStep desktop engine={eng} onOpen={vi.fn()} />);
+    await readModel();
+    await fill();
+    fireEvent.click(designButton());
+    const table = await screen.findByRole("table");
+    expect(within(table).getByRole("columnheader", { name: "δu" })).toBeTruthy();
+    const cell = within(table).getByText("OK").closest("td");
+    expect(cell?.getAttribute("title")).toContain("N1: no se revisa corte: sótano");
+    expect(cell?.getAttribute("title")).toContain('N2: 3/8" @ 20 cm');
+  });
+
+  it("offers 0 up to one less than the stories as basements, and sends the number chosen", async () => {
+    const eng = engine();
+    render(<EtabsStep desktop engine={eng} onOpen={vi.fn()} />);
+    await readModel();
+    const select = screen.getByLabelText("Sótanos") as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(["", "0", "1", "2"]); // the model has 3 stories
+    await fill();
+    fireEvent.change(select, { target: { value: "2" } });
+    fireEvent.click(designButton());
+    await screen.findByRole("table");
+    expect(eng.design).toHaveBeenCalledWith(expect.objectContaining({ basements: 2 }));
   });
 
   it("opens a group's section file with the pier and the request that produced it", async () => {
@@ -542,7 +574,7 @@ describe("EtabsStep", () => {
       await improve();
       expect(eng.improve).toHaveBeenCalledWith({
         pier: "P1", r: 4.86, drift_factor: 4.131, combos: ["Comb1", "Comb2"], seismic: ["SX", "SY"],
-        signs: [], mua_at: "base", criterio: "ingeniero", redundante: false, out_dir: "C:\\out", baseline: "C:\\out/P1/resultado_design.json",
+        signs: [], mua_at: "base", criterio: "ingeniero", redundante: false, basements: 0, out_dir: "C:\\out", baseline: "C:\\out/P1/resultado_design.json",
       });
     });
 

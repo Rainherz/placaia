@@ -80,6 +80,7 @@ vi.mock("./assistant", () => ({
   apiMessage: (e: unknown) => String(e),
 }));
 
+const analyzeSign = vi.fn(async (sign: Sign) => analysis(sign));
 const openProject = vi.fn(async (_cdb: string, _etabs: string | null, _pier?: string) => project);
 const etabsDesign = vi.fn(async () => design);
 vi.mock("./api", () => ({
@@ -89,7 +90,7 @@ vi.mock("./api", () => ({
   openProject: (cdb: string, etabs: string | null, pier?: string) => openProject(cdb, etabs, pier),
   pickFile: vi.fn(),
   pickFolder: vi.fn(async () => "C:\\out"),
-  analyze: vi.fn(async (sign: Sign) => analysis(sign)),
+  analyze: (sign: Sign) => analyzeSign(sign),
   restoreRevision: async () => null,
   checkBiaxial: vi.fn(),
   exampleInputs: vi.fn(async () => null),
@@ -115,7 +116,7 @@ vi.mock("./api", () => ({
 const { default: App } = await import("./App");
 
 beforeEach(() => {
-  openProject.mockClear(); etabsDesign.mockClear(); model3dLoad.mockClear();
+  openProject.mockClear(); analyzeSign.mockClear(); etabsDesign.mockClear(); model3dLoad.mockClear();
   // jsdom has no canvas; the painting itself is covered by the model3d unit tests
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, { get: () => () => undefined, set: () => true }) as unknown as CanvasRenderingContext2D);
 });
@@ -126,7 +127,8 @@ const designFromEtabs = async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Leer modelo abierto" }));
   await screen.findByText("Analizado");
   fireEvent.change(screen.getByLabelText("R"), { target: { value: "4.86" } });
-  fireEvent.change(screen.getByLabelText("Factor de δu"), { target: { value: "4.131" } });
+  fireEvent.change(screen.getByLabelText("Regularidad del edificio"), { target: { value: "irregular" } });
+  fireEvent.change(screen.getByLabelText("Sótanos"), { target: { value: "0" } });
   fireEvent.click(screen.getByRole("checkbox", { name: "Comb1" }));
   fireEvent.change(screen.getByLabelText("Casos sísmicos"), { target: { value: "SX" } });
   fireEvent.click(screen.getByRole("button", { name: /Elegir carpeta/ }));
@@ -157,13 +159,25 @@ describe("Desde ETABS in the app", () => {
     expect((screen.getByLabelText("R") as HTMLInputElement).value).toBe("4.86");
   });
 
-  it("opens a group's section alone, asks for the sign and pre-fills hm and δu in shear and boundary", async () => {
+  it("opens a group's section alone, sets the sign to Como ETABS by itself and pre-fills hm and δu in shear and boundary", async () => {
     render(<App initialView="files" />);
     fireEvent.click(await designFromEtabs());
     await waitFor(() => expect(openProject).toHaveBeenCalledWith("C:\\out\\P1\\P1_N1-N2.json", null, undefined));
-    fireEvent.click(await screen.findByRole("radio", { name: /Invertido/ })); // the sign is still the engineer's call
+    await screen.findByText("CUMPLE"); // straight to the results: the sign step is skipped for sections built from ETABS
+    expect(analyzeSign).toHaveBeenCalledWith("as_exported");
+    expect(screen.getByText("Signo de M:").parentElement?.textContent).toContain("Como ETABS");
+    const signStep = within(screen.getByRole("navigation", { name: "Pasos" })).getByRole("button", { name: /Signo de M/ });
+    expect(signStep.textContent).toContain("Automático (ETABS)");
+
+    // it can still be changed
+    fireEvent.click(screen.getByRole("button", { name: /Cambiar signo/ }));
+    expect((screen.getByRole("radio", { name: /Como ETABS/ }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText(/se aplicó automáticamente/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: /Invertido/ }));
     fireEvent.click(screen.getByRole("button", { name: "Ver resultados" }));
     await screen.findByText("CUMPLE");
+    expect(analyzeSign).toHaveBeenLastCalledWith("inverted");
+    expect(signStep.textContent).not.toContain("Automático");
 
     fireEvent.click(screen.getByRole("tab", { name: "Corte" }));
     const panel = within(screen.getByRole("tabpanel"));
@@ -186,8 +200,6 @@ describe("Desde ETABS in the app", () => {
     render(<App initialView="files" />);
     fireEvent.click(await designFromEtabs());
     await waitFor(() => expect(openProject).toHaveBeenCalled());
-    fireEvent.click(await screen.findByRole("radio", { name: /Invertido/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Ver resultados" }));
     await screen.findByText("CUMPLE");
     fireEvent.change(screen.getByLabelText("Pregunta"), { target: { value: "mejorá la P1" } });
     fireEvent.click(screen.getByRole("button", { name: "Preguntar" }));
@@ -215,7 +227,7 @@ describe("Desde ETABS in the app", () => {
     fireEvent.click(screen.getByRole("button", { name: /P1 N1-N2/ }));
     fireEvent.click(screen.getByRole("button", { name: "Abrir P1 N1-N2" }));
     await waitFor(() => expect(openProject).toHaveBeenCalledWith("C:\\out\\P1\\P1_N1-N2.json", null, undefined));
-    fireEvent.click(await screen.findByRole("radio", { name: /Invertido/ })); // lands on the sign step like any opened group
+    await screen.findByText("CUMPLE"); // lands on the results: the sign of an ETABS section is automatic
   });
 
   it("remembers the folder of the last design so the 3D model step opens on it in the next session", async () => {

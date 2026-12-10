@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { FORCES_EXTENSIONS, SECTION_EXTENSIONS, SECTION_LABEL, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
+import { FORCES_EXTENSIONS, SECTION_EXTENSIONS, SECTION_LABEL, autoSignOf, isForcesFile, isPlacaiaSection, isSectionFile } from "./files";
+import type { Project } from "./types";
 
 describe("section files", () => {
   it("accepts CSiCOL .CDB and PlacaIA .json sections, in any case and from any folder", () => {
@@ -26,5 +27,19 @@ describe("sections that can open alone", () => {
   it("only a PlacaIA .json may be opened without a forces table; a CSiCOL .CDB always needs one", () => {
     for (const p of [String.raw`C:\obra\P1.json`, "/x/P1.JSON"]) expect(isPlacaiaSection(p)).toBe(true);
     for (const p of ["P1A.CDB", "p1a.cdb", "P1.json.bak", "forces.csv", ""]) expect(isPlacaiaSection(p)).toBe(false);
+  });
+});
+
+describe("automatic sign of M", () => {
+  const withSource = { section_source: { etabs_model: "a.EDB", pier: "P1", story: "N1", stories: ["N1"], axis_angle: 90, panels: 1, layout: null } } as unknown as Project;
+  const csicol = {} as unknown as Project;
+
+  it("is Como ETABS for a section built from the ETABS model, whose axes are the pier's local ones", () => {
+    expect(autoSignOf(withSource)).toBe("as_exported");
+  });
+
+  it("is left to the engineer for a CSiCOL section or an ETABS-less one", () => {
+    expect(autoSignOf(csicol)).toBeNull();
+    expect(autoSignOf({ section_source: null } as unknown as Project)).toBeNull();
   });
 });

@@ -12,7 +12,7 @@ const request: EtabsDesignRequest = {
   pier: null, r: 8, drift_factor: 6.8, combos: ["C1"], seismic: ["SDX"], signs: [], mua_at: "base", criterio: "ingeniero", redundante: false, out_dir: "C:/out",
 };
 const built: Built = { design: buildingFixture, request };
-const values: HomeValues = { r: 8, driftFactor: 6.8, criterio: "ingeniero", combos: ["C1"], seismic: ["SDX"], folder: "C:/out", blocker: null };
+const values: HomeValues = { r: 8, driftFactor: 6.8, regularity: "irregular", basements: 0, criterio: "ingeniero", combos: ["C1"], seismic: ["SDX"], folder: "C:/out", blocker: null };
 const status: EtabsStatus = {
   model: "C:\\obra\\edificio.EDB", version: "22.1", analysed: true, piers: ["PX-A", "PY-C", "PU-E"], stories: ["N1", "N2"], combos: ["C1"],
   suggested: { combos: [{ name: "C1", selected: true, kind: "seismic", reason: "" }], seismic_cases: [{ name: "SDX", direction: null, spectrum: null }], piers: [], out_dir: "C:\\obra\\diseno", warnings: [] },
@@ -127,7 +127,7 @@ describe("building tools", () => {
   it("design_building runs the Inicio's design with the overrides and summarizes each wall", async () => {
     const s = setup();
     const out = await s.call("design_building", { r: 7 });
-    expect(s.bridge.run).toHaveBeenCalledWith({ r: 7, drift_factor: undefined, criterio: undefined });
+    expect(s.bridge.run).toHaveBeenCalledWith({ r: 7, drift_factor: undefined, basements: undefined, criterio: undefined });
     const j = JSON.parse(out);
     expect(j.walls_total).toBe(3);
     expect(j.walls[0]).toEqual(expect.objectContaining({ pier: "PX-A", ok: expect.any(Boolean), kg: expect.any(Number), layout: expect.any(String), warnings: expect.any(Number) }));

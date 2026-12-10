@@ -12,14 +12,29 @@ from . import criterio as crit
 from .model import REBAR, Wall
 
 TEXT_H = 6.0  # cm in model space; ~2.5 mm when plotted at 1:25
-LAYERS = {"CONCRETO": 7, "ACERO": 1, "ESTRIBOS": 4, "COTAS": 3, "TEXTO": 7}
+LAYERS = {"CONCRETO": 7, "ESTRIBOS": 4, "COTAS": 3, "TEXTO": 7}
+# AutoCAD colour (ACI) per commercial diameter, in the order of the app's palette (blue, yellow, orange,
+# magenta, red, violet): distinct from the concrete (7), tie (4) and dimension (3) colours. The Rust writer
+# (placa-io `dxf.rs`) uses the same ones.
+BAR_COLORS = {'3/8"': 5, '1/2"': 2, '5/8"': 30, '3/4"': 6, '1"': 1, '1 3/8"': 190}
+OTHER_BAR_COLOR = 8  # grey, for a designation without an assigned colour
 ORDINAL = {1: "er", 2: "do", 3: "er", 4: "to", 5: "to", 6: "to", 7: "mo", 8: "vo", 9: "no", 10: "mo"}
 
 
-def write_section(wall: Wall, out: str | Path, name: str, title: str | None = None, ties: dict | list | None = None) -> Path:
+def bar_layer(designation: str) -> str:
+    """Layer of the bars of one diameter: ACERO_5-8 for 5/8", ACERO_1 for 1", ACERO_1-3-8 for 1 3/8"."""
+    return "ACERO_" + designation.strip().rstrip('"').replace("/", "-").replace(" ", "-")
+
+
+def bar_color(designation: str) -> int:
+    return BAR_COLORS.get(designation.strip(), OTHER_BAR_COLOR)
+
+
+def write_section(wall: Wall, out: str | Path, name: str, title: str | None = None, ties: dict | list | None = None,
+                  required: dict | None = None) -> Path:
     """Write the section detail (see `build_section`) to a DXF file."""
     out = Path(out)
-    build_section(wall, name, title=title, ties=ties).saveas(out)
+    build_section(wall, name, title=title, ties=ties, required=required).saveas(out)
     return out
 
 
@@ -36,18 +51,23 @@ def level_title(name: str, stories: list[str]) -> str:
 
 
 def build_section(wall: Wall, name: str, title: str | None = None, ties: dict | list | None = None,
-                  offset: tuple[float, float] = (0.0, 0.0), doc=None):
+                  offset: tuple[float, float] = (0.0, 0.0), doc=None, required: dict | None = None):
     """Draw the section in plan (wall length along X, cm), with bars, confined cores, callouts,
     dimensions and a bar schedule. `ties` = {"bar": '3/8"', "spacing": cm} labels the core ties;
     the spacing comes from the engine (design_confinement), never from the drawing.
     `offset` moves the whole detail (cm) and `doc` adds it to an existing drawing, so several details
-    can share one sheet side by side."""
+    can share one sheet side by side. Bars go on one layer per diameter (`bar_layer`), each with its colour, and
+    every confined core is dimensioned along the wall with its length in cm; `required` = {"low": cm, "high": cm}
+    adds the boundary length the E.060 check asks for ('Lb req') next to the core at that end."""
     if doc is None:
         doc = ezdxf.new("R2010", setup=True)
         doc.header["$INSUNITS"] = 5  # centimetres
     for layer, color in LAYERS.items():
         if layer not in doc.layers:
             doc.layers.add(layer, color=color)
+    for d in sorted({b["designation"] for b in wall.bars}):
+        if bar_layer(d) not in doc.layers:
+            doc.layers.add(bar_layer(d), color=bar_color(d))
     msp = doc.modelspace()
     dx, dy = offset
 
@@ -60,12 +80,14 @@ def build_section(wall: Wall, name: str, title: str | None = None, ties: dict | 
     for b in wall.bars:
         centre = to_plan(b["x"], b["y"])
         radius = REBAR.get(b["designation"], (2 * (b["area"] / 3.1416) ** 0.5, b["area"]))[0] / 2
-        msp.add_circle(centre, radius, dxfattribs={"layer": "ACERO"})
-        hatch = msp.add_hatch(color=1, dxfattribs={"layer": "ACERO"})
+        layer = bar_layer(b["designation"])
+        msp.add_circle(centre, radius, dxfattribs={"layer": layer})
+        hatch = msp.add_hatch(color=bar_color(b["designation"]), dxfattribs={"layer": layer})
         hatch.paths.add_edge_path().add_arc(centre, radius, 0, 360)
 
     _cores(msp, wall, to_plan, ties)
     _dimensions(msp, wall, to_plan, dx)
+    _core_dimensions(msp, wall, to_plan, required or {})
     _schedule(msp, wall, title or f"PLACA {name}", origin=(dx, dy - 90.0))
     return doc
 
@@ -135,6 +157,26 @@ def _dimensions(msp, wall: Wall, to_plan, dx: float = 0.0) -> None:
         msp.add_linear_dim(
             base=(at, 0), p1=(xe, ay), p2=(xe, by), angle=90, dimstyle="EZDXF", override=style, dxfattribs=attrs
         ).render()
+
+
+def _core_dimensions(msp, wall: Wall, to_plan, required: dict) -> None:
+    """Length of each confined core along the wall, above it, in cm, plus the length the boundary check
+    requires at that end when it is known. The low end is the core nearer the origin of the wall's length."""
+    if not wall.cores:
+        return
+    attrs = {"layer": "COTAS"}
+    style = {"dimtxt": TEXT_H, "dimlfac": 1.0, "dimasz": TEXT_H * 0.6, "dimexo": 2.0, "dimexe": 2.0, "dimgap": 1.5, "dimdec": 2, "dimzin": 8}
+    top = max(to_plan(x, y)[1] for x, y in wall.polygon)
+    mid = sum(y for _, y in wall.polygon) / len(wall.polygon)
+    for c in wall.cores:
+        a, b = c["y"], c["y"] + c["h"]
+        (xa, _), (xb, _) = to_plan(0, a), to_plan(0, b)
+        msp.add_linear_dim(base=(0, top + 30), p1=(xa, top), p2=(xb, top), dimstyle="EZDXF", override=style,
+                           dxfattribs=attrs).render()
+        need = required.get("low" if (a + b) / 2 < mid else "high")
+        if need is not None:
+            msp.add_text(f"Lb req = {need:.0f} cm", height=TEXT_H * 0.8, dxfattribs=attrs).set_placement(
+                ((xa + xb) / 2, top + 30 + TEXT_H * 2.4), align=TextEntityAlignment.BOTTOM_CENTER)
 
 
 def _schedule(msp, wall: Wall, title: str, origin: tuple[float, float]) -> None:

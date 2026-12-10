@@ -65,8 +65,9 @@ pub fn save_text(path: String, contents: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn export_dxf(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    with_project(&state, |p| service::export_dxf(p, &path))
+pub fn export_dxf(state: State<'_, AppState>, path: String, required: Option<placa_io::dxf::Required>) -> Result<(), String> {
+    let required = required.unwrap_or_default();
+    with_project(&state, |p| service::export_dxf(p, &path, &required))
 }
 
 #[tauri::command]

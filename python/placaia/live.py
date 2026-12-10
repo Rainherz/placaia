@@ -41,7 +41,8 @@ MAX_BACKOFF = 60.0
 
 _REQUIRED = ("r", "drift_factor", "combos", "seismic_cases")
 _OPTIONAL = {"signs": None, "mua_at": "base", "max_groups": 2, "tie_bar": '3/8"', "waste": 0.0,
-             "project": "", "piers": None, "criterio": DEFAULT_CRITERIO, "redundante": False}
+             "project": "", "piers": None, "criterio": DEFAULT_CRITERIO, "redundante": False,
+             "basements": 0}
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,7 @@ class WatchConfig:
     piers: tuple[str, ...] | None = None
     criterio: str = DEFAULT_CRITERIO
     redundante: bool = False
+    basements: int = 0
 
     @classmethod
     def from_dict(cls, data: dict) -> WatchConfig:
@@ -83,12 +85,14 @@ class WatchConfig:
             raise ValueError("mua_at debe ser 'base' o 'critical_max'")
         if values["criterio"] not in CRITERIOS:
             raise ValueError("criterio debe ser 'ingeniero' o 'e060'")
+        if int(values["basements"]) < 0:
+            raise ValueError("basements no puede ser negativo")
         return cls(r=float(values["r"]), drift_factor=float(values["drift_factor"]),
                    combos=tuple(values["combos"]), seismic_cases=tuple(values["seismic_cases"]),
                    signs=values["signs"], mua_at=values["mua_at"], max_groups=int(values["max_groups"]),
                    tie_bar=str(values["tie_bar"]), waste=float(values["waste"]),
                    project=str(values["project"]), piers=values["piers"], criterio=str(values["criterio"]),
-                   redundante=bool(values["redundante"]))
+                   redundante=bool(values["redundante"]), basements=int(values["basements"]))
 
     @classmethod
     def load(cls, path: str | Path) -> WatchConfig:
@@ -99,11 +103,14 @@ class WatchConfig:
 
     def design_kwargs(self) -> dict:
         """Arguments of `design_pier` (everything but the pier and the output folder)."""
-        return {"r": self.r, "drift_factor": self.drift_factor, "combos": list(self.combos),
-                "seismic_cases": list(self.seismic_cases), "max_groups": self.max_groups,
-                "tie_bar": self.tie_bar, "waste": self.waste, "project": self.project,
-                "signs": list(self.signs) if self.signs else None, "mua_at": self.mua_at,
-                "criterio": self.criterio, "redundante": self.redundante}
+        kwargs = {"r": self.r, "drift_factor": self.drift_factor, "combos": list(self.combos),
+                  "seismic_cases": list(self.seismic_cases), "max_groups": self.max_groups,
+                  "tie_bar": self.tie_bar, "waste": self.waste, "project": self.project,
+                  "signs": list(self.signs) if self.signs else None, "mua_at": self.mua_at,
+                  "criterio": self.criterio, "redundante": self.redundante}
+        if self.basements:  # the key only appears when the building has basements
+            kwargs["basements"] = self.basements
+        return kwargs
 
     def digest(self) -> str:
         """Identity of everything that changes a design: a new config invalidates cached designs."""

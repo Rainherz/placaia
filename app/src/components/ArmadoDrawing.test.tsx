@@ -49,3 +49,36 @@ describe("detail drawing ties", () => {
     expect(c.querySelector(".ar-tie-hoop")).toBeNull();
   });
 });
+
+describe("detail drawing diameters and core lengths", () => {
+  const fills = (c: HTMLElement) => [...c.querySelectorAll<SVGCircleElement>(".ar-bar")].map((b) => b.style.fill);
+
+  it("colours every bar by its diameter and lists each diameter with its count in a legend", () => {
+    const c = draw();
+    const f = fills(c);
+    expect(f).toHaveLength(7);
+    expect(f[0]).toBe(f[1]); // the 1" bars share a colour
+    expect(f[3]).not.toBe(f[0]); // the 1/2" web bar has its own
+    const legend = [...c.querySelectorAll(".ar-legend-item")].map((i) => i.textContent);
+    expect(legend).toEqual(['1 × Ø1/2"', '6 × Ø1"']);
+  });
+
+  it("keeps a changed zone's bars in their diameter colour and marks them with an outline instead", () => {
+    const c = render(<ArmadoDrawing wall={wall} section={wall.section} zones={zones} title="Placa P1" subtitle="(N1)" highlight={["low_end"]} />).container;
+    const bars = [...c.querySelectorAll<SVGCircleElement>(".ar-bar")];
+    expect(bars.filter((b) => b.classList.contains("ar-changed"))).toHaveLength(3);
+    expect(new Set(bars.map((b) => b.style.fill)).size).toBe(2); // not repainted in one highlight colour
+  });
+
+  it("dimensions each confinement core along the wall in cm", () => {
+    const c = draw();
+    const dims = [...c.querySelectorAll(".ar-core-dim")];
+    expect(dims.map((d) => d.textContent)).toEqual(["40 cm", "40 cm"]);
+  });
+
+  it("adds the length the boundary check requires at each end, when it is known", () => {
+    const c = render(<ArmadoDrawing wall={wall} section={wall.section} zones={zones} title="Placa P1" subtitle="(N1)" ties={ties} required={{ low: 45.4 }} />).container;
+    expect(c.textContent).toContain("Lb req = 45 cm");
+    expect(c.querySelectorAll(".ar-core-req")).toHaveLength(1);
+  });
+});

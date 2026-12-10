@@ -170,8 +170,14 @@ export interface Suggested {
   warnings: string[];
 }
 
-/** R and the δu factor last used with a model: offered back to confirm, never applied silently. */
-export interface LastUsed { r: number | null; drift_factor: number | null }
+/** R, the δu factor, the regularity it came from and the basements last used with a model: offered back to confirm, never applied silently. */
+export interface LastUsed {
+  r: number | null; drift_factor: number | null;
+  /** "regular" (δu = 0.75 R × Δe) or "irregular" (0.85 R). Absent in files saved before the selector. */
+  regularity?: "regular" | "irregular" | null;
+  /** Number of lowest stories that are basements. */
+  basements?: number | null;
+}
 
 export interface EtabsDisplacement {
   pier: string; hm_m: number; two_stories_m: number;
@@ -217,6 +223,8 @@ export interface EtabsDesignRequest {
   criterio?: Criterio | null;
   /** A redundant wall multiplies P, M and V by 1.25. */
   redundante?: boolean;
+  /** Number of lowest building stories that are basements (the engineer states it; 0 = none). */
+  basements?: number;
   out_dir: string;
 }
 
@@ -227,7 +235,7 @@ export interface EtabsGroup {
   /** null: no capacity at some Pu (unbounded ratio), which fails. */
   biaxial_demand_capacity: Partial<Record<Sign, number | null>>;
   flexure_ok: boolean; biaxial_ok: boolean;
-  shear: { story: string; bar: string; spacing: number; ok: boolean }[]; shear_ok: boolean;
+  shear: { story: string; bar: string; spacing: number; ok: boolean; basement?: boolean; status?: string | null }[]; shear_ok: boolean;
   boundary_needed_cm: number; cores_failing_hx: unknown[];
   /** Warnings of the design criterion for this group. */
   advertencias?: CriterioAdvertencia[];
@@ -297,7 +305,11 @@ export interface EtabsImprovement {
 export interface EtabsImproveRequest extends EtabsDesignRequest { baseline: string | null }
 
 /** Values of the ETABS design that pre-fill the shear and boundary panels (the engineer can edit them). */
-export interface DesignHint { hm: number; delta_u: number; r: number | null }
+export interface DesignHint {
+  hm: number; delta_u: number; r: number | null;
+  /** Boundary length (cm) the engine required for the group (Lb), when known. */
+  boundary_cm?: number | null;
+}
 
 export type Zone = "low_end" | "web" | "high_end";
 export interface RedesignStep {

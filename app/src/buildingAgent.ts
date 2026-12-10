@@ -14,7 +14,11 @@ import type {
 
 export interface HomeValues {
   r: number | null;
+  /** 0.75 R (regular) or 0.85 R (irregular); null until R and the regularity are set. */
   driftFactor: number | null;
+  regularity: "regular" | "irregular" | "";
+  /** Lowest stories that are basements; null until the engineer chooses (0 is a choice). */
+  basements: number | null;
   criterio: Criterio;
   combos: string[];
   seismic: string[];
@@ -24,7 +28,7 @@ export interface HomeValues {
 }
 
 /** Values the engineer states in chat; anything omitted keeps the Inicio's current value. */
-export interface DesignOverrides { r?: number; drift_factor?: number; criterio?: Criterio }
+export interface DesignOverrides { r?: number; drift_factor?: number; basements?: number; criterio?: Criterio }
 
 export interface Built { design: EtabsDesign; request: EtabsDesignRequest }
 export type DesignOutcome = ({ ok: true } & Built) | { ok: false; error: string };
@@ -185,7 +189,7 @@ export function designSummary(b: Built) {
     warnings: avisosOf(d).length,
     skipped: Object.keys(d.skipped),
     most_demanded: hardest?.pier ?? null,
-    used: { r: b.request.r, drift_factor: b.request.drift_factor, criterio: b.request.criterio ?? "ingeniero", combos: b.request.combos.length, seismic: b.request.seismic },
+    used: { r: b.request.r, drift_factor: b.request.drift_factor, basements: b.request.basements ?? 0, criterio: b.request.criterio ?? "ingeniero", combos: b.request.combos.length, seismic: b.request.seismic },
     walls: walls.slice(0, CAP),
     ...(walls.length > CAP ? { more_walls: walls.length - CAP } : {}),
     approved: false,
@@ -258,10 +262,10 @@ export function etabsSummary(status: EtabsStatus | null, v: HomeValues) {
       warnings: sg.warnings.slice(0, 5),
     } : null,
     home_values: {
-      r: v.r, drift_factor: v.driftFactor, criterio: v.criterio, combos: v.combos.length, seismic: v.seismic, folder: v.folder ? baseName(v.folder) : null,
+      r: v.r, drift_factor: v.driftFactor, regularity: v.regularity || null, basements: v.basements, criterio: v.criterio, combos: v.combos.length, seismic: v.seismic, folder: v.folder ? baseName(v.folder) : null,
       ready: v.blocker === null, blocker: v.blocker,
     },
-    note: "R y el factor de δu no salen del modelo: si faltan (null), pídeselos al ingeniero; no los supongas.",
+    note: "R, la regularidad (que fija el factor de δu) y el número de sótanos no salen del modelo: si faltan (null), pídeselos al ingeniero; no los supongas.",
   };
 }
 

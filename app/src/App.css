@@ -512,11 +512,12 @@ tr[data-state="fail"] .dc-bar span { background: var(--steel); }
 .comp-block { fill: color-mix(in srgb, var(--capacity) 22%, transparent); stroke: var(--capacity); stroke-width: 1; stroke-dasharray: 3 2; }
 .na line { stroke: var(--capacity); stroke-width: 1.6; stroke-dasharray: 8 4; }
 .na text { font: 600 11px var(--font-mono); fill: var(--capacity); }
-.bar-compression { fill: var(--capacity); }
-.bar-tension { fill: var(--steel); }
-.bar-yield { stroke: var(--ink); stroke-width: 1.2; }
-.dot-comp { background: var(--capacity); }
-.dot-tens { background: var(--steel); }
+/* the fill is the diameter's colour; the strain state is the ring around it */
+.bar-compression { stroke: var(--capacity); stroke-width: 1.8; }
+.bar-tension { stroke: var(--steel); stroke-width: 1.8; }
+.bar-yield { stroke-width: 2.8; }
+.dot-comp { background: transparent; box-shadow: inset 0 0 0 2px var(--capacity); }
+.dot-tens { background: transparent; box-shadow: inset 0 0 0 2px var(--steel); }
 .dot-yield { background: transparent; box-shadow: inset 0 0 0 2px var(--ink); }
 .sw-block { display: inline-block; width: 14px; height: 9px; background: color-mix(in srgb, var(--capacity) 22%, transparent); border: 1px dashed var(--capacity); }
 .state-label { font-weight: 600; color: var(--ink); margin-right: 6px; }
@@ -574,9 +575,12 @@ tr[aria-selected="true"] td:first-child { box-shadow: inset 3px 0 0 var(--capaci
 .armado { width: 100%; height: auto; display: block; }
 .ar-concrete { fill: none; stroke: #e5484d; stroke-width: 2.4; }
 .ar-core { fill: none; stroke: #4c8dff; stroke-width: 1.6; }
-.ar-bar { fill: #e9edf2; }
+.ar-bar { fill: #e9edf2; stroke: #0b0f14; stroke-width: 0.8; }
 .ar-changed { stroke: #f5c542; stroke-width: 2.2; }
-circle.ar-changed { fill: #f5c542; stroke: none; }
+circle.ar-changed { stroke: #ffffff; stroke-width: 2.6; } /* a changed bar keeps its diameter colour: the outline marks it */
+.ar-legend text { font: 20px var(--font-body); fill: #e9edf2; }
+.ar-core-req { fill: #fbbf24; }
+.core-dims text { fill: var(--ink); }
 .ar-dim line { stroke: #4ade80; stroke-width: 1.4; }
 .ar-dim text { font: 18px var(--font-mono); fill: #4ade80; }
 .ar-label line { stroke: #e9edf2; stroke-width: 1.2; }
@@ -897,7 +901,8 @@ circle.ar-changed { fill: #f5c542; stroke: none; }
   html, body { background: #fff !important; }
   .report-bar { display: none; }
   /* the CAD drawing in ink on paper */
-  .report-figure .ar-bar, .report-figure .ar-label text { fill: #111; }
+  .report-figure .ar-label text, .report-figure .ar-legend text { fill: #111; }
+  .report-figure .ar-bar { stroke: #111; }
   .report-figure .ar-label line { stroke: #111; }
   .report-figure .ar-dim line { stroke: #15803d; }
   .report-figure .ar-dim text { fill: #15803d; }

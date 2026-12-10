@@ -75,7 +75,9 @@ def test_dxf_has_outline_bars_and_schedule(wall, tmp_path):
     msp = doc.modelspace()
     outline = [e for e in msp.query("LWPOLYLINE") if e.dxf.layer == "CONCRETO"]
     assert len(outline) == 1 and outline[0].closed
-    assert len(msp.query('CIRCLE[layer=="ACERO"]')) == 115
+    assert len(msp.query("CIRCLE")) == 115
+    by_layer = {n: len(msp.query(f'CIRCLE[layer=="{n}"]')) for n in ("ACERO_1", "ACERO_3-4", "ACERO_1-2")}
+    assert by_layer == {"ACERO_1": 40, "ACERO_3-4": 33, "ACERO_1-2": 42}  # one layer per diameter
     texts = " ".join(t.dxf.text for t in msp.query("TEXT"))
     assert "P1A" in texts and '40 Ø1"' in texts and '33 Ø3/4"' in texts and '42 Ø1/2"' in texts
     dims = msp.query("DIMENSION")

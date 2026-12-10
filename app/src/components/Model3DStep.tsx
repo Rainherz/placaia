@@ -59,7 +59,7 @@ function Summary({ group, pier, onOpen }: { group: ModelGroup; pier: ModelPier; 
             {group.max_dc !== null && <><dt>D/C máx.</dt><dd className={group.max_dc > 1 ? "bad mono" : "mono"}>{num(group.max_dc, 2)}</dd></>}
             {group.steel_kg !== null && <><dt>Acero</dt><dd className="mono">{num(group.steel_kg, 1)} kg</dd></>}
             {group.shear.length > 0 && (
-              <><dt>Corte</dt><dd>{group.shear.map((s) => `${s.story}: ${s.bar} @ ${s.spacing} cm${s.ok ? "" : " (no cumple)"}`).join(" · ")}</dd></>
+              <><dt>Corte</dt><dd>{group.shear.map((s) => (s.basement ? `${s.story}: sótano, sin revisión de corte` : `${s.story}: ${s.bar} @ ${s.spacing} cm${s.ok ? "" : " (no cumple)"}`)).join(" · ")}</dd></>
             )}
           </>
         ) : (

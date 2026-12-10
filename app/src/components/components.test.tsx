@@ -4,7 +4,7 @@ import { CombosTable } from "./CombosTable";
 import { InteractionChart } from "./InteractionChart";
 import { SectionView } from "./SectionView";
 import { TitleBlock } from "./TitleBlock";
-import type { CheckRow, Diagram, Summary, Wall } from "../types";
+import type { CheckRow, CoreTies, Diagram, SectionState, Summary, Wall, Zone } from "../types";
 
 afterEach(cleanup);
 
@@ -89,6 +89,55 @@ describe("SectionView", () => {
     const { container } = render(<SectionView wall={wall} />);
     const [low, high] = [...container.querySelectorAll("[data-bar]")].map((c) => Number(c.getAttribute("cy")));
     expect(low).toBeLessThan(high); // SVG y grows downward
+  });
+});
+
+describe("SectionView diameters and core lengths", () => {
+  const wall: Wall = {
+    material: { fc: 350, fy: 4200 },
+    polygon: [[0, 0], [30, 0], [30, 300], [0, 300]],
+    section: {
+      rects: [{ x: 0, y: 0, w: 30, h: 300 }],
+      bars: [
+        { x: 5, y: 5, area: 5.1, designation: '1"' }, { x: 25, y: 5, area: 5.1, designation: '1"' },
+        { x: 5, y: 150, area: 1.29, designation: '1/2"' }, { x: 5, y: 295, area: 5.1, designation: '1"' },
+      ],
+    },
+  };
+  const zones = ["low_end", "low_end", "web", "high_end"] as Zone[];
+
+  it("fills each bar with its diameter's colour, and the legend dots use the same colours", () => {
+    const { container } = render(<SectionView wall={wall} />);
+    const fills = [...container.querySelectorAll<SVGCircleElement>("[data-bar]")].map((b) => b.style.fill);
+    expect(fills[0]).toBe(fills[1]);
+    expect(fills[2]).not.toBe(fills[0]);
+    const dots = [...container.querySelectorAll<HTMLElement>("figcaption .dot")].map((d) => d.style.background);
+    expect(dots).toHaveLength(2);
+    expect(new Set(dots).size).toBe(2);
+  });
+
+  it("keeps the strain state of a combination as a ring around the diameter colour", () => {
+    const state = {
+      end: "high", edge: 300, a: 40, c: 60, neutral_axis: 240,
+      bars: [{ strain: 0.002, stress: 4000, yielded: true }, { strain: -0.001, stress: -2000, yielded: false }, { strain: 0, stress: 0, yielded: false }, { strain: 0.003, stress: 4200, yielded: true }],
+    } as unknown as SectionState;
+    const { container } = render(<SectionView wall={wall} state={state} />);
+    const bars = [...container.querySelectorAll<SVGCircleElement>("[data-bar]")];
+    expect(bars[0].getAttribute("data-state")).toBe("compression");
+    expect(bars[1].getAttribute("data-state")).toBe("tension");
+    expect(bars[0].style.fill).toBe(bars[1].style.fill); // same diameter, same fill: the state is the ring
+    expect(bars[0].classList.contains("bar-compression")).toBe(true);
+  });
+
+  it("dimensions each confinement core in cm and shows the length the boundary check requires", () => {
+    const ties: CoreTies[] = [{
+      zone: "low_end", smallest_bar: '1"', tie: '3/8"', s: 10, hx_ok: true, legs_fit: true,
+      pieces: [{ x: 0, y: 0, w: 30, h: 50, b: 30, l: 50, hx: 18, hx_ok: true, s: 10, legs_b: 2, legs_l: 2, rows_b: 1, rows_l: 1 }],
+    }];
+    const { container } = render(<SectionView wall={wall} zones={zones} ties={ties} required={{ low: 62 }} />);
+    const dims = [...container.querySelectorAll(".core-dim")].map((d) => d.textContent);
+    expect(dims[0]).toBe("50 cm · Lb req = 62 cm");
+    expect(dims[1]).toBe("8 cm"); // the other end has no requirement to show
   });
 });
 

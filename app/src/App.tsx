@@ -24,6 +24,8 @@ import { StoryElevation } from "./components/StoryElevation";
 import { Wall3D } from "./components/Wall3D";
 import { ShearPanel } from "./components/ShearPanel";
 import { SignStep } from "./components/SignStep";
+import { requiredLengths } from "./barStyle";
+import { autoSignOf } from "./files";
 import { Stepper, ToolTabs, type StepId, type ViewId } from "./components/Stepper";
 import { ZapatasStep, type ZapatasEngine, type ZapatasPhase } from "./components/ZapatasStep";
 import { TitleBlock } from "./components/TitleBlock";
@@ -128,6 +130,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
   const [project, setProject] = useState<Project | null>(null);
   const [choice, setChoice] = useState<Sign | null>(null); // selected in step 2
   const [sign, setSign] = useState<Sign | null>(null); // confirmed; drives the analysis
+  const [signAuto, setSignAuto] = useState(false); // set by the app, not chosen: sections built from ETABS are in the pier's local axes
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [axis, setAxis] = useState<Axis>("strong");
   const [picked, setPicked] = useState<number | null>(null); // combination shown in section and chart
@@ -185,8 +188,12 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
   const adopt = (p: Project, designed: DesignHint | null = null) => {
     setProject(p);
     setHint(designed);
-    setSign(null);
-    setChoice(null);
+    // A section built from ETABS is drawn in the pier's own axes (y = local 2): "Como ETABS" holds by construction.
+    // CSiCOL sections stay the engineer's call.
+    const auto = autoSignOf(p);
+    setSign(auto);
+    setChoice(auto);
+    setSignAuto(auto !== null);
     setAnalysis(null);
     setPicked(null);
     setError(null);
@@ -222,13 +229,13 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
   };
 
   // A group designed from ETABS opens like any section file; its hm and δu pre-fill the shear and boundary panels.
-  const openFromEtabs = async ({ section, pier, request }: OpenTarget) => {
+  const openFromEtabs = async ({ section, pier, group, request }: OpenTarget) => {
     try {
       const p = await api.openProject(section, null);
       setFiles({ cdb: section, etabs: null });
-      const designed = pier.hm_m !== null && pier.delta_u_cm !== null ? { hm: pier.hm_m, delta_u: pier.delta_u_cm, r: request.r >= 1 ? request.r : null } : null;
+      const designed = pier.hm_m !== null && pier.delta_u_cm !== null ? { hm: pier.hm_m, delta_u: pier.delta_u_cm, r: request.r >= 1 ? request.r : null, boundary_cm: group?.boundary_needed_cm ?? null } : null;
       adopt(p, designed);
-      setStep("sign");
+      setStep(autoSignOf(p) ? "results" : "sign");
     } catch (e) {
       fail(e);
     }
@@ -239,9 +246,9 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
     try {
       const p = await api.openProject(section, null);
       setFiles({ cdb: section, etabs: null });
-      const designed = group.hm_m !== null && group.delta_u_cm !== null ? { hm: group.hm_m, delta_u: group.delta_u_cm, r: null } : null;
+      const designed = group.hm_m !== null && group.delta_u_cm !== null ? { hm: group.hm_m, delta_u: group.delta_u_cm, r: null, boundary_cm: group.boundary_needed_cm } : null;
       adopt(p, designed);
-      setStep("sign");
+      setStep(autoSignOf(p) ? "results" : "sign");
     } catch (e) {
       fail(e);
     }
@@ -277,7 +284,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
   const exportDxf = async () => {
     if (!project) return;
     try {
-      const path = await api.exportDxf(project.name);
+      const path = await api.exportDxf(project.name, required);
       if (path) setNotice(`Plano guardado en ${path}`);
     } catch (e) {
       fail(e);
@@ -469,6 +476,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
   const tieEnds = Object.fromEntries((lastBoundary ?? []).filter((e) => e.detail).map((e) => [e.end, e.detail])) as { low?: EndDetail; high?: EndDetail };
   // Zones for the detail drawing: the proposal's own when it is shown or applied, else the engine's reading.
   const detailZones = proposal && (previewing || proposal.revision.applied) ? proposal.revision.after.zones : shownAnalysis?.zones ?? null;
+  const required = requiredLengths(lastBoundary, hint?.boundary_cm ?? null); // Lb per end, to dimension next to each core's length
   const shownWall = project && previewing ? { ...project.wall, section: proposal!.revision.section_after } : project?.wall;
   const governing = shownAnalysis
     ? shownAnalysis.checks.reduce((best, c, i, all) => (dcOf(c) > dcOf(all[best]) ? i : best), 0)
@@ -482,7 +490,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
         <header className="toolbar">
           <div className="brand">PIRQA</div>
           <button type="button" className="toolbar-home" onClick={() => go("home")} title="Volver al inicio">← Inicio</button>
-          <Stepper current={step} reachable={reachable} onGo={go} />
+          <Stepper current={step} reachable={reachable} onGo={go} hints={signAuto && sign ? { sign: "Automático (ETABS)" } : undefined} />
           <ToolTabs current={step} onGo={go} zapatas={api.desktop ? (zapatasPhase === "up" ? "up" : "wait") : undefined} />
         </header>
       )}
@@ -551,7 +559,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
           onPick={pick}
           onExample={useExample}
           onPier={(p) => loadFiles(files, p)}
-          onContinue={() => setStep("sign")}
+          onContinue={() => setStep(project && autoSignOf(project) ? "results" : "sign")}
         />
       )}
 
@@ -559,9 +567,10 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
         <SignStep
           wall={project.wall}
           value={choice}
+          auto={signAuto}
           onChange={setChoice}
           onBack={() => setStep("files")}
-          onContinue={() => { setSign(choice); setStep("results"); }}
+          onContinue={() => { setSign(choice); setSignAuto(false); setStep("results"); }}
         />
       )}
 
@@ -628,6 +637,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
                     zones={detailZones}
                     ties={shownAnalysis?.ties}
                     ends={previewing ? {} : tieEnds}
+                    required={required}
                     title={`Placa ${project.name}`}
                     subtitle={`(${stories[0] ?? ""} @ ${stories[stories.length - 1] ?? ""} Nivel)`}
                     highlight={previewing && proposal ? [...new Set(proposal.revision.steps.steps.map((x) => x.zone))] : []}
@@ -636,6 +646,9 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
               ) : sectionView === "3d" ? <Wall3D wall={shownWall!} state={current?.state ?? null} /> : <SectionView
                 wall={shownWall!}
                 state={current?.state ?? null}
+                zones={detailZones ?? undefined}
+                ties={shownAnalysis?.ties}
+                required={required}
                 label={current ? `${current.story} · ${current.combo} · ${current.location === "Bottom" ? "base" : "tope"} · Pu ${Math.round(current.pu)} t` : undefined}
               />}
               </div>
@@ -693,7 +706,7 @@ export default function App({ initialView = "home" }: { initialView?: ViewId } =
           </main>
 
           {report && <ReportView markdown={report.markdown} saved={report.saved} figures={analysis?.zones ? {
-            detalle: <ArmadoDrawing wall={project.wall} section={project.wall.section} zones={analysis.zones} ties={analysis.ties} ends={tieEnds}
+            detalle: <ArmadoDrawing wall={project.wall} section={project.wall.section} zones={analysis.zones} ties={analysis.ties} ends={tieEnds} required={required}
               title={`Placa ${project.name}`} subtitle={`(${stories[0] ?? ""} @ ${stories[stories.length - 1] ?? ""} Nivel)`} />,
             "diagrama-0": <InteractionChart diagram={analysis.strong} rows={analysis.checks} axis="strong" />,
             "diagrama-90": <InteractionChart diagram={analysis.weak} rows={analysis.checks} axis="weak" />,

@@ -150,17 +150,65 @@ def _counts(model) -> dict:
     return out
 
 
-def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
+def rebase_to_basements(levels: dict[str, list[float]], hm_m: float, basement_stories) -> dict:
+    """Story levels, hm and the two-story height measured from the wall base when the lowest stories of the
+    building are basements (sótanos): the base is then the top of the last basement the pier reaches.
+
+    `levels` is {story: [bottom, top]} (m, lowest first, above the pier's lowest point) and `basement_stories`
+    the names of the building's basement stories. Basement stories of the pier keep their place with negative
+    levels; the first story above them is `base_story`. Pure arithmetic: no ETABS."""
+    order = list(levels)
+    basement = [s for s in order if s in set(basement_stories)]
+    if len(basement) >= len(order):
+        raise ValueError("el pier no tiene pisos sobre los sótanos: revisa el número de sótanos")
+    shift = levels[basement[-1]][1] if basement else 0.0
+    out = {s: [round(b - shift, 6), round(t - shift, 6)] for s, (b, t) in levels.items()}
+    above = order[len(basement):]
+    return {
+        "stories_m": out, "hm_m": hm_m - shift, "base_story": above[0], "basement_stories": basement,
+        "base_level_m": shift,
+        "two_stories_m": out[above[1]][1] if len(above) > 1 else out[above[0]][1],
+    }
+
+
+def relative_peak(top: dict[str, dict], base: dict[str, dict]) -> tuple[float, dict | None]:
+    """Largest |u_top - u_base| (cm) over the top joints and the result steps, and where it occurs.
+
+    `top` and `base` map a joint to {step: signed displacement along the pier length}. The base value of a
+    step is the mean over the base-level joints; without base joints the displacement stays absolute."""
+    ref: dict = {}
+    for steps in base.values():
+        for k, u in steps.items():
+            ref.setdefault(k, []).append(u)
+    ref = {k: sum(v) / len(v) for k, v in ref.items()}
+    best, at = 0.0, None
+    for q, steps in top.items():
+        for k, u in steps.items():
+            d = abs(u - ref.get(k, 0.0))
+            if d > best:
+                best, at = d, {"joint": q, "step": k[0]}
+    return best, at
+
+
+def wall_height_and_top_displacement(model, pier: str, output: str, basements: int = 0) -> dict:
     """Total pier height hm (m) and the largest elastic displacement (cm) of its top joints along
     the pier length (local 2) for one load case or combination. Read-only.
 
     The value is elastic, straight from the analysis: turning it into the design displacement
-    (E.030 factor on R) is the engineer's decision, as is the choice of case."""
+    (E.030 factor on R) is the engineer's decision, as is the choice of case.
+
+    With `basements` (the number of lowest building stories that are basements) levels, hm and
+    two_stories_m are measured from the top of the last basement, and the displacement is the one of the top
+    relative to the joints of that level."""
+    if basements < 0:
+        raise ValueError("el número de sótanos no puede ser negativo")
     if not model.GetModelIsLocked():
         raise RuntimeError("el modelo no tiene resultados: ejecuta el análisis en ETABS")
     mm = UNITS[model.GetPresentUnits()][1]
     st = model.Story.GetStories_2()
     base, names, elev = st[0], list(st[2]), list(st[3])
+    if basements >= len(names):
+        raise ValueError(f"el modelo tiene {len(names)} pisos: no puede haber {basements} sótanos")
     pts: dict[str, float] = {}
     floors = set()
     for a in model.AreaObj.GetNameList()[1]:
@@ -182,14 +230,6 @@ def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
     f, w, d = list(t[2]), len(t[2]), t[4]
     angle = next(_num(d[i * w + f.index("AxisAngle")]) for i in range(t[3]) if d[i * w + f.index("Pier")] == pier)
     c, s_ = math.cos(math.radians(angle)), math.sin(math.radians(angle))
-    best, at = 0.0, None
-    for q in top:
-        r = model.Results.JointDispl(q, 0)
-        _check(r[-1], f"leer el desplazamiento del nudo {q}")
-        for k in range(r[0]):
-            u = abs(r[6][k] * c + r[7][k] * s_) * mm / 10  # cm along local 2
-            if u > best:
-                best, at = u, {"joint": q, "step": r[4][k]}
     top_story = max(floors, key=lambda n: elev[names.index(n)])
     # Story bottoms and tops above the wall base (m), lowest first.
     order = sorted(floors, key=lambda n: elev[names.index(n)])
@@ -198,12 +238,26 @@ def wall_height_and_top_displacement(model, pier: str, output: str) -> dict:
         k = names.index(n)
         bottom = elev[k - 1] if k > 0 else base  # GetStories_2 lists stories bottom-up with their top elevation
         levels[n] = [round((bottom - z_bot) * mm / 1000, 6), round((elev[k] - z_bot) * mm / 1000, 6)]
+    hm_m = (z_top - z_bot) * mm / 1000
+    rebased = rebase_to_basements(levels, hm_m, names[:basements])
+    shift_m = rebased["base_level_m"]
+
+    def local2(q: str) -> dict:
+        """Signed displacement (cm) of joint q along local 2, by result step."""
+        r = model.Results.JointDispl(q, 0)
+        _check(r[-1], f"leer el desplazamiento del nudo {q}")
+        return {(r[4][k], r[5][k]): (r[6][k] * c + r[7][k] * s_) * mm / 10 for k in range(r[0])}
+
+    z_base = z_bot + shift_m * 1000 / mm
+    base_joints = sorted(q for q, z in pts.items() if shift_m and abs(z - z_base) < 1e-6 * max(1.0, abs(z_base)) + 1e-3)
+    best, at = relative_peak({q: local2(q) for q in top}, {q: local2(q) for q in base_joints})
     return {
         "pier": pier, "output": output, "axis_angle": angle,
-        "hm_m": (z_top - z_bot) * mm / 1000, "base_m": z_bot * mm / 1000, "top_story": top_story,
+        "hm_m": rebased["hm_m"], "base_m": z_bot * mm / 1000 + shift_m, "top_story": top_story,
         "top_elastic_displacement_cm": best, "at": at, "model_base_m": base * mm / 1000,
-        "stories_m": levels,
-        "two_stories_m": levels[order[1]][1] if len(order) > 1 else levels[order[0]][1],
+        "stories_m": rebased["stories_m"], "two_stories_m": rebased["two_stories_m"],
+        "base_story": rebased["base_story"], "basement_stories": rebased["basement_stories"],
+        "relative_to_base_level": bool(base_joints),
         "note": "desplazamiento elástico del análisis; el factor de la E.030 para δu lo fija el ingeniero",
     }
 

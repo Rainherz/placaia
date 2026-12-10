@@ -1,3 +1,4 @@
+import { barLegend, colorOfBar, coreExtents } from "../barStyle";
 import type { CoreTies, EndDetail, Wall, Zone } from "../types";
 
 type Section = Wall["section"];
@@ -48,7 +49,7 @@ export function tieLabel(t: CoreTies, detail: EndDetail = "special") {
   return `□Ø${t.tie}: 1@.05, r@${metres(t.s, 3)}`;
 }
 
-export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight = [], ties = [], ends = {} }: {
+export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight = [], ties = [], ends = {}, required = {} }: {
   wall: Wall;
   section: Section;
   zones: Zone[];
@@ -60,6 +61,8 @@ export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight
   ties?: CoreTies[];
   /** What each end needs, once boundary elements were checked (default: special). */
   ends?: { low?: EndDetail; high?: EndDetail };
+  /** Length (cm) the boundary-element check requires at each end (Lb), once it was run. */
+  required?: { low?: number; high?: number };
 }) {
   const xs = wall.polygon.map(([x]) => x);
   const ys = wall.polygon.map(([, y]) => y);
@@ -77,8 +80,12 @@ export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight
   const l = labels(section, zones);
 
   const vbW = length + 2 * PAD;
-  const vbH = width + 2 * PAD + 120;
+  const legend = barLegend(section.bars);
+  const vbH = width + 2 * PAD + 150;
+  const legendY = vbH - 92;
+  const cores = coreExtents(ties.length ? ties : undefined, zones, section.bars);
   const dimY = PAD - 40;
+  const coreDimY = dimY - 46;
   const dims: [number, number][] = [[y0, b1], [b1, b2], [b2, y0 + length]];
   const webMid = (b1 + b2) / 2;
   const webBar = section.bars.reduce((best, b, i) =>
@@ -139,7 +146,7 @@ export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight
       {section.bars.map((b, i) => {
         const [cx, cy] = P(b.x, b.y);
         const r = Math.max(1.4, Math.sqrt(b.area / Math.PI) * 1.2);
-        return <circle key={i} className={`ar-bar${highlight.includes(zones[i]) ? " ar-changed" : ""}`} cx={cx} cy={cy} r={r} />;
+        return <circle key={i} className={`ar-bar${highlight.includes(zones[i]) ? " ar-changed" : ""}`} style={{ fill: colorOfBar(b.designation) }} cx={cx} cy={cy} r={r} />;
       })}
       {/* zone lengths in metres, above the wall */}
       <g className="ar-dim">
@@ -151,6 +158,22 @@ export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight
           </g>
         ))}
         <line x1={length + PAD} x2={length + PAD} y1={dimY - 4} y2={dimY + 4} />
+      </g>
+      {/* length of each confinement core (cm) and the length the boundary check requires */}
+      <g className="ar-dim ar-core-dims">
+        {cores.map((c) => {
+          const [a, b] = [c.from - y0 + PAD, c.to - y0 + PAD];
+          const req = required[c.zone === "low_end" ? "low" : "high"];
+          return (
+            <g key={c.zone}>
+              <line x1={a} x2={b} y1={coreDimY} y2={coreDimY} />
+              <line x1={a} x2={a} y1={coreDimY - 4} y2={coreDimY + 4} />
+              <line x1={b} x2={b} y1={coreDimY - 4} y2={coreDimY + 4} />
+              <text className="ar-core-dim" x={(a + b) / 2} y={coreDimY - 8} textAnchor="middle">{`${Math.round(c.length)} cm`}</text>
+              {req !== undefined && <text className="ar-core-req" x={(a + b) / 2} y={coreDimY - 8 - TXT} textAnchor="middle">{`Lb req = ${Math.round(req)} cm`}</text>}
+            </g>
+          );
+        })}
       </g>
       {/* leaders and labels */}
       <g className="ar-label">
@@ -179,6 +202,15 @@ export function ArmadoDrawing({ wall, section, zones, title, subtitle, highlight
             <text x={wx} y={PAD + width + 62} textAnchor="middle">{`${l.web}${l.faces > 1 ? ` (${l.faces} caras)` : ""}`}</text>
           </>
         )}
+      </g>
+      {/* diameter -> colour, with the number of bars */}
+      <g className="ar-legend">
+        {legend.map((l, i) => (
+          <g key={l.designation} transform={`translate(${PAD + i * 170}, ${legendY})`}>
+            <circle cx={8} cy={-6} r={7} style={{ fill: l.color }} />
+            <text className="ar-legend-item" x={22} y={0}>{`${l.count} × Ø${l.designation}`}</text>
+          </g>
+        ))}
       </g>
       <text className="ar-title" x={vbW / 2} y={vbH - 46} textAnchor="middle">{title}</text>
       <text className="ar-sub" x={vbW / 2} y={vbH - 14} textAnchor="middle">{subtitle}</text>

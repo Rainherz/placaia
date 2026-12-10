@@ -70,7 +70,7 @@ const reread = async (eng: EtabsEngine, calls: number, text: RegExp) => {
 };
 const checked = (name: string) => (screen.getByRole("checkbox", { name }) as HTMLInputElement).checked;
 const designButton = () => screen.getByRole("button", { name: /^Diseñ/ }) as HTMLButtonElement;
-const used = { r: 4.86, drift_factor: 4.131 };
+const used = { r: 4.86, drift_factor: 4.131, regularity: "irregular" as const, basements: 0 };
 
 describe("EtabsStep pre-filled from the open model", () => {
   it("checks the detected design combinations, with the reason for each one, and leaves the rest unchecked", async () => {
@@ -97,31 +97,33 @@ describe("EtabsStep pre-filled from the open model", () => {
     expect(screen.getByText(/junto al modelo/)).toBeTruthy();
   });
 
-  it("offers R and the δu factor from the last design with this model, marked to confirm", async () => {
+  it("offers R, the regularity and the basements from the last design with this model, marked to confirm", async () => {
     const eng = engine({ status: vi.fn(async () => detected()), lastUsed: vi.fn(async () => used) });
     await read(eng);
     expect(eng.lastUsed).toHaveBeenCalledWith(MODEL);
     expect((screen.getByLabelText("R") as HTMLInputElement).value).toBe("4.86");
-    expect((screen.getByLabelText("Factor de δu") as HTMLInputElement).value).toBe("4.131");
+    expect((screen.getByLabelText("Regularidad del edificio") as HTMLSelectElement).value).toBe("irregular");
+    expect(screen.getByText("δu = 4.131 × Δe")).toBeTruthy();
+    expect((screen.getByLabelText("Sótanos") as HTMLSelectElement).value).toBe("0");
     expect(screen.getByRole("button", { name: "Confirmar R" }).textContent).toBe("confirmar");
-    expect(screen.getByRole("button", { name: "Confirmar el factor de δu" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Confirmar la regularidad" })).toBeTruthy();
     expect(screen.getAllByText(/Último valor usado en este modelo/).length).toBe(2);
   });
 
-  it("designs only once R and the δu factor are confirmed, and remembers them afterwards", async () => {
+  it("designs only once R and the regularity are confirmed, and remembers them afterwards", async () => {
     const eng = engine({ status: vi.fn(async () => detected()), lastUsed: vi.fn(async () => used) });
     await read(eng);
     expect(designButton().disabled).toBe(true);
-    expect(screen.getByText(/falta confirmar R y el factor de δu/i)).toBeTruthy();
+    expect(screen.getByText(/falta confirmar R y la regularidad/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Confirmar R" }));
     expect(screen.queryByRole("button", { name: "Confirmar R" })).toBeNull();
-    expect(designButton().disabled).toBe(true); // the factor still needs its confirmation
-    fireEvent.click(screen.getByRole("button", { name: "Confirmar el factor de δu" }));
+    expect(designButton().disabled).toBe(true); // the regularity still needs its confirmation
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar la regularidad" }));
     expect(designButton().disabled).toBe(false);
     fireEvent.click(designButton());
     await screen.findByRole("table");
     expect(eng.design).toHaveBeenCalledWith(expect.objectContaining({
-      r: 4.86, drift_factor: 4.131, combos: ["Comb1", "Comb2"], seismic: ["SX", "SY"], out_dir: "C:\\obras\\PlacaIA",
+      r: 4.86, drift_factor: 4.131, combos: ["Comb1", "Comb2"], seismic: ["SX", "SY"], basements: 0, out_dir: "C:\\obras\\PlacaIA",
     }));
     await waitFor(() => expect(eng.saveLastUsed).toHaveBeenCalledWith(MODEL, used));
   });
@@ -129,7 +131,7 @@ describe("EtabsStep pre-filled from the open model", () => {
   it("counts a value the engineer types as confirmed", async () => {
     await read(engine({ status: vi.fn(async () => detected()), lastUsed: vi.fn(async () => used) }));
     fireEvent.change(screen.getByLabelText("R"), { target: { value: "6" } });
-    fireEvent.change(screen.getByLabelText("Factor de δu"), { target: { value: "5" } });
+    fireEvent.change(screen.getByLabelText("Regularidad del edificio"), { target: { value: "regular" } });
     expect(screen.queryByRole("button", { name: /Confirmar/ })).toBeNull();
     expect(designButton().disabled).toBe(false);
   });
@@ -141,19 +143,22 @@ describe("EtabsStep pre-filled from the open model", () => {
     });
     await read(eng);
     fireEvent.click(screen.getByRole("button", { name: "Confirmar R" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirmar el factor de δu" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar la regularidad" }));
     fireEvent.click(designButton());
     await screen.findByRole("alert");
     expect(eng.saveLastUsed).not.toHaveBeenCalled();
   });
 
-  it("leaves R and the factor empty, with nothing to confirm, when the model was never designed", async () => {
+  it("leaves R, the regularity and the basements empty, with nothing to confirm, when the model was never designed", async () => {
     await read(engine({ status: vi.fn(async () => detected()) }));
     expect((screen.getByLabelText("R") as HTMLInputElement).value).toBe("");
     expect(screen.queryByRole("button", { name: /Confirmar/ })).toBeNull();
-    expect(screen.getByText(/R y el factor de δu no salen del modelo/)).toBeTruthy();
+    expect(screen.getByText(/R, la regularidad y los sótanos no salen del modelo/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("R"), { target: { value: "4.86" } });
-    fireEvent.change(screen.getByLabelText("Factor de δu"), { target: { value: "4.131" } });
+    fireEvent.change(screen.getByLabelText("Regularidad del edificio"), { target: { value: "irregular" } });
+    expect(designButton().disabled).toBe(true); // the basements still have to be chosen
+    expect(screen.getByText(/indicar el número de sótanos/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Sótanos"), { target: { value: "0" } });
     expect(designButton().disabled).toBe(false);
   });
 
@@ -221,13 +226,14 @@ describe("EtabsStep pre-filled from the open model", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Comb3" }));
     fireEvent.change(screen.getByLabelText("Casos sísmicos"), { target: { value: "SY" } });
     fireEvent.change(screen.getByLabelText("R"), { target: { value: "5" } });
-    fireEvent.change(screen.getByLabelText("Factor de δu"), { target: { value: "4" } });
+    fireEvent.change(screen.getByLabelText("Regularidad del edificio"), { target: { value: "regular" } });
+    fireEvent.change(screen.getByLabelText("Sótanos"), { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "C:\\obras\\PlacaIA" }));
     await screen.findByRole("button", { name: "C:\\otra" });
     fireEvent.click(designButton());
     await screen.findByRole("table");
     expect(eng.design).toHaveBeenCalledWith(expect.objectContaining({
-      combos: ["Comb1", "Comb3"], seismic: ["SY"], r: 5, drift_factor: 4, out_dir: "C:\\otra",
+      combos: ["Comb1", "Comb3"], seismic: ["SY"], r: 5, drift_factor: 3.75, basements: 2, out_dir: "C:\\otra",
     }));
   });
 });

@@ -175,7 +175,8 @@ def _group(folder: Path, pier: str, entry: dict, g: dict, levels: dict, base: fl
         "id": f"{pier}:{title}", "pier": pier, "title": title, "stories": stories, "found": bool(g.get("found")),
         "reason": g.get("reason"), "status": "revisar", "approval": None,
         "layout": layout, "layout_label": _layout_label(layout), "ties": _ties(entry, g),
-        "shear": [{k: s.get(k) for k in ("story", "bar", "spacing", "ok")} for s in g.get("shear", [])],
+        "shear": [{**{k: s.get(k) for k in ("story", "bar", "spacing", "ok")}, **({"basement": True} if s.get("basement") else {})}
+                  for s in g.get("shear", [])],
         "max_dc": _max_dc(g), "steel_kg": (g.get("steel") or {}).get("total_kg"),
         "boundary_needed_cm": g.get("boundary_needed_cm"), "hm_m": entry.get("hm_m"), "delta_u_cm": entry.get("delta_u_cm"),
         "section": str(section) if section else None, "dxf": g.get("dxf"), "memoria": g.get("memoria"),

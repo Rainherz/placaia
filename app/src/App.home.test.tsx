@@ -17,7 +17,7 @@ let saved: SavedDesign | null = null;
 vi.mock("./api", () => ({
   desktop: true,
   etabsStatus: () => etabsStatus(),
-  etabsLastUsed: async () => ({ r: 8, drift_factor: 6.8 }),
+  etabsLastUsed: async () => ({ r: 8, drift_factor: 6.8, basements: 0 }),
   etabsSaveLastUsed: async () => {},
   etabsDesign: () => etabsDesign(),
   etabsCliInfo: async () => ({ program: "placaia", source: "path" }),

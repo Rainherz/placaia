@@ -342,19 +342,20 @@ export function buildBuildingTools(ctx: BuildingContext) {
     }),
     betaTool({
       name: "design_building",
-      description: "Diseña TODO el edificio con el motor y los valores actuales del Inicio (combinaciones, casos sísmicos, carpeta, R y factor de δu recordados). El resultado queda en pantalla. Devuelve por placa: si cumple, kg de acero, D/C máximo, armado en una línea y número de avisos, más el total. Tarda varios minutos. r, drift_factor y criterio solo si el ingeniero los indicó: nunca los supongas.",
+      description: "Diseña TODO el edificio con el motor y los valores actuales del Inicio (combinaciones, casos sísmicos, carpeta, R, regularidad y sótanos recordados). El resultado queda en pantalla. Devuelve por placa: si cumple, kg de acero, D/C máximo, armado en una línea y número de avisos, más el total. Tarda varios minutos. r, drift_factor, basements y criterio solo si el ingeniero los indicó: nunca los supongas.",
       inputSchema: {
         type: "object",
         properties: {
           r: { type: "number", minimum: 1, description: "Coeficiente de reducción sísmica R, solo si el ingeniero lo indicó." },
           drift_factor: { type: "number", exclusiveMinimum: 0, description: "Factor de δu (δu = factor × desplazamiento elástico), solo si el ingeniero lo indicó." },
+          basements: { type: "integer", minimum: 0, description: "Número de pisos más bajos que son sótanos (0 si no hay), solo si el ingeniero lo indicó." },
           criterio: { type: "string", enum: ["ingeniero", "e060"], description: "Criterio de diseño; omítelo para mantener el del Inicio." },
         },
         additionalProperties: false,
       },
       run: (input) => guarded(ctx, "design_building", input, () => {
-        const i = input as { r?: number; drift_factor?: number; criterio?: "ingeniero" | "e060" };
-        return a.designBuilding({ r: i.r, drift_factor: i.drift_factor, criterio: i.criterio });
+        const i = input as { r?: number; drift_factor?: number; basements?: number; criterio?: "ingeniero" | "e060" };
+        return a.designBuilding({ r: i.r, drift_factor: i.drift_factor, basements: i.basements, criterio: i.criterio });
       }),
     }),
     betaTool({

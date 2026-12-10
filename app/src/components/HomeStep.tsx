@@ -8,6 +8,7 @@ import type {
 } from "../types";
 import { AboutModal } from "./AboutModal";
 import { dcOf } from "../types";
+import { basementOptions, driftFactorOf, factorLabel, isRegularity, REGULARITY_LABEL, regularityOfFactor, type Regularity } from "../designInputs";
 import { CRITERIO_LABEL } from "./CriterioNote";
 import type { OpenTarget } from "./EtabsStep";
 import { InteractionChart } from "./InteractionChart";
@@ -119,7 +120,7 @@ function WallCard({ pier, onPick }: { pier: EtabsPier; onPick: () => void }) {
         <b className="home-card-name">{pier.pier}</b>
         <span className="home-card-status">{ok ? "✓ Cumple" : "✕ Revisar"}</span>
       </span>
-      <span className="home-card-kg"><b>{num(pier.steel_total_kg, 0)}</b> kg</span>
+      <span className="home-card-kg"><b>{num(pier.steel_total_kg, 0)}</b> kg{pier.delta_u_cm !== null && <span className="muted"> · δu {num(pier.delta_u_cm, 2)} cm</span>}</span>
       <span className="home-card-layout">{layoutLine(pier)}</span>
       <DcBar dc={maxDc(pier)} />
     </button>
@@ -159,6 +160,11 @@ function WallDrawer({ pier, request, engine, onOpen, onClose }: {
       <header className="home-drawer-head">
         <h2>{pier.pier}</h2>
         <span className={pierOk(pier) ? "ok" : "bad"}>{pierOk(pier) ? "✓ Cumple" : "✕ Revisar"}</span>
+        {(pier.hm_m !== null || pier.delta_u_cm !== null) && (
+          <span className="muted mono" title="Altura desde la base del muro y desplazamiento de diseño">
+            {pier.hm_m !== null && `hm ${num(pier.hm_m, 2)} m`}{pier.hm_m !== null && pier.delta_u_cm !== null && " · "}{pier.delta_u_cm !== null && `δu ${num(pier.delta_u_cm, 2)} cm`}
+          </span>
+        )}
         <button type="button" className="icon-btn" aria-label="Cerrar" onClick={onClose}><Ico name="close" /></button>
       </header>
 
@@ -315,7 +321,8 @@ export function HomeStep({ desktop, engine, zapatas = "checking", onDesigned, on
   const [reading, setReading] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
   const [r, setR] = useState("");
-  const [factor, setFactor] = useState("");
+  const [regularity, setRegularity] = useState<Regularity | "">("");
+  const [basements, setBasements] = useState(""); // "": not chosen yet
   const [criterio, setCriterio] = useState<Criterio>("ingeniero");
   const [combos, setCombos] = useState<string[]>([]);
   const [seismic, setSeismic] = useState<string[]>([]);
@@ -356,7 +363,15 @@ export function HomeStep({ desktop, engine, zapatas = "checking", onDesigned, on
       if (!touched.current.has("seismic")) setSeismic(sg ? sg.seismic_cases.map((c) => c.name) : []);
       if (!touched.current.has("folder")) setFolder(sg?.out_dir ?? null);
       if (!touched.current.has("r")) setR(last?.r ? String(last.r) : "");
-      if (!touched.current.has("factor")) setFactor(last?.drift_factor ? String(last.drift_factor) : "");
+      if (!touched.current.has("regularity")) {
+        // files saved before the selector only have the factor: it says which regularity it was
+        const known = isRegularity(last?.regularity) ? last.regularity : last?.r && last.drift_factor ? regularityOfFactor(last.r, last.drift_factor) : null;
+        setRegularity(known ?? "");
+      }
+      if (!touched.current.has("basements")) {
+        const n = last?.basements;
+        setBasements(typeof n === "number" && Number.isInteger(n) && n >= 0 && n < Math.max(1, s.stories.length) ? String(n) : "");
+      }
       modelRef.current = s;
       setModel(s);
     } catch (e) {
@@ -375,7 +390,7 @@ export function HomeStep({ desktop, engine, zapatas = "checking", onDesigned, on
     agent.current = {
       read: async () => { await read(); await new Promise((done) => setTimeout(done, 0)); return modelRef.current; }, // lets React commit the new values first
       status: () => modelRef.current,
-      values: () => ({ r: rNum >= 1 ? rNum : null, driftFactor: factorNum > 0 ? factorNum : null, criterio, combos, seismic, folder, blocker }),
+      values: () => ({ r: rNum >= 1 ? rNum : null, driftFactor: factorNum, regularity, basements: basementsNum, criterio, combos, seismic, folder, blocker }),
       current: () => (shownRef.current ? { design: shownRef.current.design, request: requestFor(shownRef.current) } : null),
       run: (over) => run(over),
       files: () => shownRef.current?.files ?? { diagrams: null, ifc: null, dxf: null },
@@ -417,32 +432,40 @@ export function HomeStep({ desktop, engine, zapatas = "checking", onDesigned, on
   }, [toast]);
 
   const rNum = toNum(r);
-  const factorNum = toNum(factor);
-  const blockerFor = (rv: number, fv: number): string | null => !desktop ? "Disponible en la app de escritorio"
+  const factorNum = driftFactorOf(rNum, regularity); // δu = 0.75 R (regular) or 0.85 R (irregular) times the elastic displacement
+  const basementsNum = basements === "" ? null : Number(basements);
+  const storyCount = model?.stories.length ?? 0;
+  const blockerFor = (rv: number, fv: number | null, bv: number | null): string | null => !desktop ? "Disponible en la app de escritorio"
     : !model ? "Abre un modelo en ETABS"
     : !model.analysed ? "Ejecuta el análisis en ETABS"
     : !(rv >= 1) ? "Falta R"
-    : !(fv > 0) ? "Falta el factor de δu"
+    : !(fv !== null && fv > 0) ? "Indique si el edificio es regular"
+    : bv === null ? "Indique el número de sótanos"
     : combos.length === 0 ? "Sin combinaciones: elígelas en Avanzado"
     : seismic.length === 0 ? "Sin casos sísmicos: indícalos en Avanzado"
     : !folder ? "Elige la carpeta de salida"
     : null;
-  const blocker = blockerFor(rNum, factorNum);
+  const blocker = blockerFor(rNum, factorNum, basementsNum);
 
   /** `over`: values the chat agent was given by the engineer; they also fill the fields so the screen shows what ran. */
   const run = async (over?: DesignOverrides): Promise<DesignOutcome> => {
     const rUse = over?.r ?? rNum;
-    const factorUse = over?.drift_factor ?? factorNum;
+    const factorUse = over?.drift_factor ?? driftFactorOf(rUse, regularity);
+    const basementsUse = over?.basements ?? basementsNum;
     const criterioUse = over?.criterio ?? criterio;
-    const why = blockerFor(rUse, factorUse);
+    const why = blockerFor(rUse, factorUse, basementsUse);
     if (why || busy || !model) return { ok: false, error: why ?? (busy ? "Ya hay un diseño en curso." : "Abre un modelo en ETABS") };
     if (over?.r !== undefined) { touch("r"); setR(String(over.r)); }
-    if (over?.drift_factor !== undefined) { touch("factor"); setFactor(String(over.drift_factor)); }
+    if (over?.drift_factor !== undefined) { // the chat gives the factor: the selector shows which regularity it stands for, if any
+      const g = regularityOfFactor(rUse, over.drift_factor);
+      if (g) { touch("regularity"); setRegularity(g); }
+    }
+    if (over?.basements !== undefined) { touch("basements"); setBasements(String(over.basements)); }
     if (over?.criterio !== undefined) setCriterio(over.criterio);
     const request: EtabsDesignRequest = {
-      pier: null, r: rUse, drift_factor: factorUse,
+      pier: null, r: rUse, drift_factor: factorUse ?? 0,
       combos: model.combos.filter((c) => combos.includes(c)), seismic, signs: [], mua_at: "base", criterio: criterioUse, redundante: false,
-      out_dir: folder ?? "",
+      basements: basementsUse ?? 0, out_dir: folder ?? "",
     };
     setBusy(true);
     setError(null);
@@ -455,7 +478,10 @@ export function HomeStep({ desktop, engine, zapatas = "checking", onDesigned, on
       const shown: Shown = { design, outDir: request.out_dir, request, secs: Math.max(1, Math.round((Date.now() - t0) / 1000)), savedAt: null, files: { diagrams: null, ifc: null, dxf: null } };
       shownRef.current = shown;
       setResult(shown);
-      if (model.model) engine.saveLastUsed(model.model, { r: request.r, drift_factor: request.drift_factor }).catch(() => {});
+      if (model.model) {
+        const g = regularityOfFactor(request.r, request.drift_factor) ?? (regularity || null);
+        engine.saveLastUsed(model.model, { r: request.r, drift_factor: request.drift_factor, regularity: g, basements: request.basements ?? 0 }).catch(() => {});
+      }
       onDesigned(request.out_dir);
       return { ok: true, design, request };
     } catch (e) {
@@ -554,8 +580,8 @@ export function HomeStep({ desktop, engine, zapatas = "checking", onDesigned, on
   const designed = result !== null;
   const needsDesign = "Diseña el edificio primero";
   const requestFor = (res: Shown): EtabsDesignRequest => res.request ?? {
-    pier: null, r: rNum >= 1 ? rNum : 0, drift_factor: factorNum > 0 ? factorNum : 0,
-    combos, seismic, signs: [], mua_at: "base", criterio, redundante: false, out_dir: res.outDir,
+    pier: null, r: rNum >= 1 ? rNum : 0, drift_factor: factorNum ?? 0,
+    combos, seismic, signs: [], mua_at: "base", criterio, redundante: false, basements: basementsNum ?? 0, out_dir: res.outDir,
   };
 
   const pill = reading ? { kind: "wait", text: "Leyendo ETABS…" }
@@ -578,10 +604,23 @@ export function HomeStep({ desktop, engine, zapatas = "checking", onDesigned, on
           R
           <input type="number" min="1" step="any" inputMode="decimal" aria-label="R" value={r} placeholder="-" onChange={(e) => { touch("r"); setR(e.target.value); }} />
         </label>
-        <label className="chip" data-missing={!(factorNum > 0)} title="Factor de δu: δu = factor × desplazamiento elástico (recordado de este modelo)">
-          δu ×
-          <input type="number" min="0" step="any" inputMode="decimal" aria-label="Factor de δu" value={factor} placeholder="-" onChange={(e) => { touch("factor"); setFactor(e.target.value); }} />
+        <label className="chip" data-missing={factorNum === null} title="Regularidad del edificio: fija el factor de δu (E.030 Art. 31): 0.75 R si es regular, 0.85 R si es irregular">
+          δu
+          <select aria-label="Regularidad del edificio" value={regularity} onChange={(e) => { touch("regularity"); setRegularity(isRegularity(e.target.value) ? e.target.value : ""); }}>
+            <option value="" disabled>Regularidad…</option>
+            {(Object.keys(REGULARITY_LABEL) as Regularity[]).map((g) => <option key={g} value={g}>{REGULARITY_LABEL[g]}</option>)}
+          </select>
+          {factorNum !== null && <span className="muted mono">{factorLabel(factorNum)}</span>}
         </label>
+        {model && (
+          <label className="chip" data-missing={basementsNum === null} title="Pisos más bajos que son sótanos: la base del muro es el primer piso sobre ellos y ahí no se revisa corte">
+            Sótanos
+            <select aria-label="Sótanos" value={basements} onChange={(e) => { touch("basements"); setBasements(e.target.value); }}>
+              <option value="" disabled>Elegir…</option>
+              {basementOptions(storyCount).map((n) => <option key={n} value={String(n)}>{n}</option>)}
+            </select>
+          </label>
+        )}
         <label className="chip" title="Criterio de diseño">
           <select aria-label="Criterio de diseño" value={criterio} onChange={(e) => setCriterio(e.target.value as Criterio)}>
             {(Object.keys(CRITERIO_LABEL) as Criterio[]).map((c) => <option key={c} value={c}>{CRITERIO_LABEL[c]}</option>)}

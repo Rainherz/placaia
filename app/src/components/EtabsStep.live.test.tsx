@@ -52,7 +52,8 @@ const readModel = async () => {
 
 const fill = async ({ folder = true, combos = ["Comb1", "Comb2"] } = {}) => {
   fireEvent.change(screen.getByLabelText("R"), { target: { value: "4.86" } });
-  fireEvent.change(screen.getByLabelText("Factor de δu"), { target: { value: "4.131" } });
+  fireEvent.change(screen.getByLabelText("Regularidad del edificio"), { target: { value: "irregular" } });
+  fireEvent.change(screen.getByLabelText("Sótanos"), { target: { value: "0" } });
   for (const c of combos) fireEvent.click(screen.getByRole("checkbox", { name: c }));
   fireEvent.change(screen.getByLabelText("Casos sísmicos"), { target: { value: "SX, SY" } });
   if (folder) {
@@ -70,7 +71,7 @@ describe("Modo en vivo in Desde ETABS", () => {
     expect(screen.queryByRole("switch")).toBeNull();
   });
 
-  it("stays off until the engineer has filled R, δu factor, combinations, cases and folder", async () => {
+  it("stays off until the engineer has filled R, regularity, basements, combinations, cases and folder", async () => {
     const { live } = fakeLive();
     render(<EtabsStep desktop engine={engine()} onOpen={vi.fn()} live={live} />);
     await readModel();
@@ -93,7 +94,7 @@ describe("Modo en vivo in Desde ETABS", () => {
     await waitFor(() => expect(live.start).toHaveBeenCalledTimes(1));
     expect(live.start).toHaveBeenCalledWith({
       pier: "P2", r: 4.86, drift_factor: 4.131, combos: ["Comb1", "Comb2"], seismic: ["SX", "SY"],
-      signs: ["inverted"], mua_at: "base", criterio: "ingeniero", redundante: false, out_dir: "C:\\out", interval: 10,
+      signs: ["inverted"], mua_at: "base", criterio: "ingeniero", redundante: false, basements: 0, out_dir: "C:\\out", interval: 10,
     });
     const order = [vi.mocked(live.listen).mock.invocationCallOrder[0], vi.mocked(live.start).mock.invocationCallOrder[0]];
     expect(order[0]).toBeLessThan(order[1]); // no event can be missed
@@ -148,7 +149,7 @@ describe("Modo en vivo in Desde ETABS", () => {
     fireEvent.change(screen.getByLabelText("R"), { target: { value: "6" } });
     fireEvent.click(await screen.findByRole("button", { name: /Aplicar los valores actuales/ }));
     await waitFor(() => expect(live.start).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(live.start).mock.calls[1][0]).toMatchObject({ r: 6, drift_factor: 4.131 });
+    expect(vi.mocked(live.start).mock.calls[1][0]).toMatchObject({ r: 6, drift_factor: expect.closeTo(5.1, 9) }) // the factor follows R: 0.85 R;
     await waitFor(() => expect(screen.queryByRole("button", { name: /Aplicar los valores actuales/ })).toBeNull());
   });
 

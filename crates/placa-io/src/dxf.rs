@@ -4,12 +4,38 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use placa_core::rebar;
+use placa_core::redesign::{self, Zone};
+use placa_core::{rebar, ties};
 
 use crate::cdb::Wall;
 
 const TEXT_H: f64 = 6.0; // ~2.5 mm plotted at 1:25
-const LAYERS: [(&str, u8); 4] = [("CONCRETO", 7), ("ACERO", 1), ("COTAS", 3), ("TEXTO", 7)];
+/// Fixed layers; the bars go on one layer per diameter (`bar_layer`), declared as the wall needs them.
+const LAYERS: [(&str, u8); 3] = [("CONCRETO", 7), ("COTAS", 3), ("TEXTO", 7)];
+
+/// AutoCAD colour (ACI) of each commercial diameter: distinct hues, none of the concrete (7), dimension (3) or tie (4, Python writer)
+/// colours, in the same order as the app's palette (blue, yellow, orange, magenta, red, violet).
+const BAR_COLOURS: [(&str, u8); 6] = [("3/8\"", 5), ("1/2\"", 2), ("5/8\"", 30), ("3/4\"", 6), ("1\"", 1), ("1 3/8\"", 190)];
+/// Grey for a designation without an assigned colour.
+const OTHER_BAR_COLOUR: u8 = 8;
+
+/// Layer of the bars of one diameter: `ACERO_5-8` for 5/8", `ACERO_1` for 1", `ACERO_1-3-8` for 1 3/8".
+pub fn bar_layer(designation: &str) -> String {
+    let id: String = designation.trim().trim_end_matches('"').chars().map(|c| if c == '/' || c == ' ' { '-' } else { c }).collect();
+    format!("ACERO_{id}")
+}
+
+fn bar_colour(designation: &str) -> u8 {
+    BAR_COLOURS.iter().find(|(d, _)| *d == designation.trim()).map_or(OTHER_BAR_COLOUR, |(_, c)| *c)
+}
+
+/// Length (cm) the boundary-element check requires at each end of the wall (Lb), when it was run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct Required {
+    pub low: Option<f64>,
+    pub high: Option<f64>,
+}
 
 struct Dxf(String);
 
@@ -57,13 +83,18 @@ fn fmt(v: f64) -> String {
 }
 
 /// Dimension value as drawn: at most two decimals, no trailing zeros (595, 67.52, 70).
-fn dim_text(v: f64) -> String {
+pub fn dim_text(v: f64) -> String {
     let s = format!("{v:.2}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// Complete DXF text: wall outline in plan, bars, overall and strip dimensions, and bar schedule.
 pub fn section_drawing(wall: &Wall, name: &str) -> String {
+    section_drawing_with(wall, name, &Required::default())
+}
+
+/// [`section_drawing`] with the required boundary length of each end dimensioned next to its core.
+pub fn section_drawing_with(wall: &Wall, name: &str, required: &Required) -> String {
     let width = wall.polygon.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
     // CSiCOL frame rotated -90° so the wall lies horizontally: (x, y) -> (y, width - x)
     let plan = |x: f64, y: f64| (y, width - x);
@@ -79,10 +110,17 @@ pub fn section_drawing(wall: &Wall, name: &str) -> String {
     d.pair(2, "TABLES");
     d.pair(0, "TABLE");
     d.pair(2, "LAYER");
-    d.pair(70, LAYERS.len());
-    for (layer, colour) in LAYERS {
+    let mut designations: Vec<&str> = Vec::new(); // diameters present, in order of appearance
+    for b in &wall.section.bars {
+        if !designations.contains(&b.designation.as_str()) {
+            designations.push(&b.designation);
+        }
+    }
+    d.pair(70, LAYERS.len() + designations.len());
+    let declared = LAYERS.iter().map(|&(l, c)| (l.to_string(), c)).chain(designations.iter().map(|&g| (bar_layer(g), bar_colour(g))));
+    for (layer, colour) in declared {
         d.pair(0, "LAYER");
-        d.pair(2, layer);
+        d.pair(2, &layer);
         d.pair(70, 0);
         d.pair(62, colour);
         d.pair(6, "CONTINUOUS");
@@ -109,24 +147,26 @@ pub fn section_drawing(wall: &Wall, name: &str) -> String {
     for b in &wall.section.bars {
         let (cx, cy) = plan(b.x, b.y);
         let r = rebar::diameter(&b.designation).unwrap_or_else(|| 2.0 * (b.area / std::f64::consts::PI).sqrt()) / 2.0;
-        d.entity("CIRCLE", "ACERO");
+        let layer = bar_layer(&b.designation);
+        d.entity("CIRCLE", &layer);
         d.xy(cx, cy);
         d.pair(40, fmt(r));
-        d.entity("POLYLINE", "ACERO");
+        d.entity("POLYLINE", &layer);
         d.pair(66, 1);
         d.xy(0.0, 0.0);
         d.pair(70, 1);
         d.pair(40, fmt(r));
         d.pair(41, fmt(r));
         for x in [cx - r / 2.0, cx + r / 2.0] {
-            d.entity("VERTEX", "ACERO");
+            d.entity("VERTEX", &layer);
             d.xy(x, cy);
             d.pair(42, 1); // half-circle bulge
         }
-        d.entity("SEQEND", "ACERO");
+        d.entity("SEQEND", &layer);
     }
 
     dimensions(&mut d, wall, &plan);
+    core_dimensions(&mut d, wall, &plan, required);
     schedule(&mut d, wall, name, (0.0, -90.0));
 
     d.pair(0, "ENDSEC");
@@ -170,6 +210,32 @@ fn dimensions(d: &mut Dxf, wall: &Wall, plan: &impl Fn(f64, f64) -> (f64, f64)) 
         }
         d.line("COTAS", (at, ya), (at, yb));
         d.text("COTAS", (at - 2.0, (ya + yb) / 2.0), TEXT_H, 90.0, true, &dim_text(r.w));
+    }
+}
+
+/// Each confinement core dimensioned along the wall (above it) with its length in cm, plus the length the
+/// boundary check requires (Lb) when known. The cores are the engine's own (`placa_core::ties`).
+fn core_dimensions(d: &mut Dxf, wall: &Wall, plan: &impl Fn(f64, f64) -> (f64, f64), required: &Required) {
+    let top = wall.polygon.iter().map(|&(x, y)| plan(x, y).1).fold(f64::NEG_INFINITY, f64::max);
+    let zones = redesign::zones(&wall.section);
+    let (yd, tick) = (top + 30.0, 3.0);
+    for core in ties::core_ties(&wall.section, &wall.material, &zones) {
+        let from = core.pieces.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        let to = core.pieces.iter().map(|p| p.y + p.h).fold(f64::NEG_INFINITY, f64::max);
+        if !from.is_finite() || !to.is_finite() {
+            continue;
+        }
+        for x in [from, to] {
+            d.line("COTAS", (x, top + 2.0), (x, yd + 3.0));
+            d.line("COTAS", (x - tick, yd - tick), (x + tick, yd + tick));
+        }
+        d.line("COTAS", (from, yd), (to, yd));
+        let mid = (from + to) / 2.0;
+        d.text("COTAS", (mid, yd + 2.0), TEXT_H, 0.0, true, &format!("{} cm", dim_text(to - from)));
+        let need = if core.zone == Zone::LowEnd { required.low } else { required.high };
+        if let Some(lb) = need {
+            d.text("COTAS", (mid, yd + 2.0 + TEXT_H * 1.6), TEXT_H, 0.0, true, &format!("Lb req = {} cm", dim_text(lb)));
+        }
     }
 }
 

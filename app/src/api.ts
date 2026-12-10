@@ -98,11 +98,11 @@ export async function checkBiaxial(sign: SignRequest): Promise<BiaxialReport> {
 }
 
 /** Ask where to save and write the DXF. Returns the path, or null if the engineer cancelled. */
-export async function exportDxf(name: string): Promise<string | null> {
+export async function exportDxf(name: string, required: { low?: number; high?: number } = {}): Promise<string | null> {
   const { save } = await import("@tauri-apps/plugin-dialog");
   const path = await save({ title: "Guardar plano DXF", defaultPath: `${name}.dxf`, filters: [{ name: "DXF", extensions: ["dxf"] }] });
   if (!path) return null;
-  await invoke("export_dxf", { path });
+  await invoke("export_dxf", { path, required });
   return path;
 }
 

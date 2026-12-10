@@ -13,10 +13,12 @@ export const STEPS: { id: StepId; label: string; hint: string }[] = [
 ];
 
 /** The design flow is a real sequence, so steps are numbered; later steps unlock as data is ready. */
-export function Stepper({ current, reachable, onGo }: {
+export function Stepper({ current, reachable, onGo, hints }: {
   current: ViewId;
   reachable: Set<StepId>;
   onGo: (s: StepId) => void;
+  /** Replaces the hint of a step (e.g. a step the app completed by itself). */
+  hints?: Partial<Record<StepId, string>>;
 }) {
   return (
     <nav className="stepper" aria-label="Pasos">
@@ -31,7 +33,7 @@ export function Stepper({ current, reachable, onGo }: {
           <span className="step-n">{i + 1}</span>
           <span className="step-text">
             <span className="step-label">{s.label}</span>
-            <span className="step-hint">{s.hint}</span>
+            <span className="step-hint">{hints?.[s.id] ?? s.hint}</span>
           </span>
         </button>
       ))}

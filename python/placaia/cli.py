@@ -2,7 +2,7 @@
 agent uses, so results, runs and files are identical.
 
     placaia check    --cdb P1A.CDB|seccion.json --etabs fuerzas.xlsx|.csv --pier P1a [--biaxial] [--dxf P1A.dxf]
-    placaia design   --pier P1 --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY
+    placaia design   --pier P1 --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--basements N]
     placaia building --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--piers P1,P3d]
     placaia improve  --pier P4 --out carpeta --r 4.86 --drift 4.131 --combos Comb1,Comb2 --seismic SDX,SDY [--baseline resultado_design.json]
     (check, design, building and improve also take [--criterio ingeniero|e060] [--redundante]: the engineer's
@@ -89,6 +89,9 @@ def _design_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--drift", required=True, type=float, help="factor del desplazamiento de diseño, p. ej. 0.85R")
     p.add_argument("--combos", required=True, type=_list, help="combinaciones de diseño separadas por comas")
     p.add_argument("--seismic", required=True, type=_list, help="casos o combinaciones sísmicas para δu")
+    p.add_argument("--basements", type=int, default=0,
+                   help="número de pisos más bajos que son sótanos (base del muro: el primer piso sobre ellos; "
+                        "no se revisa corte en los sótanos)")
     p.add_argument("--max-groups", type=int, default=2)
     p.add_argument("--tie", default='3/8"', help='diámetro de estribos, p. ej. 3/8"')
     p.add_argument("--waste", type=float, default=0.0, help="desperdicio y traslapes (fracción)")
@@ -524,7 +527,7 @@ def main(argv: list[str] | None = None) -> int:
                                    seismic_cases=args.seismic, max_groups=args.max_groups, tie_bar=args.tie,
                                    waste=args.waste, project=args.project, signs=args.sign, mua_at=args.mua,
                                    baseline_path=str(args.baseline) if args.baseline else None,
-                                   criterio=args.criterio, redundante=args.redundante)
+                                   criterio=args.criterio, redundante=args.redundante, basements=args.basements)
             Path(args.out).mkdir(parents=True, exist_ok=True)
             (Path(args.out) / "resultado_improve.json").write_text(
                 json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -546,7 +549,8 @@ def main(argv: list[str] | None = None) -> int:
 
     common = dict(r=args.r, drift_factor=args.drift, combos=args.combos, seismic_cases=args.seismic,
                   max_groups=args.max_groups, tie_bar=args.tie, waste=args.waste, project=args.project,
-                  signs=args.sign, mua_at=args.mua, criterio=args.criterio, redundante=args.redundante)
+                  signs=args.sign, mua_at=args.mua, criterio=args.criterio, redundante=args.redundante,
+                  basements=args.basements)
 
     def run() -> dict:
         if args.cmd == "design":

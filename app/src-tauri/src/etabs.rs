@@ -105,6 +105,10 @@ pub fn write_setting(data_dir: &Path, program: Option<&str>) -> Result<(), Strin
 pub struct LastUsed {
     pub r: Option<f64>,
     pub drift_factor: Option<f64>,
+    /// `regular` or `irregular`: how the δu factor was chosen (0.75 R or 0.85 R, E.030 Art. 31).
+    pub regularity: Option<String>,
+    /// Number of lowest stories that are basements.
+    pub basements: Option<u32>,
 }
 
 /// One model file, however Windows spells its path (case, slash direction).
@@ -126,8 +130,11 @@ pub fn write_last_used(data_dir: &Path, model: &str, used: &LastUsed) -> Result<
     if model.trim().is_empty() {
         return Err("El modelo no tiene archivo: no hay dónde recordar los valores.".into());
     }
-    if used.r.is_none() && used.drift_factor.is_none() {
+    if used.r.is_none() && used.drift_factor.is_none() && used.regularity.is_none() && used.basements.is_none() {
         return Err("No hay valores que recordar.".into());
+    }
+    if used.regularity.as_deref().is_some_and(|g| !matches!(g, "regular" | "irregular")) {
+        return Err("La regularidad debe ser regular o irregular.".into());
     }
     if used.r.is_some_and(|r| !r.is_finite() || r < 1.0) || used.drift_factor.is_some_and(|f| !f.is_finite() || f <= 0.0) {
         return Err("R debe ser al menos 1 y el factor de δu mayor que 0.".into());
@@ -362,6 +369,10 @@ pub struct DesignRequest {
     /// A redundant wall multiplies P, M and V by 1.25 (criterion CRIT-00-§6).
     #[serde(default)]
     pub redundante: bool,
+    /// Number of lowest building stories that are basements: the wall base is the first story above them
+    /// and shear is not checked in them (0: no basements).
+    #[serde(default)]
+    pub basements: u32,
     pub out_dir: String,
 }
 
@@ -447,6 +458,10 @@ pub struct ShearStory {
     pub spacing: f64,
     #[serde(deserialize_with = "null_default")]
     pub ok: bool,
+    /// A basement story: shear is not checked there (`ok` stays true, `status` says why).
+    #[serde(deserialize_with = "null_default")]
+    pub basement: bool,
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -589,6 +604,9 @@ fn design_args(req: &DesignRequest) -> Vec<String> {
     args.push(format!("--out={}", req.out_dir.trim()));
     args.push(format!("--r={}", req.r));
     args.push(format!("--drift={}", req.drift_factor));
+    if req.basements > 0 {
+        args.push(format!("--basements={}", req.basements));
+    }
     args.push(format!("--combos={}", req.combos.join(",")));
     args.push(format!("--seismic={}", req.seismic.join(",")));
     for s in &req.signs {
@@ -1052,6 +1070,7 @@ mod tests {
             mua_at: None,
             criterio: None,
             redundante: false,
+            basements: 0,
             out_dir: "salida".into(),
         }
     }
@@ -1137,10 +1156,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(read_last_used(&dir, "C:/obras/a.EDB"), None);
         write_setting(&dir, Some("C:/herramientas/placaia.exe")).unwrap();
-        write_last_used(&dir, "C:/obras/a.EDB", &LastUsed { r: Some(4.86), drift_factor: Some(4.131) }).unwrap();
-        write_last_used(&dir, "C:/obras/b.EDB", &LastUsed { r: Some(6.0), drift_factor: None }).unwrap();
+        write_last_used(&dir, "C:/obras/a.EDB", &LastUsed { r: Some(4.86), drift_factor: Some(4.131), ..Default::default() }).unwrap();
+        write_last_used(&dir, "C:/obras/b.EDB", &LastUsed { r: Some(6.0), ..Default::default() }).unwrap();
         // The same file spelled differently (case, slashes) is the same model.
-        assert_eq!(read_last_used(&dir, r"c:\OBRAS\a.edb"),Some(LastUsed { r: Some(4.86), drift_factor: Some(4.131) }));
+        assert_eq!(read_last_used(&dir, r"c:\OBRAS\a.edb"),Some(LastUsed { r: Some(4.86), drift_factor: Some(4.131), ..Default::default() }));
         assert_eq!(read_last_used(&dir, "C:/obras/b.EDB").unwrap().r, Some(6.0));
         assert_eq!(read_last_used(&dir, "C:/obras/c.EDB"), None);
         assert_eq!(read_setting(&dir).as_deref(), Some("C:/herramientas/placaia.exe"), "the CLI setting survives");
@@ -1153,10 +1172,49 @@ mod tests {
     fn last_used_ignores_a_blank_model_and_values_that_cannot_be_a_design() {
         let dir = std::env::temp_dir().join(format!("placaia_etabs_{}_lastused_bad", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(write_last_used(&dir, "  ", &LastUsed { r: Some(4.0), drift_factor: None }).is_err());
-        assert!(write_last_used(&dir, "a.EDB", &LastUsed { r: Some(0.0), drift_factor: Some(-1.0) }).is_err());
+        assert!(write_last_used(&dir, "  ", &LastUsed { r: Some(4.0), ..Default::default() }).is_err());
+        assert!(write_last_used(&dir, "a.EDB", &LastUsed { r: Some(0.0), drift_factor: Some(-1.0), ..Default::default() }).is_err());
         assert_eq!(read_last_used(&dir, "a.EDB"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_used_remembers_the_regularity_and_the_basements_per_model() {
+        let dir = std::env::temp_dir().join(format!("placaia_etabs_{}_lastused_reg", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let used = LastUsed { r: Some(4.86), drift_factor: Some(3.645), regularity: Some("regular".into()), basements: Some(2) };
+        write_last_used(&dir, "C:/obras/a.EDB", &used).unwrap();
+        assert_eq!(read_last_used(&dir, "c:/obras/a.edb"), Some(used));
+        // only a basement count is already something to remember; an unknown regularity is not
+        write_last_used(&dir, "b.EDB", &LastUsed { basements: Some(0), ..Default::default() }).unwrap();
+        assert_eq!(read_last_used(&dir, "b.EDB").unwrap().basements, Some(0));
+        let bad = LastUsed { regularity: Some("quizás".into()), ..Default::default() };
+        assert!(write_last_used(&dir, "c.EDB", &bad).unwrap_err().contains("regular"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_basements_reach_the_command_line_only_when_there_are_any() {
+        assert!(!design_args(&request(Some("P1"))).join(" ").contains("--basements"));
+        let mut req = request(None);
+        req.basements = 2;
+        let args = design_args(&req);
+        assert!(args.contains(&"--basements=2".to_string()), "{args:?}");
+        assert_eq!(args.last().map(String::as_str), Some("--json"));
+        // a request from the webview without the field means no basements
+        let parsed: DesignRequest = serde_json::from_str(
+            r#"{"pier":null,"r":4.86,"drift_factor":4.1,"combos":["A"],"seismic":["SX"],"out_dir":"C:/o"}"#).unwrap();
+        assert_eq!(parsed.basements, 0);
+    }
+
+    #[test]
+    fn a_basement_story_arrives_without_a_shear_design() {
+        let doc = r#"{"stories":["N1","N2"],"found":true,"shear":[
+            {"story":"N1","basement":true,"status":"no se revisa corte: sótano","bar":"","spacing":0.0,"ok":true},
+            {"story":"N2","bar":"3/8\"","spacing":20.0,"ok":true}]}"#;
+        let g: GroupOutcome = serde_json::from_str(doc).unwrap();
+        assert!(g.shear[0].basement && g.shear[0].ok && g.shear[0].status.as_deref() == Some("no se revisa corte: sótano"));
+        assert!(!g.shear[1].basement && g.shear[1].status.is_none());
     }
 
     #[test]

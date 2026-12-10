@@ -129,14 +129,15 @@ def _segments(model, pier: str, story: str):
     return list(segs), angle, fc
 
 
-def _displacement(model, pier: str, output: str) -> dict:
+def _displacement(model, pier: str, output: str, basements: int = 0) -> dict:
     """`etabs_live.wall_height_and_top_displacement`, read once per (pier, output) during a `design_pier` run."""
+    extra = {"basements": basements} if basements else {}
     cache = _run_reads.get()
     if cache is None:
-        return etabs_live.wall_height_and_top_displacement(model, pier, output)
+        return etabs_live.wall_height_and_top_displacement(model, pier, output, **extra)
     key = ("displacement", pier, output)
     if key not in cache:
-        cache[key] = etabs_live.wall_height_and_top_displacement(model, pier, output)
+        cache[key] = etabs_live.wall_height_and_top_displacement(model, pier, output, **extra)
     return cache[key]
 
 
@@ -1220,17 +1221,19 @@ def export_memoria(
     z_bottom_m: float | None = None, two_stories_m: float | None = None, approval_id: int | None = None,
     base_story: str | None = None, base_cdb_path: str | None = None,
     mua_at: Literal["base", "critical_max"] = "base",
-    criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False,
+    criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False, skip_shear: bool = False,
 ) -> dict:
     """Design report (Excel): section, P-M check, shear and boundary elements, every article
     applied with its verification status, run ids and fingerprints, and the engineer's signed
     approval when approval_id is given (otherwise it is marked SIN APROBAR). All numbers come
-    from the engine tools, each of which records its own run."""
+    from the engine tools, each of which records its own run. skip_shear leaves the shear sheet out
+    (story groups made only of basements, where shear is not checked)."""
     wall = read_wall(cdb_path)
     checks = check_wall(cdb_path, etabs_path, pier=pier, sign=sign, criterio=criterio, redundante=redundante)
-    shear = design_shear(cdb_path, etabs_path, story=story, hm=hm, pier=pier, sign=sign, r=r, bar=bar,
-                         z_bottom_m=z_bottom_m, two_stories_m=two_stories_m, base_story=base_story,
-                         base_cdb_path=base_cdb_path, mua_at=mua_at, criterio=criterio, redundante=redundante)
+    shear = None if skip_shear else design_shear(
+        cdb_path, etabs_path, story=story, hm=hm, pier=pier, sign=sign, r=r, bar=bar,
+        z_bottom_m=z_bottom_m, two_stories_m=two_stories_m, base_story=base_story,
+        base_cdb_path=base_cdb_path, mua_at=mua_at, criterio=criterio, redundante=redundante)
     boundary = None if delta_u is None else check_boundary_elements(
         cdb_path, etabs_path, story=story, delta_u=delta_u, hm=hm, pier=pier, sign=sign, criterio=criterio,
         redundante=redundante)
@@ -1294,6 +1297,17 @@ def _group_ends(sec: str, forces: str, stories: list[str], pier: str, delta_u: f
                                              sign=sg, criterio=criterio, redundante=redundante)["ends"]]
 
 
+BASEMENT_SHEAR_STATUS = "no se revisa corte: sótano"
+
+
+def _basement_shear(story: str) -> dict:
+    """Shear entry of a basement story: the superstructure's shear design is not applied there, and that is
+    neither a pass nor a failure (`ok` stays true so the group is not flagged)."""
+    return {"story": story, "basement": True, "status": BASEMENT_SHEAR_STATUS, "bar": "", "spacing": 0.0,
+            "amplified": False, "label": None, "amplification": None, "vu": 0.0, "ok": True, "vu_threshold": None,
+            "rho_h_min": None, "rho_h": None, "rho_v_min": None, "rho_v": None, "web_ok": True, "run_id": None}
+
+
 def _group_takeoff(wall: Wall, heights: dict[str, float], shear: list[dict], ties: list[dict], tie_bar: str,
                    waste: float, criterio: Criterio = DEFAULT_CRITERIO) -> dict:
     """Steel take-off of a story group with the engine (placa-core takeoff). Special cores carry hoops and
@@ -1321,7 +1335,7 @@ def design_pier(
     max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0, project: str = "",
     signs: list[Sign] | None = None, grid: dict | None = None,
     mua_at: Literal["base", "critical_max"] = "base",
-    criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False,
+    criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False, basements: int = 0,
 ) -> dict:
     """End-to-end design of one ETABS pier, for the engineer to review and approve:
     pier forces for `combos` -> story groups by exact DP -> per group the cheapest layout passing
@@ -1335,8 +1349,13 @@ def design_pier(
     along the wall length, is used). criterio selects the rules ('ingeniero': the engineer's criteria of
     Proyecto_BIM, the default, or 'e060'); redundante multiplies P, M and V by 1.25. The result lists the
     criteria applied, the points the source leaves open and the engine's warnings in `criterio`.
+    basements (default 0) is the number of lowest building stories that are basements: the wall base is the
+    first story above them (hm, the critical height and δu are measured from it), the amplification base
+    Mn/Mua is taken there, and shear is not checked in the basements (flexure still is).
     Nothing is approved or written into ETABS or AutoCAD."""
     crit.check(criterio)
+    if basements < 0:
+        raise ValueError("el número de sótanos no puede ser negativo")
     if tie_bar not in REBAR:
         raise ValueError(f"diámetro de estribo desconocido {tie_bar}")
     min_s = crit.min_shear_spacing(criterio)
@@ -1350,27 +1369,32 @@ def design_pier(
     with _reads_scope():  # ETABS is read once for the whole run (see `_run_reads`)
         result = _design_pier(
             pier, out, forces, r, drift_factor, combos, seismic_cases, max_groups, tie_bar, waste, project,
-            sign_list, grid, mua_at, criterio, redundante, min_s)
+            sign_list, grid, mua_at, criterio, redundante, min_s, basements)
         return _with_context(result, _save_context(_connect(), out, drift_factor)) if standalone else result
 
 
 def _design_pier(pier: str, out: Path, forces: str, r: float, drift_factor: float, combos: list[str],
                  seismic_cases: list[str], max_groups: int, tie_bar: str, waste: float, project: str,
                  sign_list: list[Sign], grid: dict | None, mua_at: str, criterio: str, redundante: bool,
-                 min_s: float) -> dict:
+                 min_s: float, basements: int = 0) -> dict:
     model = _connect()
-    disp = max((_displacement(model, pier, c) for c in seismic_cases),
+    disp = max((_displacement(model, pier, c, basements) for c in seismic_cases),
                key=lambda d: d["top_elastic_displacement_cm"])
     levels, two, hm = disp["stories_m"], disp["two_stories_m"], disp["hm_m"]
     du = drift_factor * disp["top_elastic_displacement_cm"]
     order = list(levels)
-    base_story = order[0]
+    basement_stories = list(disp.get("basement_stories") or [])
+    if len(basement_stories) >= len(order):
+        raise ValueError(f"el pier {pier} no tiene pisos sobre los {basements} sótanos")
+    base_story = disp.get("base_story") or order[len(basement_stories)]
     result = {"pier": pier, "criterio_id": criterio, "redundante": redundante, "hm_m": hm, "delta_u_cm": du,
               "r": r, "drift_factor": drift_factor,
               "seismic_case": disp["output"],
               "stories": order, "stories_m": levels, "base_m": disp.get("base_m", 0.0), "tie_bar": tie_bar,
               "levels_m": levels, "two_stories_m": two, "base_story": base_story,
               "forces": forces, "groups": []}
+    if basements:  # buildings without basements keep their result exactly as before
+        result |= {"basements": basements, "basement_stories": basement_stories}
 
     grouping = group_pier_stories(pier, forces, max_groups=max_groups, grid=grid, signs=sign_list,
                                   criterio=criterio, redundante=redundante)
@@ -1469,10 +1493,14 @@ def _design_pier(pier: str, out: Path, forces: str, r: float, drift_factor: floa
             shear = []
             # The base factor Mn/Mua needs the designed section of the base group: without it this group's
             # shear is computed with its own values only, and the result says so instead of passing it.
-            base_missing = base_story not in grp and base_section is None
+            has_super = any(st not in basement_stories for st in grp)  # a basement-only group has no shear to check
+            base_missing = has_super and base_story not in grp and base_section is None
             base_kw = ({"base_story": None, "base_cdb_path": None} if base_missing
                        else {"base_story": base_story, "base_cdb_path": base_section})
             for st in grp:
+                if st in basement_stories:  # E.060 shear design applies to the superstructure only
+                    shear.append(_basement_shear(st))
+                    continue
                 sh = None
                 for bar in ('3/8"', '1/2"', '5/8"', '3/4"'):
                     sh = design_shear(sec, forces, story=st, hm=hm, pier=pier, r=r, bar=bar, z_bottom_m=levels[st][0],
@@ -1492,7 +1520,7 @@ def _design_pier(pier: str, out: Path, forces: str, r: float, drift_factor: floa
                               "web_ok": wc["ok"], "run_id": sh["run_id"]})
             if all(x["web_ok"] for x in shear) or web_vu is not None:
                 break
-            web_vu = max(x["vu"] for x in shear)
+            web_vu = max(x["vu"] for x in shear if not x.get("basement"))
         if failure:
             result["groups"].append({"stories": grp, "found": False, "boundary_needed_cm": need, "reason": failure})
             continue
@@ -1500,12 +1528,13 @@ def _design_pier(pier: str, out: Path, forces: str, r: float, drift_factor: floa
         detail = export_dxf(sec, str(out / f"{pier}_{name}.dxf"), pier, ties_bar=tie_bar)
         heights = {s: levels[s][1] - levels[s][0] for s in grp}
         steel = _group_takeoff(wall, heights, shear, detail.get("confinement", []), tie_bar, waste, criterio)
-        gov = max(shear, key=lambda x: x["vu"])
+        checked = [x for x in shear if not x.get("basement")]
+        gov = max(checked or shear, key=lambda x: x["vu"])
         report = export_memoria(str(out / f"memoria_{pier}_{name}.xlsx"), project or pier, sec, forces, pier=pier,
-                                story=gov["story"], hm=hm, sign=sign_list[0], delta_u=du, r=r, bar=gov["bar"],
-                                z_bottom_m=levels[gov["story"]][0], two_stories_m=two,
+                                story=gov["story"], hm=hm, sign=sign_list[0], delta_u=du, r=r,
+                                bar=gov["bar"] or tie_bar, z_bottom_m=levels[gov["story"]][0], two_stories_m=two,
                                 base_story=base_story if base_section else None, base_cdb_path=base_section,
-                                mua_at=mua_at, criterio=criterio, redundante=redundante)
+                                mua_at=mua_at, criterio=criterio, redundante=redundante, skip_shear=not checked)
         result["groups"].append({
             "stories": grp, "found": True, "title": detail["title"], "layout": opt_res["layout"], "section": sec,
             "max_demand_capacity": {s: c["max_demand_capacity"] for s, c in checks.items()},
@@ -1514,9 +1543,11 @@ def _design_pier(pier: str, out: Path, forces: str, r: float, drift_factor: floa
             "biaxial_ok": all(b["passes"] for b in biaxial.values()),
             "biaxial_out_of_range": any(b["out_of_range"] for b in biaxial.values()),
             "shear": shear,
-            "shear_ok": not base_missing and all(x["ok"] and x["spacing"] >= min_s and x["web_ok"] for x in shear),
+            "shear_ok": not base_missing and all(
+                x.get("basement") or (x["ok"] and x["spacing"] >= min_s and x["web_ok"]) for x in shear),
             "shear_note": ("el grupo de la base no tiene armado: el corte no incluye el factor Mn/Mua de la base "
-                           "(E.060 21.9.5.3) y debe revisarse" if base_missing else None),
+                           "(E.060 21.9.5.3) y debe revisarse" if base_missing else
+                           BASEMENT_SHEAR_STATUS if not has_super else None),
             "web_layouts_rejected": opt_res.get("web_rejected", 0),
             "core_details": [{"core": c["core"], "detail": c.get("detail"), "s": c.get("s")}
                              for c in detail.get("confinement", [])],
@@ -1634,6 +1665,7 @@ def improve_pier(
     max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0, project: str = "",
     signs: list[Sign] | None = None, mua_at: Literal["base", "critical_max"] = "base",
     baseline_path: str | None = None, criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False,
+    basements: int = 0,
 ) -> dict:
     """Alternatives to a designed pier, every one produced by the engine (design_pier / design_shear) and
     compared in a deterministic ranking (complete, shear ok, steel kg, max D/C): more story groups
@@ -1645,7 +1677,8 @@ def improve_pier(
     is an earlier `resultado_design.json` of the same pier, reused instead of designing it again.
     Each alternative carries its full design (sections, DXF and report files) for review: SIN APROBAR."""
     common = dict(r=r, drift_factor=drift_factor, combos=combos, seismic_cases=seismic_cases, tie_bar=tie_bar,
-                  waste=waste, project=project, signs=signs, criterio=criterio, redundante=redundante)
+                  waste=waste, project=project, signs=signs, criterio=criterio, redundante=redundante,
+                  basements=basements)
     root = Path(out_dir) / f"mejoras_{pier}"
 
     def design(sub: str, **over) -> dict:
@@ -1782,14 +1815,17 @@ def design_building(
     piers: list[str] | None = None, max_groups: int = 2, tie_bar: str = '3/8"', waste: float = 0.0,
     project: str = "", signs: list[Sign] | None = None,
     mua_at: Literal["base", "critical_max"] = "base",
-    criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False,
+    criterio: Criterio = DEFAULT_CRITERIO, redundante: bool = False, basements: int = 0,
 ) -> dict:
     """Design every wall pier of the open ETABS model (or `piers`) with design_pier and write a
     building steel take-off workbook. Columns and non-orthogonal piers are skipped with the reason.
     r, drift_factor, combos and seismic_cases are the engineer's: always ask. Each pier keeps its
     own traced runs, DXF and SIN APROBAR report; nothing is approved here. criterio and redundante apply to
-    every pier (a redundant wall needs its own call: pass piers=[...] with redundante=True)."""
+    every pier (a redundant wall needs its own call: pass piers=[...] with redundante=True). basements is the
+    number of lowest building stories that are basements (see design_pier): the engineer's to state."""
     crit.check(criterio)
+    if basements < 0:
+        raise ValueError("el número de sótanos no puede ser negativo")
     model = etabs_live.connect()
     info = etabs_live.status(model)
     bottom_up = list(reversed(info["stories"]))  # GetNameList lists stories top-down
@@ -1807,7 +1843,8 @@ def design_building(
         try:
             res = design_pier(pier, str(Path(out_dir) / pier), r=r, drift_factor=drift_factor, combos=combos,
                               seismic_cases=seismic_cases, max_groups=max_groups, tie_bar=tie_bar, waste=waste,
-                              project=project, signs=signs, mua_at=mua_at, criterio=criterio, redundante=redundante)
+                              project=project, signs=signs, mua_at=mua_at, criterio=criterio, redundante=redundante,
+                              basements=basements)
         except (ValueError, RuntimeError) as e:
             skipped[pier] = str(e)
             continue
@@ -1816,6 +1853,7 @@ def design_building(
             json.dumps(res, indent=1, ensure_ascii=False), encoding="utf-8")
         designed[pier] = {"complete": res["complete"], "found": res["found"], "run_id": res["run_id"],
                           "hm_m": res.get("hm_m"), "delta_u_cm": res.get("delta_u_cm"),
+                          "basements": res.get("basements", 0), "base_story": res.get("base_story"),
                           "seismic_case": res.get("seismic_case"), "stories": res.get("stories"),
                           "stories_m": res.get("stories_m"), "base_m": res.get("base_m"), "tie_bar": res.get("tie_bar"),
                           "steel_total_kg": res["steel_total_kg"], "criterio": res.get("criterio"),

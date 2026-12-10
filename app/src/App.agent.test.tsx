@@ -13,7 +13,7 @@ const autocadDrawDraft = vi.fn(async () => ({ mode: "dxf", drawn: 5, autocad_ope
 vi.mock("./api", () => ({
   desktop: true,
   etabsStatus: async () => status,
-  etabsLastUsed: async () => ({ r: 8, drift_factor: 6.8 }),
+  etabsLastUsed: async () => ({ r: 8, drift_factor: 6.8, basements: 0 }),
   etabsSaveLastUsed: async () => {},
   etabsDesign: () => etabsDesign(),
   etabsImprove: async () => { throw new Error("no improve here"); },

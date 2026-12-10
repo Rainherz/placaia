@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import math
 
+from . import dxf
+
 LAYER_PREFIX = "PLACAIA-"
 
 
@@ -71,10 +73,10 @@ def draw(acad_doc, ops: list[dict], dimstyle: str | None = None) -> dict:
     pts = lambda *xy: VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, [float(v) for v in xy])  # noqa: E731
     p3 = lambda p: pts(p[0], p[1], 0.0)  # noqa: E731
     msp = acad_doc.ModelSpace
-    colors = {"CONCRETO": 7, "ACERO": 1, "ESTRIBOS": 4, "COTAS": 3, "TEXTO": 7}
+    colors = {**dxf.LAYERS, **{dxf.bar_layer(d): c for d, c in dxf.BAR_COLORS.items()}}
     for name in {o["layer"] for o in ops}:
         layer = acad_doc.Layers.Add(name)
-        layer.Color = colors.get(name.removeprefix(LAYER_PREFIX), 7)
+        layer.Color = colors.get(name.removeprefix(LAYER_PREFIX), dxf.OTHER_BAR_COLOR if name.removeprefix(LAYER_PREFIX).startswith("ACERO_") else 7)
     if dimstyle:
         acad_doc.DimStyles.Item(dimstyle)  # raises if the template has no such style
 

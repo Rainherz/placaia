@@ -448,8 +448,10 @@ pub fn biaxial(project: &Project, request: SignRequest) -> BiaxialReport {
 }
 
 /// Write the reinforcement detail as DXF R12.
-pub fn export_dxf(project: &Project, path: &str) -> Result<(), String> {
-    let text = placa_io::dxf::section_drawing(&project.wall, &project.name);
+/// `required` is the boundary length (cm) the engineer's last boundary check asked for at each end, to dimension
+/// it next to the core; without it only the core lengths are drawn.
+pub fn export_dxf(project: &Project, path: &str, required: &placa_io::dxf::Required) -> Result<(), String> {
+    let text = placa_io::dxf::section_drawing_with(&project.wall, &project.name, required);
     std::fs::write(path, text).map_err(|e| format!("No se pudo guardar {path}: {e}"))
 }
 
@@ -602,9 +604,21 @@ mod tests {
     fn exports_the_dxf_to_the_chosen_path() {
         let p = p1a();
         let out = std::env::temp_dir().join("placaia_service_test.dxf");
-        export_dxf(&p, out.to_str().unwrap()).unwrap();
+        export_dxf(&p, out.to_str().unwrap(), &Default::default()).unwrap();
         let text = std::fs::read_to_string(&out).unwrap();
         assert!(text.contains("PLACA P1a") && text.trim_end().ends_with("EOF"));
+        assert!(text.contains("\nACERO_1\n"), "bars go on a layer per diameter");
+        assert!(!text.contains("Lb req"), "no requirement was given");
+    }
+
+    #[test]
+    fn the_required_boundary_length_reaches_the_drawing() {
+        let p = p1a();
+        let out = std::env::temp_dir().join("placaia_service_required_test.dxf");
+        let required = placa_io::dxf::Required { low: Some(52.0), high: Some(48.0) };
+        export_dxf(&p, out.to_str().unwrap(), &required).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert!(text.contains("Lb req = 52 cm") && text.contains("Lb req = 48 cm"));
     }
 
     #[test]
@@ -876,7 +890,7 @@ N1,P1,C,Bottom,-50,5,0,0,0,20
     #[test]
     fn exports_the_dxf_of_a_json_section() {
         let out = std::env::temp_dir().join("placaia_service_json_test.dxf");
-        export_dxf(&etabs_project(), out.to_str().unwrap()).unwrap();
+        export_dxf(&etabs_project(), out.to_str().unwrap(), &Default::default()).unwrap();
         assert!(std::fs::read_to_string(&out).unwrap().contains("PLACA P1"));
     }
 
